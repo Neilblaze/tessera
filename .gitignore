@@ -1,0 +1,26 @@
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# envs
+.venv/
+venv/
+.env
+
+# tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# library, so resolve fresh instead of pinning
+uv.lock
+
+.DS_Store
+.idea/
+.vscode/

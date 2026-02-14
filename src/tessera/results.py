@@ -1,0 +1,58 @@
+"""Result types returned by graders."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+from tessera.criterion import Criterion
+
+
+class Verdict(str, Enum):
+    MET = "met"
+    UNMET = "unmet"
+
+
+class CriterionResult(BaseModel):
+    """What the judge decided for one criterion."""
+
+    id: str
+    requirement: str
+    weight: float
+    verdict: Verdict
+    value: float = Field(ge=0.0, le=1.0)
+    reason: str = ""
+
+    @classmethod
+    def from_verdict(
+        cls, criterion: Criterion, verdict: Verdict, reason: str = ""
+    ) -> CriterionResult:
+        return cls(
+            id=criterion.id,
+            requirement=criterion.requirement,
+            weight=criterion.weight,
+            verdict=verdict,
+            value=1.0 if verdict is Verdict.MET else 0.0,
+            reason=reason,
+        )
+
+    @property
+    def ok(self) -> bool:
+        """True when this criterion helped the response, or a penalty was avoided."""
+        met = self.verdict is Verdict.MET
+        return not met if self.weight < 0 else met
+
+
+class GradeResult(BaseModel):
+    """Score for one response plus the per criterion breakdown."""
+
+    score: float
+    raw_score: float
+    max_score: float
+    criteria: list[CriterionResult]
+
+    @property
+    def failed(self) -> list[CriterionResult]:
+        """Requirements that were missed and penalties that were triggered."""
+        return [r for r in self.criteria if not r.ok]

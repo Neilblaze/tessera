@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from typing import Any, overload
+from typing import TYPE_CHECKING, Any, overload
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tessera.criterion import Criterion
+
+if TYPE_CHECKING:
+    from tessera.graders import Grader
+    from tessera.judges import Judge
+    from tessera.results import GradeResult
 
 CriterionLike = Criterion | str | Mapping[str, Any]
 
@@ -81,3 +86,20 @@ class Rubric(BaseModel):
     @property
     def penalties(self) -> tuple[Criterion, ...]:
         return tuple(c for c in self.criteria if c.is_penalty)
+
+    async def grade(
+        self,
+        response: str,
+        *,
+        judge: Judge | None = None,
+        grader: Grader | None = None,
+        query: str | None = None,
+    ) -> GradeResult:
+        """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``."""
+        if grader is None:
+            if judge is None:
+                raise ValueError("pass either a judge or a grader")
+            from tessera.graders import PerCriterion
+
+            grader = PerCriterion(judge)
+        return await grader.grade(self, response, query=query)

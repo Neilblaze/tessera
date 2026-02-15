@@ -1,0 +1,160 @@
+"""Pulling verdicts out of whatever a small model decides to write.
+
+Small judges rarely stick to the format. They wrap JSON in code fences, add a
+preamble, bold the answer, or repeat the instructions before answering. The
+parsers try the strict reading first and fall back to looser ones.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Literal
+
+Label = Literal["yes", "no"]
+
+_FENCE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\n?(.*?)```", re.S)
+_LABEL = r"(not[\s_]+met|unmet|met|yes|no|pass|fail|true|false)"
+_VERDICT_LINE = re.compile(
+    r"\b(?:verdict|answer|decision|judg(?:e)?ment|criterion_status|status)\b[\"'*\s]*[:=]"
+    r"[\"'*\s]*" + _LABEL + r"\b(?P<rest>[^\n]*)",
+    re.IGNORECASE,
+)
+_REASON_LINE = re.compile(
+    r"\b(?:reason|explanation|rationale|justification)\b[\"'*\s]*[:=]\s*(?P<reason>[^\n]+)",
+    re.IGNORECASE,
+)
+_ANY_LABEL = re.compile(r"\b" + _LABEL + r"\b", re.IGNORECASE)
+_ECHO = re.compile(r"^\s*(?:or|/|\|)\s*(?:yes|no|met|unmet)\b", re.IGNORECASE)
+
+_WORDS: dict[str, Label] = {
+    "yes": "yes",
+    "met": "yes",
+    "pass": "yes",
+    "true": "yes",
+    "satisfied": "yes",
+    "no": "no",
+    "unmet": "no",
+    "not met": "no",
+    "not_met": "no",
+    "fail": "no",
+    "false": "no",
+    "not satisfied": "no",
+}
+
+VERDICT_KEYS = ("verdict", "criterion_status", "answer", "decision", "result", "label", "met")
+REASON_KEYS = ("reason", "explanation", "rationale", "justification", "reasoning")
+
+
+@dataclass(frozen=True)
+class ParsedVerdict:
+    label: Label
+    reason: str = ""
+
+
+def normalize_label(value: object) -> Label | None:
+    """Map yes, met, pass, true and friends onto ``yes`` or ``no``."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if not isinstance(value, str):
+        return None
+    key = " ".join(value.strip().strip("\"'*`.!").lower().replace("_", " ").split())
+    return _WORDS.get(key)
+
+
+def extract_json(text: str) -> dict[str, Any] | None:
+    """Last JSON object in ``text`` that parses, after a light cleanup."""
+    fenced = [m.group(1) for m in _FENCE.finditer(text)]
+    for raw in [*reversed(fenced), *reversed(_brace_spans(text))]:
+        obj = _loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def parse_verdict(text: str) -> ParsedVerdict | None:
+    """Read a yes or no verdict, or return None when there isn't a clear one."""
+    obj = extract_json(text)
+    if obj is not None:
+        lowered = {str(k).lower(): v for k, v in obj.items()}
+        for key in VERDICT_KEYS:
+            label = normalize_label(lowered.get(key))
+            if label is not None:
+                reason = next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "")
+                return ParsedVerdict(label, reason.strip())
+
+    # the last verdict line wins, models often restate the format before answering
+    for match in reversed(list(_VERDICT_LINE.finditer(text))):
+        if _ECHO.match(match.group("rest")):
+            continue
+        label = normalize_label(match.group(1))
+        if label is not None:
+            return ParsedVerdict(label, _reason_from_text(text, match.start()))
+
+    # loosest reading, a lone label on the final line
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    if lines:
+        labels = {normalize_label(m.group(1)) for m in _ANY_LABEL.finditer(lines[-1])}
+        labels.discard(None)
+        if len(labels) == 1:
+            label = labels.pop()
+            assert label is not None
+            return ParsedVerdict(label, _reason_from_text(text, len(text) - len(lines[-1])))
+    return None
+
+
+def _reason_from_text(text: str, verdict_at: int) -> str:
+    found = _REASON_LINE.search(text)
+    if found:
+        return found.group("reason").strip().strip("\"'")
+    before = text[:verdict_at].strip()
+    return before[-300:].strip()
+
+
+def _brace_spans(text: str) -> list[str]:
+    """Top level ``{...}`` spans, ignoring braces inside JSON strings."""
+    spans: list[str] = []
+    depth, start, in_str, escaped = 0, -1, False, False
+    for i, ch in enumerate(text):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"' and depth > 0:
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                spans.append(text[start : i + 1])
+    return spans
+
+
+_TRAILING_COMMA = re.compile(r",\s*([}\]])")
+_PY_LITERALS = re.compile(r"\b(True|False|None)\b")
+_SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def _loads(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        pass
+    fixed = raw.translate(_SMART_QUOTES)
+    fixed = _TRAILING_COMMA.sub(r"\1", fixed)
+    fixed = _PY_LITERALS.sub(lambda m: {"True": "true", "False": "false"}.get(m[1], "null"), fixed)
+    if '"' not in fixed:
+        # python style dict with single quotes
+        fixed = fixed.replace("'", '"')
+    try:
+        return json.loads(fixed)
+    except ValueError:
+        return None

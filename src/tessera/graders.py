@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.judges import Judge
+from tessera.parsing import parse_verdict
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import weighted_score
-
-_VERDICT = re.compile(r"verdict\s*[:=]\s*\**\s*(yes|no)\b", re.IGNORECASE)
-_REASON = re.compile(r"reason\s*[:=]\s*(.+)", re.IGNORECASE)
 
 
 class Grader(ABC):
@@ -76,11 +73,8 @@ class PerCriterion(Grader):
         completion = await self.judge.complete(
             messages, temperature=self.temperature, max_tokens=self.max_tokens
         )
-        found = _VERDICT.search(completion.text)
-        if found is None:
+        parsed = parse_verdict(completion.text)
+        if parsed is None:
             raise ValueError(f"no verdict in judge output for {criterion.id!r}")
-        reason = _REASON.search(completion.text)
-        verdict = Verdict.MET if found.group(1).lower() == "yes" else Verdict.UNMET
-        return CriterionResult.from_verdict(
-            criterion, verdict, reason.group(1).strip() if reason else ""
-        )
+        verdict = Verdict.MET if parsed.label == "yes" else Verdict.UNMET
+        return CriterionResult.from_verdict(criterion, verdict, parsed.reason)

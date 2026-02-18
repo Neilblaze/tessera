@@ -1,15 +1,24 @@
 """Judges are the models that do the grading.
 
 Anything with an async ``complete`` method works. Wrap a plain function with
-``FunctionJudge`` when you already have client code you like.
+``FunctionJudge`` when you already have client code you like, or point
+``OpenAICompatible`` at a local server.
 """
 
 from __future__ import annotations
 
+import asyncio
+import email.utils
 import inspect
-from collections.abc import Awaitable, Callable, Sequence
+import random
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
+
+import httpx
+
+from tessera.errors import JudgeError, RetryableJudgeError
 
 Role = Literal["system", "user", "assistant"]
 
@@ -70,3 +79,137 @@ def _takes_kwargs(fn: Callable[..., Any]) -> bool:
     except (TypeError, ValueError):
         return False
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+_RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+
+class OpenAICompatible:
+    """Client for servers that speak the OpenAI chat completions API.
+
+    That covers vLLM, llama.cpp's llama-server, LM Studio, SGLang, Ollama's ``/v1``
+    route and most hosted APIs.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "http://localhost:8000/v1",
+        api_key: str | None = None,
+        timeout: float = 120.0,
+        max_retries: int = 3,
+        headers: Mapping[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.model = model
+        self.name = model
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.headers = dict(headers or {})
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _http(self) -> httpx.AsyncClient:
+        # an AsyncClient is tied to the loop it was made on, and grade_sync style
+        # callers spin up a fresh loop every time
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._loop is not loop:
+            headers = {"Content-Type": "application/json", **self.headers}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout, headers=headers, transport=self._transport
+            )
+            self._loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def __aenter__(self) -> OpenAICompatible:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
+            if options.get(key) is not None:
+                payload[key] = options[key]
+        payload.update(options.get("extra_body") or {})
+        return payload
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        payload = self.build_payload(messages, **options)
+        data = await self._post("/chat/completions", payload)
+        try:
+            choice = data["choices"][0]
+            message = choice.get("message") or {}
+        except (KeyError, IndexError, TypeError) as exc:
+            raise JudgeError(f"unexpected response shape from {self.base_url}") from exc
+        usage = data.get("usage") or {}
+        return Completion(
+            text=message.get("content") or "",
+            model=data.get("model", self.model),
+            finish_reason=choice.get("finish_reason"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            raw=data,
+        )
+
+    async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        url = self.base_url + path
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await self._http().post(url, json=payload)
+            except httpx.TransportError as exc:
+                error = RetryableJudgeError(f"could not reach {url}: {exc}")
+            else:
+                if response.status_code < 400:
+                    try:
+                        result: dict[str, Any] = response.json()
+                    except ValueError as exc:
+                        raise JudgeError(f"non json response from {url}") from exc
+                    return result
+                if response.status_code not in _RETRY_STATUS:
+                    raise JudgeError(
+                        f"{response.status_code} from {url}: {response.text[:200]}",
+                        status=response.status_code,
+                        body=response.text[:2000],
+                    )
+                error = RetryableJudgeError(
+                    f"{response.status_code} from {url}",
+                    status=response.status_code,
+                    body=response.text[:500],
+                    retry_after=_retry_after(response),
+                )
+            if attempt == self.max_retries:
+                raise error
+            await asyncio.sleep(error.retry_after or _backoff(attempt))
+        raise AssertionError("unreachable")
+
+
+def _backoff(attempt: int, base: float = 0.5, cap: float = 20.0) -> float:
+    return min(cap, base * 2**attempt) * (0.5 + random.random() / 2)
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return min(60.0, max(0.0, float(value)))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return min(60.0, max(0.0, when - time.time()))

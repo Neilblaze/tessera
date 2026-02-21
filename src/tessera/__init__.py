@@ -2,7 +2,7 @@
 
 from tessera.criterion import Criterion
 from tessera.graders import Grader, PerCriterion
-from tessera.judges import Completion, FunctionJudge, Judge, Message
+from tessera.judges import Completion, FunctionJudge, Judge, Message, Ollama, OpenAICompatible
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 
@@ -17,6 +17,8 @@ __all__ = [
     "Grader",
     "Judge",
     "Message",
+    "Ollama",
+    "OpenAICompatible",
     "PerCriterion",
     "Rubric",
     "Verdict",

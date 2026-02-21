@@ -84,18 +84,14 @@ def _takes_kwargs(fn: Callable[..., Any]) -> bool:
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
-class OpenAICompatible:
-    """Client for servers that speak the OpenAI chat completions API.
-
-    That covers vLLM, llama.cpp's llama-server, LM Studio, SGLang, Ollama's ``/v1``
-    route and most hosted APIs.
-    """
+class HTTPJudge:
+    """Shared plumbing for judges that talk to a server over HTTP."""
 
     def __init__(
         self,
         model: str,
         *,
-        base_url: str = "http://localhost:8000/v1",
+        base_url: str,
         api_key: str | None = None,
         timeout: float = 120.0,
         max_retries: int = 3,
@@ -132,37 +128,11 @@ class OpenAICompatible:
             await self._client.aclose()
             self._client = None
 
-    async def __aenter__(self) -> OpenAICompatible:
+    async def __aenter__(self) -> Any:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
         await self.aclose()
-
-    def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
-        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
-        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
-            if options.get(key) is not None:
-                payload[key] = options[key]
-        payload.update(options.get("extra_body") or {})
-        return payload
-
-    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
-        payload = self.build_payload(messages, **options)
-        data = await self._post("/chat/completions", payload)
-        try:
-            choice = data["choices"][0]
-            message = choice.get("message") or {}
-        except (KeyError, IndexError, TypeError) as exc:
-            raise JudgeError(f"unexpected response shape from {self.base_url}") from exc
-        usage = data.get("usage") or {}
-        return Completion(
-            text=message.get("content") or "",
-            model=data.get("model", self.model),
-            finish_reason=choice.get("finish_reason"),
-            prompt_tokens=usage.get("prompt_tokens"),
-            completion_tokens=usage.get("completion_tokens"),
-            raw=data,
-        )
 
     async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         url = self.base_url + path
@@ -194,6 +164,131 @@ class OpenAICompatible:
                 raise error
             await asyncio.sleep(error.retry_after or _backoff(attempt))
         raise AssertionError("unreachable")
+
+
+class OpenAICompatible(HTTPJudge):
+    """Client for servers that speak the OpenAI chat completions API.
+
+    That covers vLLM, llama.cpp's llama-server, LM Studio, SGLang, Ollama's ``/v1``
+    route and most hosted APIs.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "http://localhost:8000/v1",
+        api_key: str | None = None,
+        timeout: float = 120.0,
+        max_retries: int = 3,
+        headers: Mapping[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        super().__init__(
+            model,
+            base_url=base_url,
+            api_key=api_key,
+            timeout=timeout,
+            max_retries=max_retries,
+            headers=headers,
+            transport=transport,
+        )
+
+    def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
+            if options.get(key) is not None:
+                payload[key] = options[key]
+        payload.update(options.get("extra_body") or {})
+        return payload
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        payload = self.build_payload(messages, **options)
+        data = await self._post("/chat/completions", payload)
+        try:
+            choice = data["choices"][0]
+            message = choice.get("message") or {}
+        except (KeyError, IndexError, TypeError) as exc:
+            raise JudgeError(f"unexpected response shape from {self.base_url}") from exc
+        usage = data.get("usage") or {}
+        return Completion(
+            text=message.get("content") or "",
+            model=data.get("model", self.model),
+            finish_reason=choice.get("finish_reason"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            raw=data,
+        )
+
+
+class Ollama(HTTPJudge):
+    """Native client for a local Ollama server.
+
+    Talks to ``/api/chat`` instead of the OpenAI route, since only the native API
+    takes per request options like ``num_ctx`` and ``think``.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        host: str = "http://localhost:11434",
+        num_ctx: int | None = None,
+        think: bool | None = None,
+        keep_alive: str | int | None = "10m",
+        timeout: float = 300.0,
+        max_retries: int = 2,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        super().__init__(
+            model, base_url=host, timeout=timeout, max_retries=max_retries, transport=transport
+        )
+        self.num_ctx = num_ctx
+        self.think = think
+        self.keep_alive = keep_alive
+
+    def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
+        opts: dict[str, Any] = {}
+        renames = {"max_tokens": "num_predict"}
+        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
+            if options.get(key) is not None:
+                opts[renames.get(key, key)] = options[key]
+        if self.num_ctx:
+            opts["num_ctx"] = self.num_ctx
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": list(messages),
+            "stream": False,
+            "options": opts,
+        }
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
+        if self.think is not None:
+            payload["think"] = self.think
+        if options.get("format") is not None:
+            payload["format"] = options["format"]
+        return payload
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        try:
+            data = await self._post("/api/chat", self.build_payload(messages, **options))
+        except JudgeError as exc:
+            if exc.status == 404 and "not found" in exc.body:
+                raise JudgeError(
+                    f"ollama has no model {self.model!r}, run `ollama pull {self.model}` first",
+                    status=404,
+                    body=exc.body,
+                ) from exc
+            raise
+        message = data.get("message") or {}
+        return Completion(
+            text=message.get("content") or "",
+            model=data.get("model", self.model),
+            finish_reason=data.get("done_reason"),
+            prompt_tokens=data.get("prompt_eval_count"),
+            completion_tokens=data.get("eval_count"),
+            raw=data,
+        )
 
 
 def _backoff(attempt: int, base: float = 0.5, cap: float = 20.0) -> float:

@@ -76,3 +76,17 @@ async def test_concurrency_is_respected():
 async def test_grade_needs_a_judge_or_grader():
     with pytest.raises(ValueError):
         await RUBRIC.grade("x")
+
+
+async def test_thinking_is_stripped_before_parsing():
+    judge = FunctionJudge(lambda m: "<think>maybe verdict: NO</think>reason: fine\nverdict: YES")
+    result = await Rubric(["Is polite"]).grade("thanks!", judge=judge)
+    assert result.criteria[0].verdict is Verdict.MET
+
+
+async def test_out_of_tokens_mid_thought_is_reported():
+    from tessera.judges import Completion
+
+    judge = FunctionJudge(lambda m: Completion(text="<think>long...", finish_reason="length"))
+    with pytest.raises(ValueError, match="ran out of tokens"):
+        await Rubric(["Is polite"]).grade("thanks!", judge=judge)

@@ -46,11 +46,50 @@ _WORDS: dict[str, Label] = {
 VERDICT_KEYS = ("verdict", "criterion_status", "answer", "decision", "result", "label", "met")
 REASON_KEYS = ("reason", "explanation", "rationale", "justification", "reasoning")
 
+_THINK_TAGS = ("think", "thinking", "reasoning")
+_THINK_BLOCK = re.compile(r"<(think|thinking|reasoning)>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+_HARMONY_FINAL = "<|channel|>final<|message|>"
+
 
 @dataclass(frozen=True)
 class ParsedVerdict:
     label: Label
     reason: str = ""
+
+
+def split_reasoning(text: str) -> tuple[str, str]:
+    """Split model output into ``(answer, reasoning)``.
+
+    Handles closed think blocks, templates that put the opening tag in the prompt
+    so only the closing one shows up, and blocks cut off by the token limit. In the
+    last case the answer is empty, which callers treat as no verdict.
+    """
+    if _HARMONY_FINAL in text:
+        head, _, tail = text.rpartition(_HARMONY_FINAL)
+        for end in ("<|return|>", "<|end|>"):
+            tail = tail.split(end, 1)[0]
+        return tail.strip(), head.strip()
+
+    thoughts = [m.group(2).strip() for m in _THINK_BLOCK.finditer(text)]
+    answer = _THINK_BLOCK.sub("", text)
+
+    lowered = answer.lower()
+    for tag in _THINK_TAGS:
+        close = f"</{tag}>"
+        if close in lowered:
+            # opening tag lived in the prompt, everything before the last close is thought
+            cut = lowered.rindex(close)
+            thoughts.append(answer[:cut].strip())
+            answer = answer[cut + len(close) :]
+            lowered = answer.lower()
+        opening = f"<{tag}>"
+        if opening in lowered:
+            # never closed, the model ran out of tokens mid thought
+            cut = lowered.index(opening)
+            thoughts.append(answer[cut + len(opening) :].strip())
+            answer = answer[:cut]
+            lowered = answer.lower()
+    return answer.strip(), "\n\n".join(t for t in thoughts if t)
 
 
 def normalize_label(value: object) -> Label | None:

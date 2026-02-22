@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.judges import Judge
-from tessera.parsing import parse_verdict
+from tessera.parsing import parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import weighted_score
@@ -73,8 +73,11 @@ class PerCriterion(Grader):
         completion = await self.judge.complete(
             messages, temperature=self.temperature, max_tokens=self.max_tokens
         )
-        parsed = parse_verdict(completion.text)
+        answer, _ = split_reasoning(completion.text)
+        parsed = parse_verdict(answer)
         if parsed is None:
+            if not answer and completion.finish_reason == "length":
+                raise ValueError(f"judge ran out of tokens while thinking on {criterion.id!r}")
             raise ValueError(f"no verdict in judge output for {criterion.id!r}")
         verdict = Verdict.MET if parsed.label == "yes" else Verdict.UNMET
         return CriterionResult.from_verdict(criterion, verdict, parsed.reason)

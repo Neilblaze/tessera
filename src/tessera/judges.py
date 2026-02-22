@@ -33,6 +33,7 @@ class Completion:
     """Text the judge produced plus whatever usage the backend reported."""
 
     text: str
+    reasoning: str | None = None
     model: str | None = None
     finish_reason: str | None = None
     prompt_tokens: int | None = None
@@ -213,6 +214,8 @@ class OpenAICompatible(HTTPJudge):
         usage = data.get("usage") or {}
         return Completion(
             text=message.get("content") or "",
+            # vLLM, llama-server and friends report thinking separately when asked to
+            reasoning=message.get("reasoning_content") or message.get("reasoning"),
             model=data.get("model", self.model),
             finish_reason=choice.get("finish_reason"),
             prompt_tokens=usage.get("prompt_tokens"),
@@ -283,6 +286,7 @@ class Ollama(HTTPJudge):
         message = data.get("message") or {}
         return Completion(
             text=message.get("content") or "",
+            reasoning=message.get("thinking"),
             model=data.get("model", self.model),
             finish_reason=data.get("done_reason"),
             prompt_tokens=data.get("prompt_eval_count"),

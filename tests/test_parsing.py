@@ -1,6 +1,6 @@
 import pytest
 
-from tessera.parsing import extract_json, normalize_label, parse_verdict
+from tessera.parsing import extract_json, normalize_label, parse_verdict, split_reasoning
 
 
 @pytest.mark.parametrize(
@@ -68,3 +68,36 @@ def test_normalize_label():
     assert normalize_label("not_met") == "no"
     assert normalize_label(False) == "no"
     assert normalize_label(3) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "answer", "reasoning"),
+    [
+        ("<think>hmm, paris</think>\nverdict: YES", "verdict: YES", "hmm, paris"),
+        ("<THINK>a</THINK>b", "b", "a"),
+        (
+            "opening tag was in the template</think>verdict: NO",
+            "verdict: NO",
+            "opening tag was in the template",
+        ),
+        ("<think>still going and then the limit hit", "", "still going and then the limit hit"),
+        ("<thinking>x</thinking><reasoning>y</reasoning>verdict: YES", "verdict: YES", "x\n\ny"),
+        (
+            "<|channel|>analysis<|message|>think<|end|><|start|>assistant<|channel|>final"
+            "<|message|>verdict: YES<|return|>",
+            "verdict: YES",
+            None,
+        ),
+        ("no tags at all", "no tags at all", ""),
+    ],
+)
+def test_split_reasoning(text, answer, reasoning):
+    got_answer, got_reasoning = split_reasoning(text)
+    assert got_answer == answer
+    if reasoning is not None:
+        assert got_reasoning == reasoning
+
+
+def test_verdict_inside_thinking_is_ignored():
+    answer, _ = split_reasoning("<think>verdict: YES? no wait</think>verdict: NO")
+    assert parse_verdict(answer).label == "no"

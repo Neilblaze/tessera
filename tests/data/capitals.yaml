@@ -1,0 +1,8 @@
+name: capitals
+description: Short factual answers about capital cities.
+criteria:
+  - requirement: Names the correct capital city
+    weight: 3
+  - requirement: Keeps the answer to one or two sentences
+  - requirement: States a population figure that is not in the question
+    weight: -2

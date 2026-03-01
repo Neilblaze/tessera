@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, overload
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from tessera import loading
 from tessera.criterion import Criterion
 
 if TYPE_CHECKING:
@@ -86,6 +89,45 @@ class Rubric(BaseModel):
     @property
     def penalties(self) -> tuple[Criterion, ...]:
         return tuple(c for c in self.criteria if c.is_penalty)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | list[Any]) -> Rubric:
+        return loading.build_rubric(data, cls)
+
+    @classmethod
+    def from_json(cls, text: str) -> Rubric:
+        return loading.build_rubric(loading.parse_text(text, "json"), cls)
+
+    @classmethod
+    def from_yaml(cls, text: str) -> Rubric:
+        return loading.build_rubric(loading.parse_text(text, "yaml"), cls)
+
+    @classmethod
+    def from_toml(cls, text: str) -> Rubric:
+        return loading.build_rubric(loading.parse_text(text, "toml"), cls)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Rubric:
+        """Load a rubric file, the format comes from the extension."""
+        return loading.build_rubric(loading.read_file(path), cls)
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = self.model_dump(exclude_defaults=True, mode="json")
+        data["criteria"] = [c.model_dump(exclude_defaults=True, mode="json") for c in self.criteria]
+        return data
+
+    def dump(self, path: str | Path) -> None:
+        """Write the rubric as YAML or JSON depending on the extension."""
+        path = Path(path)
+        fmt = loading.SUFFIXES.get(path.suffix.lower())
+        if fmt == "json":
+            path.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
+        elif fmt == "yaml":
+            import yaml
+
+            path.write_text(yaml.safe_dump(self.to_dict(), sort_keys=False), encoding="utf-8")
+        else:
+            raise ValueError(f"can only dump to .json, .yaml or .yml, got {path.name}")
 
     async def grade(
         self,

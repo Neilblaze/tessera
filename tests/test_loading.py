@@ -1,0 +1,72 @@
+from pathlib import Path
+
+import pytest
+
+from tessera import Rubric
+from tessera.loading import RubricFormatError
+
+DATA = Path(__file__).parent / "data"
+
+
+def test_load_yaml():
+    rubric = Rubric.load(DATA / "capitals.yaml")
+    assert rubric.name == "capitals"
+    assert [c.weight for c in rubric] == [3.0, 1.0, -2.0]
+    assert rubric.max_score == 4.0
+
+
+def test_load_json_sections_become_tags():
+    rubric = Rubric.load(DATA / "sections.json")
+    assert len(rubric) == 3
+    assert rubric[0].tags == ("accuracy",)
+    assert rubric[1].requirement == "Links to the returns page"
+    assert rubric[2].tags == ("tone",)
+
+
+def test_load_toml():
+    rubric = Rubric.load(DATA / "simple.toml")
+    assert rubric.name == "toml rubric"
+    assert rubric[0].weight == 2.0
+
+
+def test_bare_list():
+    rubric = Rubric.from_yaml("- Mentions Paris\n- requirement: Is rude\n  weight: -1\n")
+    assert [c.requirement for c in rubric] == ["Mentions Paris", "Is rude"]
+
+
+def test_round_trip(tmp_path):
+    rubric = Rubric.load(DATA / "capitals.yaml")
+    for name in ("out.yaml", "out.json"):
+        rubric.dump(tmp_path / name)
+        again = Rubric.load(tmp_path / name)
+        assert again == rubric
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("criteria: []", "non empty"),
+        ("foo: bar", "'criteria' or 'sections'"),
+        ("- requirement: x\n  wieght: 2", "criterion 0 is invalid"),
+        ("- 42", "mapping or a string"),
+        ("- requirement: ''", "criterion 0 is invalid"),
+        ("[unclosed", "invalid yaml"),
+    ],
+)
+def test_bad_rubrics_say_what_is_wrong(text, message):
+    with pytest.raises(RubricFormatError, match=message):
+        Rubric.from_yaml(text)
+
+
+def test_unknown_extension(tmp_path):
+    path = tmp_path / "rubric.txt"
+    path.write_text("- x")
+    with pytest.raises(ValueError, match="format"):
+        Rubric.load(path)
+
+
+def test_empty_file(tmp_path):
+    path = tmp_path / "rubric.yaml"
+    path.write_text("\n")
+    with pytest.raises(RubricFormatError, match="empty"):
+        Rubric.load(path)

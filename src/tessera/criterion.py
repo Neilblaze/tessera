@@ -33,6 +33,7 @@ class Criterion(BaseModel):
     requirement: str = Field(min_length=1)
     weight: float = 1.0
     id: str = ""
+    tags: tuple[str, ...] = ()
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:

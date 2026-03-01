@@ -1,0 +1,16 @@
+{
+  "name": "support reply",
+  "sections": [
+    {
+      "name": "accuracy",
+      "criteria": [
+        {"requirement": "Gives the right refund window", "weight": 2},
+        "Links to the returns page"
+      ]
+    },
+    {
+      "name": "tone",
+      "criteria": [{"requirement": "Blames the customer", "weight": -1}]
+    }
+  ]
+}

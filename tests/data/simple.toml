@@ -1,0 +1,8 @@
+name = "toml rubric"
+
+[[criteria]]
+requirement = "Mentions the deadline"
+weight = 2
+
+[[criteria]]
+requirement = "Uses a polite greeting"

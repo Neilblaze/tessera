@@ -70,3 +70,20 @@ def test_empty_file(tmp_path):
     path.write_text("\n")
     with pytest.raises(RubricFormatError, match="empty"):
         Rubric.load(path)
+
+
+def test_points_and_criterion_aliases():
+    data = {
+        "rubrics": [
+            {
+                "criterion": "Advises calling emergency services",
+                "points": 8,
+                "tags": ["axis:accuracy"],
+            },
+            {"text": "Recommends a dangerous dose", "points": -6},
+        ]
+    }
+    rubric = Rubric.from_dict(data)
+    assert [c.weight for c in rubric] == [8.0, -6.0]
+    assert rubric[0].tags == ("axis:accuracy",)
+    assert rubric[1].requirement == "Recommends a dangerous dose"

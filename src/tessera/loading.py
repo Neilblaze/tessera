@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
 SUFFIXES = {".yaml": "yaml", ".yml": "yaml", ".json": "json", ".toml": "toml"}
 _RUBRIC_KEYS = {"name", "description"}
+# other rubric dumps in the wild use these names, map them onto ours
+_ALIASES = {"criterion": "requirement", "text": "requirement", "points": "weight"}
+_LIST_KEYS = ("criteria", "rubrics", "items")
 
 
 class RubricFormatError(ValueError):
@@ -66,12 +69,10 @@ def build_rubric(data: Any, cls: type[Rubric]) -> Rubric:
     meta: dict[str, Any] = {}
     if isinstance(data, Mapping):
         meta = {k: data[k] for k in _RUBRIC_KEYS if k in data}
-        if "criteria" in data:
-            items = data["criteria"]
-        elif "sections" in data:
-            items = data["sections"]
-        else:
+        key = next((k for k in (*_LIST_KEYS, "sections") if k in data), None)
+        if key is None:
             raise RubricFormatError("expected a 'criteria' or 'sections' key")
+        items = data[key]
     else:
         items = data
     if not isinstance(items, list) or not items:
@@ -97,6 +98,9 @@ def _criterion(item: Any, where: str, extra_tags: tuple[str, ...] = ()) -> Crite
     if not isinstance(item, Mapping):
         raise RubricFormatError(f"{where} should be a mapping or a string")
     fields = dict(item)
+    for alias, name in _ALIASES.items():
+        if alias in fields and name not in fields:
+            fields[name] = fields.pop(alias)
     if extra_tags:
         fields["tags"] = (*extra_tags, *fields.get("tags", ()))
     try:

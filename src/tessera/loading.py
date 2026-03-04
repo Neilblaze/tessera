@@ -8,12 +8,18 @@ a tag on its criteria.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import ValidationError
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 from tessera.criterion import Criterion
 
@@ -43,8 +49,6 @@ def parse_text(text: str, fmt: str) -> Any:
         except json.JSONDecodeError as exc:
             raise RubricFormatError(f"invalid json, {exc}") from exc
     if fmt == "toml":
-        import tomllib
-
         try:
             return tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:

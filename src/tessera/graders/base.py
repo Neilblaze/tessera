@@ -1,8 +1,7 @@
-"""Graders turn a rubric and a judge into a score."""
+"""Shared grader machinery."""
 
 from __future__ import annotations
 
-import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
@@ -47,28 +46,10 @@ class Grader(ABC):
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
     ) -> list[CriterionResult]: ...
 
-
-class PerCriterion(Grader):
-    """One judge call per criterion.
-
-    More calls than batching, but each prompt stays tiny, which is what small
-    models need to give stable answers.
-    """
-
-    async def judge_criteria(
-        self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
-    ) -> list[CriterionResult]:
-        gate = asyncio.Semaphore(self.concurrency)
-
-        async def one(criterion: Criterion) -> CriterionResult:
-            async with gate:
-                return await self._judge_one(criterion, response, query)
-
-        return list(await asyncio.gather(*(one(c) for c in criteria)))
-
-    async def _judge_one(
-        self, criterion: Criterion, response: str, query: str | None
+    async def judge_one(
+        self, criterion: Criterion, response: str, query: str | None = None
     ) -> CriterionResult:
+        """Ask the judge about a single criterion."""
         messages = prompts.binary(criterion, response, query=query)
         completion = await self.judge.complete(
             messages, temperature=self.temperature, max_tokens=self.max_tokens

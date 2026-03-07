@@ -1,6 +1,12 @@
 import pytest
 
-from tessera.parsing import extract_json, normalize_label, parse_verdict, split_reasoning
+from tessera.parsing import (
+    extract_json,
+    normalize_label,
+    parse_batch,
+    parse_verdict,
+    split_reasoning,
+)
 
 
 @pytest.mark.parametrize(
@@ -101,3 +107,26 @@ def test_split_reasoning(text, answer, reasoning):
 def test_verdict_inside_thinking_is_ignored():
     answer, _ = split_reasoning("<think>verdict: YES? no wait</think>verdict: NO")
     assert parse_verdict(answer).label == "no"
+
+
+def test_parse_batch_lines():
+    text = """Here you go.
+C1: YES | names the city
+C2: NO - too long
+**C3**: **NO**
+C4. yes, it apologises
+C9: YES | out of range"""
+    parsed = parse_batch(text, 4)
+    assert {i: p.label for i, p in parsed.items()} == {0: "yes", 1: "no", 2: "no", 3: "yes"}
+    assert parsed[0].reason == "names the city"
+    assert parsed[1].reason == "too long"
+
+
+def test_parse_batch_json_and_missing_entries():
+    parsed = parse_batch('{"C1": {"verdict": "NO", "reason": "x"}, "C3": "YES"}', 3)
+    assert {i: p.label for i, p in parsed.items()} == {0: "no", 2: "yes"}
+
+
+def test_parse_batch_later_line_wins():
+    parsed = parse_batch("C1: YES\nC1: NO | actually the date is wrong", 1)
+    assert parsed[0].label == "no"

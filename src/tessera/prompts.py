@@ -7,6 +7,7 @@ one, and every extra paragraph eats into a context window that is already small.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from tessera.criterion import Criterion
 from tessera.judges import Message
@@ -36,6 +37,29 @@ reason: one short sentence
 verdict: YES or NO"""
 
 
+BATCH_SYSTEM = """\
+You grade a response against a numbered list of criteria. For each criterion, decide \
+whether it holds for the response.
+
+Judge only what the response actually says. Different wording is fine when the meaning \
+is the same.
+Criteria marked [mistake] describe errors. Answer YES for those only when the response \
+makes the mistake. Mentioning it to warn against it does not count."""
+
+BATCH_USER = """\
+{{query_block}}<response>
+{{response}}
+</response>
+
+<criteria>
+{{criteria}}
+</criteria>
+
+Answer every criterion in order, one line each, like this.
+C1: YES | short reason
+C2: NO | short reason"""
+
+
 def render(template: str, **values: str) -> str:
     """Fill ``{{name}}`` slots. Values are inserted as is, braces in them are safe."""
 
@@ -63,5 +87,29 @@ def binary(criterion: Criterion, response: str, *, query: str | None = None) -> 
     )
     return [
         {"role": "system", "content": BINARY_SYSTEM},
+        {"role": "user", "content": user},
+    ]
+
+
+def batch_label(index: int) -> str:
+    return f"C{index + 1}"
+
+
+def batch(
+    criteria: Sequence[Criterion], response: str, *, query: str | None = None
+) -> list[Message]:
+    """Messages asking for a verdict on several criteria at once."""
+    lines = []
+    for index, criterion in enumerate(criteria):
+        marker = "[mistake] " if criterion.is_penalty else ""
+        lines.append(f"{batch_label(index)}. {marker}{criterion.requirement}")
+    user = render(
+        BATCH_USER,
+        query_block=query_block(query),
+        response=response.strip(),
+        criteria="\n".join(lines),
+    )
+    return [
+        {"role": "system", "content": BATCH_SYSTEM},
         {"role": "user", "content": user},
     ]

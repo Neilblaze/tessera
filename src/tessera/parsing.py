@@ -143,6 +143,48 @@ def parse_verdict(text: str) -> ParsedVerdict | None:
     return None
 
 
+# horizontal whitespace only, so one answer line can never swallow the next
+_BATCH_LINE = re.compile(
+    r"^[ \t>*#-]*(?:c|criterion[ \t]*)?(\d+)[ \t*]*[:.)=-]+[ \t*]*" + _LABEL + r"\b[ \t*]*"
+    r"(?:[|:,.\u2014\u2013-]+[ \t]*)?(?P<reason>[^\n]*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def parse_batch(text: str, count: int) -> dict[int, ParsedVerdict]:
+    """Verdicts for a batched prompt, keyed by zero based criterion index.
+
+    Criteria the model skipped are simply missing from the result.
+    """
+    found: dict[int, ParsedVerdict] = {}
+    obj = extract_json(text)
+    if obj is not None:
+        for key, value in obj.items():
+            digits = re.sub(r"\D", "", str(key))
+            if not digits:
+                continue
+            index = int(digits) - 1
+            if isinstance(value, dict):
+                lowered = {str(k).lower(): v for k, v in value.items()}
+                label = next(
+                    (normalize_label(lowered[k]) for k in VERDICT_KEYS if k in lowered), None
+                )
+                reason = next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "")
+            else:
+                label, reason = normalize_label(value), ""
+            if label is not None and 0 <= index < count:
+                found[index] = ParsedVerdict(label, reason.strip())
+        if found:
+            return found
+    for match in _BATCH_LINE.finditer(text):
+        index = int(match.group(1)) - 1
+        label = normalize_label(match.group(2))
+        if label is not None and 0 <= index < count:
+            # a later line for the same criterion wins, models sometimes correct themselves
+            found[index] = ParsedVerdict(label, match.group("reason").strip(" |*"))
+    return found
+
+
 def _reason_from_text(text: str, verdict_at: int) -> str:
     found = _REASON_LINE.search(text)
     if found:

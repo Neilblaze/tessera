@@ -73,3 +73,36 @@ class Budget:
 
     def fits(self, tokens: int) -> bool:
         return tokens <= self.prompt_tokens
+
+
+_MARKER = "\n\n[... about {n} tokens cut so this fits the judge's context ...]\n\n"
+
+
+def truncate_middle(text: str, max_tokens: int, *, head_share: float = 0.6) -> tuple[str, bool]:
+    """Cut the middle out of ``text`` so it fits in ``max_tokens``.
+
+    The start and the end of a response usually carry the most signal, the answer
+    up front and the conclusion at the bottom, so those are what we keep.
+    Returns the new text and whether anything was cut.
+    """
+    need = estimate_tokens(text)
+    if need <= max_tokens:
+        return text, False
+    room = max_tokens - estimate_tokens(_MARKER.format(n=need))
+    if room <= 0:
+        return "", True
+    chars_per_token = len(text) / need
+    keep = int(room * chars_per_token)
+    head_len = int(keep * head_share)
+    tail_len = keep - head_len
+    head = text[:head_len]
+    tail = text[len(text) - tail_len :] if tail_len > 0 else ""
+    # avoid chopping words in half when there is a space close by
+    space = head.rfind(" ", max(0, len(head) - 40))
+    if space > 0:
+        head = head[:space]
+    space = tail.find(" ", 0, 40)
+    if space >= 0:
+        tail = tail[space + 1 :]
+    cut = need - estimate_tokens(head) - estimate_tokens(tail)
+    return head.rstrip() + _MARKER.format(n=max(cut, 1)) + tail.lstrip(), True

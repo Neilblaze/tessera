@@ -38,3 +38,47 @@ def test_batched_respects_max_criteria():
     rubric = Rubric([f"c{i}" for i in range(7)])
     grader = Batched(FunctionJudge(lambda m: ""), max_criteria=3, context_window=32768)
     assert [len(c) for c in grader.pack(list(rubric), "x")] == [3, 3, 1]
+
+
+def test_truncate_middle_keeps_both_ends():
+    from tessera.tokens import truncate_middle
+
+    text = "START " + "filler words go here " * 400 + " END"
+    out, cut = truncate_middle(text, 200)
+    assert cut
+    assert out.startswith("START")
+    assert out.endswith("END")
+    assert "tokens cut" in out
+    assert estimate_tokens(out) <= 200
+
+
+def test_truncate_middle_leaves_short_text_alone():
+    from tessera.tokens import truncate_middle
+
+    assert truncate_middle("short", 100) == ("short", False)
+
+
+async def test_grader_truncates_long_responses():
+    seen = []
+
+    def fn(messages):
+        seen.append(messages[-1]["content"])
+        return "verdict: YES"
+
+    from tessera import PerCriterion
+
+    grader = PerCriterion(FunctionJudge(fn), context_window=1024)
+    result = await grader.grade(Rubric(["Mentions the end"]), "word " * 5000 + "THE END")
+    assert result.truncated
+    assert result.criteria[0].truncated
+    assert "THE END" in seen[0]
+    assert estimate_tokens(seen[0]) < 1024
+
+
+async def test_fit_error_raises():
+    from tessera import PerCriterion
+    from tessera.errors import ContextOverflowError
+
+    grader = PerCriterion(FunctionJudge(lambda m: "verdict: YES"), context_window=1024, fit="error")
+    with pytest.raises(ContextOverflowError):
+        await grader.grade(Rubric(["x"]), "word " * 5000)

@@ -23,6 +23,7 @@ class CriterionResult(BaseModel):
     verdict: Verdict
     value: float = Field(ge=0.0, le=1.0)
     reason: str = ""
+    truncated: bool = False
 
     @classmethod
     def from_verdict(
@@ -56,3 +57,8 @@ class GradeResult(BaseModel):
     def failed(self) -> list[CriterionResult]:
         """Requirements that were missed and penalties that were triggered."""
         return [r for r in self.criteria if not r.ok]
+
+    @property
+    def truncated(self) -> bool:
+        """True if the judge only saw a shortened copy of the input."""
+        return any(r.truncated for r in self.criteria)

@@ -7,8 +7,8 @@ from collections.abc import Sequence
 
 from tessera import prompts
 from tessera.criterion import Criterion
-from tessera.graders.base import Grader
-from tessera.judges import Judge
+from tessera.graders.base import FitPolicy, Grader
+from tessera.judges import Judge, Message
 from tessera.parsing import parse_batch, split_reasoning
 from tessera.results import CriterionResult, Verdict
 from tessera.tokens import estimate_messages, estimate_tokens
@@ -34,6 +34,7 @@ class Batched(Grader):
         temperature: float = 0.0,
         max_tokens: int | None = None,
         context_window: int | None = None,
+        fit: FitPolicy = "truncate",
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
@@ -42,9 +43,15 @@ class Batched(Grader):
             concurrency=concurrency,
             temperature=temperature,
             context_window=context_window,
+            fit=fit,
         )
         self.max_criteria = max_criteria
         self._batch_tokens = max_tokens
+
+    def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
+        # a batch needs room for at least the longest criteria it might hold
+        longest = sorted(criteria, key=lambda c: len(c.requirement), reverse=True)
+        return prompts.batch(longest[: self.max_criteria], "", query=None)
 
     def _answer_tokens(self, count: int) -> int:
         return self._batch_tokens or 64 + _TOKENS_PER_ANSWER * count

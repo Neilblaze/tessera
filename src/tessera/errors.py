@@ -29,3 +29,7 @@ class RetryableJudgeError(JudgeError):
     ) -> None:
         super().__init__(message, status=status, body=body)
         self.retry_after = retry_after
+
+
+class ContextOverflowError(TesseraError):
+    """The prompt cannot fit in the judge's context window."""

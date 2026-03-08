@@ -11,13 +11,18 @@ from tessera.graders.base import Grader
 from tessera.judges import Judge
 from tessera.parsing import parse_batch, split_reasoning
 from tessera.results import CriterionResult, Verdict
+from tessera.tokens import estimate_messages, estimate_tokens
+
+# what one answer line costs, label plus verdict plus a short reason
+_TOKENS_PER_ANSWER = 40
 
 
 class Batched(Grader):
     """Packs up to ``max_criteria`` criteria into each judge call.
 
     Far fewer calls than per criterion grading. Small models drop lines now and then,
-    so any criterion missing from the reply gets asked again on its own.
+    so any criterion missing from the reply gets asked again on its own. Batches also
+    stay inside the judge's context window, so a long response means smaller batches.
     """
 
     def __init__(
@@ -28,20 +33,47 @@ class Batched(Grader):
         concurrency: int = 4,
         temperature: float = 0.0,
         max_tokens: int | None = None,
+        context_window: int | None = None,
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
-        super().__init__(judge, concurrency=concurrency, temperature=temperature)
+        super().__init__(
+            judge,
+            concurrency=concurrency,
+            temperature=temperature,
+            context_window=context_window,
+        )
         self.max_criteria = max_criteria
         self._batch_tokens = max_tokens
+
+    def _answer_tokens(self, count: int) -> int:
+        return self._batch_tokens or 64 + _TOKENS_PER_ANSWER * count
+
+    def pack(
+        self, criteria: Sequence[Criterion], response: str, query: str | None = None
+    ) -> list[list[Criterion]]:
+        """Greedy packing by count and by tokens."""
+        base = estimate_messages(prompts.batch([], response, query=query))
+        chunks: list[list[Criterion]] = []
+        current: list[Criterion] = []
+        used = base
+        for criterion in criteria:
+            cost = estimate_tokens(criterion.requirement) + 6
+            size = len(current) + 1
+            budget = self.budget(self._answer_tokens(size)).prompt_tokens
+            if current and (size > self.max_criteria or used + cost > budget):
+                chunks.append(current)
+                current, used = [], base
+            current.append(criterion)
+            used += cost
+        if current:
+            chunks.append(current)
+        return chunks
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
     ) -> list[CriterionResult]:
-        chunks = [
-            list(criteria[i : i + self.max_criteria])
-            for i in range(0, len(criteria), self.max_criteria)
-        ]
+        chunks = self.pack(criteria, response, query)
         gate = asyncio.Semaphore(self.concurrency)
 
         async def run(chunk: list[Criterion]) -> list[CriterionResult]:
@@ -57,10 +89,8 @@ class Batched(Grader):
         self, chunk: list[Criterion], response: str, query: str | None
     ) -> list[CriterionResult]:
         messages = prompts.batch(chunk, response, query=query)
-        # roughly 30 tokens per answer line is plenty for a short reason
-        max_tokens = self._batch_tokens or 64 + 40 * len(chunk)
         completion = await self.judge.complete(
-            messages, temperature=self.temperature, max_tokens=max_tokens
+            messages, temperature=self.temperature, max_tokens=self._answer_tokens(len(chunk))
         )
         answer, _ = split_reasoning(completion.text)
         parsed = parse_batch(answer, len(chunk))

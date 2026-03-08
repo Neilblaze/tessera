@@ -1,0 +1,75 @@
+"""Cheap token estimates, no tokenizer needed.
+
+Good enough to decide whether a prompt fits. The estimate leans high on purpose,
+since overflowing a 4k context is much worse than leaving a few hundred tokens unused.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+# per character costs, rough averages over the tokenizers small models ship with
+_ASCII = 0.27
+_CJK = 1.0
+_OTHER = 0.6
+# per message overhead for role tokens and template markup
+_PER_MESSAGE = 6
+
+
+def _is_cjk(code: int) -> bool:
+    return (
+        0x3040 <= code <= 0x30FF  # hiragana and katakana
+        or 0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xAC00 <= code <= 0xD7AF  # hangul
+        or 0xF900 <= code <= 0xFAFF
+        or 0xFF00 <= code <= 0xFFEF
+    )
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token count for ``text``."""
+    if not text:
+        return 0
+    total = 0.0
+    for ch in text:
+        code = ord(ch)
+        if code < 128:
+            total += _ASCII
+        elif _is_cjk(code):
+            total += _CJK
+        else:
+            total += _OTHER
+    return int(total) + 1
+
+
+def estimate_messages(messages: Iterable[Mapping[str, str]]) -> int:
+    return sum(estimate_tokens(m.get("content", "")) + _PER_MESSAGE for m in messages) + 3
+
+
+@dataclass(frozen=True)
+class Budget:
+    """How much of a context window a prompt may use.
+
+    ``margin`` is the share of the window kept free to absorb estimate error.
+    """
+
+    context_window: int
+    reserve_output: int = 256
+    margin: float = 0.1
+
+    def __post_init__(self) -> None:
+        if self.context_window <= 0:
+            raise ValueError("context_window must be positive")
+        if not 0 <= self.margin < 1:
+            raise ValueError("margin must be in [0, 1)")
+
+    @property
+    def prompt_tokens(self) -> int:
+        """Tokens available for the whole prompt."""
+        usable = int(self.context_window * (1 - self.margin)) - self.reserve_output
+        return max(0, usable)
+
+    def fits(self, tokens: int) -> bool:
+        return tokens <= self.prompt_tokens

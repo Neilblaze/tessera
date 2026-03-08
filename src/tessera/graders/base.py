@@ -12,6 +12,10 @@ from tessera.parsing import parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import weighted_score
+from tessera.tokens import Budget
+
+# used when neither the grader nor the judge knows the context size
+DEFAULT_CONTEXT_WINDOW = 8192
 
 
 class Grader(ABC):
@@ -24,6 +28,7 @@ class Grader(ABC):
         concurrency: int = 4,
         temperature: float = 0.0,
         max_tokens: int = 200,
+        context_window: int | None = None,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
@@ -31,6 +36,12 @@ class Grader(ABC):
         self.concurrency = concurrency
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.context_window = (
+            context_window or getattr(judge, "context_window", None) or DEFAULT_CONTEXT_WINDOW
+        )
+
+    def budget(self, max_tokens: int | None = None) -> Budget:
+        return Budget(self.context_window, reserve_output=max_tokens or self.max_tokens)
 
     async def grade(
         self, rubric: Rubric, response: str, *, query: str | None = None

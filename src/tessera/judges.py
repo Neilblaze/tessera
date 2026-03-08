@@ -184,7 +184,9 @@ class OpenAICompatible(HTTPJudge):
         max_retries: int = 3,
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        context_window: int | None = None,
     ) -> None:
+        self.context_window = context_window
         super().__init__(
             model,
             base_url=base_url,
@@ -249,6 +251,11 @@ class Ollama(HTTPJudge):
         self.num_ctx = num_ctx
         self.think = think
         self.keep_alive = keep_alive
+
+    @property
+    def context_window(self) -> int:
+        # ollama falls back to a small window when num_ctx is not set
+        return self.num_ctx or 4096
 
     def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
         opts: dict[str, Any] = {}

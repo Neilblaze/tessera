@@ -44,3 +44,25 @@ def test_unmet_penalty_counts_as_ok():
     r = result(-1, False)
     assert r.ok
     assert not result(-1, True).ok
+
+
+def test_errors_are_excluded_and_lower_coverage():
+    ok = result(3, True)
+    broken = CriterionResult.failure(Criterion("y", weight=1), "parse failed")
+    s = weighted_score([ok, broken])
+    assert s.score == 1.0
+    assert s.coverage == pytest.approx(0.75)
+    assert weighted_score([ok, broken], on_error="fail").score == pytest.approx(0.75)
+
+
+def test_broken_penalty_counts_as_triggered_when_failing():
+    broken = CriterionResult.failure(Criterion("y", weight=-1), "timeout")
+    s = weighted_score([result(2, True), broken], on_error="fail")
+    assert s.score == pytest.approx(0.5)
+
+
+def test_nothing_graded_scores_zero():
+    broken = CriterionResult.failure(Criterion("y", weight=1), "timeout")
+    s = weighted_score([broken])
+    assert s.score == 0.0
+    assert s.coverage == 0.0

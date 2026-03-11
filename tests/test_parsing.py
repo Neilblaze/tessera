@@ -25,6 +25,7 @@ from tessera.parsing import (
         ('{"met": true}', "yes"),
         ("The response does mention Paris.\n\nYES", "yes"),
         ("Answer: Pass", "yes"),
+        ("Looks right to me.\n**Final answer: NO**", "no"),
         ("verdict: unmet", "no"),
     ],
 )
@@ -49,7 +50,7 @@ def test_last_verdict_wins():
 
 @pytest.mark.parametrize(
     "text",
-    ["", "I am not sure what to say here.", "YES or NO?", "maybe"],
+    ["", "I am not sure what to say here.", "YES or NO?", "maybe", "no idea", "Yes and no"],
 )
 def test_unclear_output_is_none(text):
     assert parse_verdict(text) is None

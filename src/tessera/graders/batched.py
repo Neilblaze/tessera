@@ -7,10 +7,12 @@ from collections.abc import Sequence
 
 from tessera import prompts
 from tessera.criterion import Criterion
+from tessera.errors import JudgeError
 from tessera.graders.base import FitPolicy, Grader
 from tessera.judges import Judge, Message
-from tessera.parsing import parse_batch, split_reasoning
+from tessera.parsing import ParsedVerdict, parse_batch, split_reasoning
 from tessera.results import CriterionResult, Verdict
+from tessera.scoring import ErrorPolicy
 from tessera.tokens import estimate_messages, estimate_tokens
 
 # what one answer line costs, label plus verdict plus a short reason
@@ -35,6 +37,8 @@ class Batched(Grader):
         max_tokens: int | None = None,
         context_window: int | None = None,
         fit: FitPolicy = "truncate",
+        retries: int = 2,
+        on_error: ErrorPolicy = "exclude",
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
@@ -44,6 +48,8 @@ class Batched(Grader):
             temperature=temperature,
             context_window=context_window,
             fit=fit,
+            retries=retries,
+            on_error=on_error,
         )
         self.max_criteria = max_criteria
         self._batch_tokens = max_tokens
@@ -96,11 +102,18 @@ class Batched(Grader):
         self, chunk: list[Criterion], response: str, query: str | None
     ) -> list[CriterionResult]:
         messages = prompts.batch(chunk, response, query=query)
-        completion = await self.judge.complete(
-            messages, temperature=self.temperature, max_tokens=self._answer_tokens(len(chunk))
-        )
-        answer, _ = split_reasoning(completion.text)
-        parsed = parse_batch(answer, len(chunk))
+        parsed: dict[int, ParsedVerdict] = {}
+        try:
+            completion = await self.judge.complete(
+                messages, temperature=self.temperature, max_tokens=self._answer_tokens(len(chunk))
+            )
+        except JudgeError:
+            if self.on_error == "raise":
+                raise
+            # fall back to one call per criterion, those record their own errors
+        else:
+            answer, _ = split_reasoning(completion.text)
+            parsed = parse_batch(answer, len(chunk))
         results: list[CriterionResult] = []
         for index, criterion in enumerate(chunk):
             verdict = parsed.get(index)

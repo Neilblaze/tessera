@@ -12,6 +12,8 @@ from tessera.criterion import Criterion
 class Verdict(str, Enum):
     MET = "met"
     UNMET = "unmet"
+    # the judge never gave a usable answer
+    ERROR = "error"
 
 
 class CriterionResult(BaseModel):
@@ -21,9 +23,12 @@ class CriterionResult(BaseModel):
     requirement: str
     weight: float
     verdict: Verdict
-    value: float = Field(ge=0.0, le=1.0)
+    value: float | None = Field(default=None, ge=0.0, le=1.0)
     reason: str = ""
     truncated: bool = False
+    attempts: int = 1
+    error: str | None = None
+    raw: str | None = None
 
     @classmethod
     def from_verdict(
@@ -36,6 +41,20 @@ class CriterionResult(BaseModel):
             verdict=verdict,
             value=1.0 if verdict is Verdict.MET else 0.0,
             reason=reason,
+        )
+
+    @classmethod
+    def failure(
+        cls, criterion: Criterion, error: str, *, raw: str | None = None, attempts: int = 1
+    ) -> CriterionResult:
+        return cls(
+            id=criterion.id,
+            requirement=criterion.requirement,
+            weight=criterion.weight,
+            verdict=Verdict.ERROR,
+            error=error,
+            raw=raw,
+            attempts=attempts,
         )
 
     @property
@@ -51,12 +70,17 @@ class GradeResult(BaseModel):
     score: float
     raw_score: float
     max_score: float
+    coverage: float = 1.0
     criteria: list[CriterionResult]
 
     @property
     def failed(self) -> list[CriterionResult]:
         """Requirements that were missed and penalties that were triggered."""
-        return [r for r in self.criteria if not r.ok]
+        return [r for r in self.criteria if r.verdict is not Verdict.ERROR and not r.ok]
+
+    @property
+    def errors(self) -> list[CriterionResult]:
+        return [r for r in self.criteria if r.verdict is Verdict.ERROR]
 
     @property
     def truncated(self) -> bool:

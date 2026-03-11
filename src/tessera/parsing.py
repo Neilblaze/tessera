@@ -25,7 +25,11 @@ _REASON_LINE = re.compile(
     r"\b(?:reason|explanation|rationale|justification)\b[\"'*\s]*[:=]\s*(?P<reason>[^\n]+)",
     re.IGNORECASE,
 )
-_ANY_LABEL = re.compile(r"\b" + _LABEL + r"\b", re.IGNORECASE)
+# a final line that is just the label, maybe after "answer" or "final verdict"
+_LONE_LABEL = re.compile(
+    r"^[\W_]*(?:(?:final[ \t]+)?(?:answer|verdict|decision)[\W_]*)?" + _LABEL + r"[\W_]*$",
+    re.IGNORECASE,
+)
 _ECHO = re.compile(r"^\s*(?:or|/|\|)\s*(?:yes|no|met|unmet)\b", re.IGNORECASE)
 
 _WORDS: dict[str, Label] = {
@@ -131,14 +135,12 @@ def parse_verdict(text: str) -> ParsedVerdict | None:
         if label is not None:
             return ParsedVerdict(label, _reason_from_text(text, match.start()))
 
-    # loosest reading, a lone label on the final line
+    # loosest reading, a lone label on the final line, "no idea" must not count as NO
     lines = [line for line in text.strip().splitlines() if line.strip()]
     if lines:
-        labels = {normalize_label(m.group(1)) for m in _ANY_LABEL.finditer(lines[-1])}
-        labels.discard(None)
-        if len(labels) == 1:
-            label = labels.pop()
-            assert label is not None
+        lone = _LONE_LABEL.match(lines[-1].strip())
+        label = normalize_label(lone.group(1)) if lone else None
+        if label is not None:
             return ParsedVerdict(label, _reason_from_text(text, len(text) - len(lines[-1])))
     return None
 

@@ -33,3 +33,7 @@ class RetryableJudgeError(JudgeError):
 
 class ContextOverflowError(TesseraError):
     """The prompt cannot fit in the judge's context window."""
+
+
+class GradingError(TesseraError):
+    """A grade could not be produced, see the message for which criterion."""

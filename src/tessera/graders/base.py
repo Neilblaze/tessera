@@ -3,27 +3,32 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Callable, Sequence
+from typing import Literal, TypeVar
 
 from tessera import prompts
 from tessera.criterion import Criterion
-from tessera.errors import ContextOverflowError
-from tessera.judges import Judge, Message
+from tessera.errors import ContextOverflowError, JudgeError
+from tessera.judges import Completion, Judge, Message
 from tessera.parsing import parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.scoring import weighted_score
+from tessera.scoring import ErrorPolicy, weighted_score
 from tessera.tokens import Budget, estimate_messages, estimate_tokens, truncate_middle
 
 FitPolicy = Literal["truncate", "error"]
+T = TypeVar("T")
 
 # used when neither the grader nor the judge knows the context size
 DEFAULT_CONTEXT_WINDOW = 8192
 
 
 class Grader(ABC):
-    """Base class. Subclasses decide how criteria are put in front of the judge."""
+    """Base class. Subclasses decide how criteria are put in front of the judge.
+
+    ``retries`` is how many times an unreadable reply gets a repair prompt.
+    ``on_error`` decides what a criterion that still failed does to the score.
+    """
 
     def __init__(
         self,
@@ -34,14 +39,20 @@ class Grader(ABC):
         max_tokens: int = 200,
         context_window: int | None = None,
         fit: FitPolicy = "truncate",
+        retries: int = 2,
+        on_error: ErrorPolicy = "exclude",
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
-        self.fit = fit
+        if retries < 0:
+            raise ValueError("retries can't be negative")
         self.judge = judge
         self.concurrency = concurrency
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.fit = fit
+        self.retries = retries
+        self.on_error = on_error
         self.context_window = (
             context_window or getattr(judge, "context_window", None) or DEFAULT_CONTEXT_WINDOW
         )
@@ -80,9 +91,13 @@ class Grader(ABC):
         results = await self.judge_criteria(rubric.criteria, response, query=query)
         if truncated:
             results = [r.model_copy(update={"truncated": True}) for r in results]
-        score = weighted_score(results)
+        score = weighted_score(results, on_error=self.on_error)
         return GradeResult(
-            score=score.score, raw_score=score.raw, max_score=score.max, criteria=results
+            score=score.score,
+            raw_score=score.raw,
+            max_score=score.max,
+            coverage=score.coverage,
+            criteria=results,
         )
 
     @abstractmethod
@@ -93,16 +108,56 @@ class Grader(ABC):
     async def judge_one(
         self, criterion: Criterion, response: str, query: str | None = None
     ) -> CriterionResult:
-        """Ask the judge about a single criterion."""
+        """Ask the judge about a single criterion, repairing bad replies."""
         messages = prompts.binary(criterion, response, query=query)
-        completion = await self.judge.complete(
-            messages, temperature=self.temperature, max_tokens=self.max_tokens
+        parsed, completion, attempts, error = await self.ask(
+            messages, parse_verdict, prompts.REPAIR_BINARY
         )
-        answer, _ = split_reasoning(completion.text)
-        parsed = parse_verdict(answer)
         if parsed is None:
-            if not answer and completion.finish_reason == "length":
-                raise ValueError(f"judge ran out of tokens while thinking on {criterion.id!r}")
-            raise ValueError(f"no verdict in judge output for {criterion.id!r}")
+            return CriterionResult.failure(
+                criterion, error, raw=completion.text if completion else None, attempts=attempts
+            )
         verdict = Verdict.MET if parsed.label == "yes" else Verdict.UNMET
-        return CriterionResult.from_verdict(criterion, verdict, parsed.reason)
+        result = CriterionResult.from_verdict(criterion, verdict, parsed.reason)
+        return result.model_copy(update={"attempts": attempts})
+
+    async def ask(
+        self,
+        messages: list[Message],
+        parse: Callable[[str], T | None],
+        repair: str,
+        max_tokens: int | None = None,
+    ) -> tuple[T | None, Completion | None, int, str]:
+        """Call the judge and parse, re asking up to ``retries`` times.
+
+        Returns the parsed value or None, the last completion, the number of calls
+        made and the last error message.
+        """
+        tokens = max_tokens or self.max_tokens
+        completion: Completion | None = None
+        error = ""
+        for attempt in range(1, self.retries + 2):
+            try:
+                completion = await self.judge.complete(
+                    messages, temperature=self.temperature, max_tokens=tokens
+                )
+            except JudgeError as exc:
+                if self.on_error == "raise":
+                    raise
+                return None, completion, attempt, f"judge failed, {exc}"
+            answer, _ = split_reasoning(completion.text)
+            parsed = parse(answer)
+            if parsed is not None:
+                return parsed, completion, attempt, ""
+            if not answer and completion.finish_reason == "length":
+                # spent the whole budget thinking, give it more room next time
+                error = "ran out of tokens before answering"
+                tokens = min(tokens * 2, 4 * (max_tokens or self.max_tokens) + 2048)
+                continue
+            error = "could not read a verdict from the reply"
+            messages = [
+                *messages,
+                {"role": "assistant", "content": completion.text},
+                {"role": "user", "content": repair},
+            ]
+        return None, completion, self.retries + 1, error

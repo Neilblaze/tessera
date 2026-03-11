@@ -84,9 +84,67 @@ async def test_thinking_is_stripped_before_parsing():
     assert result.criteria[0].verdict is Verdict.MET
 
 
-async def test_out_of_tokens_mid_thought_is_reported():
+async def test_out_of_tokens_mid_thought_gets_more_room():
     from tessera.judges import Completion
 
-    judge = FunctionJudge(lambda m: Completion(text="<think>long...", finish_reason="length"))
-    with pytest.raises(ValueError, match="ran out of tokens"):
-        await Rubric(["Is polite"]).grade("thanks!", judge=judge)
+    budgets = []
+
+    def fn(messages, **options):
+        budgets.append(options["max_tokens"])
+        if len(budgets) < 3:
+            return Completion(text="<think>long...", finish_reason="length")
+        return Completion(text="<think>done</think>verdict: YES", finish_reason="stop")
+
+    result = await Rubric(["Is polite"]).grade("thanks!", judge=FunctionJudge(fn))
+    assert budgets == [200, 400, 800]
+    assert result.criteria[0].verdict is Verdict.MET
+    assert result.criteria[0].attempts == 3
+
+
+async def test_unreadable_reply_gets_a_repair_prompt():
+    replies = iter(["I think it is fine overall.", "reason: polite\nverdict: YES"])
+    seen = []
+
+    def fn(messages):
+        seen.append(messages)
+        return next(replies)
+
+    result = await Rubric(["Is polite"]).grade("thanks!", judge=FunctionJudge(fn))
+    assert result.criteria[0].verdict is Verdict.MET
+    assert len(seen[1]) == 4
+    assert seen[1][2] == {"role": "assistant", "content": "I think it is fine overall."}
+
+
+async def test_hopeless_judge_gives_error_verdicts():
+    rubric = Rubric([Criterion("Is polite", weight=2), Criterion("Is short", weight=1)])
+    judge = FunctionJudge(lambda m: "no idea" if "polite" in m[1]["content"] else "verdict: YES")
+    result = await PerCriterion(judge, retries=1).grade(rubric, "thanks!")
+    assert result.criteria[0].verdict is Verdict.ERROR
+    assert result.criteria[0].attempts == 2
+    assert result.criteria[0].raw == "no idea"
+    assert result.errors == [result.criteria[0]]
+    # excluded by default, so only the graded criterion counts
+    assert result.score == 1.0
+    assert result.coverage == pytest.approx(1 / 3)
+
+
+async def test_error_policies():
+    from tessera.errors import GradingError
+
+    rubric = Rubric([Criterion("Is polite", weight=2), Criterion("Is short", weight=1)])
+    judge = FunctionJudge(lambda m: "no idea" if "polite" in m[1]["content"] else "verdict: YES")
+    failed = await PerCriterion(judge, retries=0, on_error="fail").grade(rubric, "x")
+    assert failed.score == pytest.approx(1 / 3)
+    with pytest.raises(GradingError):
+        await PerCriterion(judge, retries=0, on_error="raise").grade(rubric, "x")
+
+
+async def test_backend_failure_is_an_error_verdict():
+    from tessera.errors import JudgeError
+
+    def fn(messages):
+        raise JudgeError("server down", status=500)
+
+    result = await Rubric(["Is polite"]).grade("x", judge=FunctionJudge(fn))
+    assert result.criteria[0].verdict is Verdict.ERROR
+    assert "server down" in result.criteria[0].error

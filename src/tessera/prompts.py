@@ -37,6 +37,11 @@ reason: one short sentence
 verdict: YES or NO"""
 
 
+REPAIR_BINARY = """\
+I could not find a verdict in that reply. Answer again with exactly two lines.
+reason: one short sentence
+verdict: YES or NO"""
+
 BATCH_SYSTEM = """\
 You grade a response against a numbered list of criteria. For each criterion, decide \
 whether it holds for the response.

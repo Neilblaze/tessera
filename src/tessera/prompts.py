@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from tessera.criterion import Criterion
+from tessera.criterion import Criterion, Scale
 from tessera.judges import Message
 
 _SLOT = re.compile(r"\{\{(\w+)\}\}")
@@ -36,6 +36,35 @@ Reply with two lines.
 reason: one short sentence
 verdict: YES or NO"""
 
+
+SCALED_SYSTEM = """\
+You rate a response on one criterion using the scale you are given. Read the level \
+descriptions carefully and pick the level that fits best.
+
+Judge only what the response actually says. Do not reward length or confidence on their \
+own."""
+
+SCALED_USER = """\
+{{query_block}}<response>
+{{response}}
+</response>
+
+<criterion>
+{{requirement}}
+</criterion>
+
+<scale>
+{{levels}}
+</scale>
+
+Reply with two lines.
+reason: one short sentence
+score: a whole number from {{low}} to {{high}}"""
+
+REPAIR_SCALED = """\
+I could not find a score in that reply. Answer again with exactly two lines.
+reason: one short sentence
+score: a whole number from {{low}} to {{high}}"""
 
 REPAIR_BINARY = """\
 I could not find a verdict in that reply. Answer again with exactly two lines.
@@ -92,6 +121,35 @@ def binary(criterion: Criterion, response: str, *, query: str | None = None) -> 
     )
     return [
         {"role": "system", "content": BINARY_SYSTEM},
+        {"role": "user", "content": user},
+    ]
+
+
+def scale_levels(scale: Scale) -> str:
+    if not scale.levels:
+        return (
+            f"{scale.low} means the criterion is not met at all, "
+            f"{scale.high} means it is fully met."
+        )
+    return "\n".join(f"{level}. {scale.levels[level]}" for level in sorted(scale.levels))
+
+
+def scaled(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
+    """Messages asking the judge to rate one criterion on its scale."""
+    scale = criterion.scale
+    if scale is None:
+        raise ValueError(f"criterion {criterion.id!r} has no scale")
+    user = render(
+        SCALED_USER,
+        query_block=query_block(query),
+        response=response.strip(),
+        requirement=criterion.requirement,
+        levels=scale_levels(scale),
+        low=str(scale.low),
+        high=str(scale.high),
+    )
+    return [
+        {"role": "system", "content": SCALED_SYSTEM},
         {"role": "user", "content": user},
     ]
 

@@ -21,6 +21,34 @@ def slugify(text: str, max_words: int = 6) -> str:
     return "c-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
 
 
+class Scale(BaseModel):
+    """Ordinal levels for criteria that are rated instead of checked.
+
+    ``levels`` maps a level to what it looks like, which matters a lot for small
+    judges. Without descriptions they tend to give everything a 4.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    low: int = 1
+    high: int = 5
+    levels: dict[int, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> Scale:
+        if self.high <= self.low:
+            raise ValueError("scale high must be greater than low")
+        outside = [k for k in self.levels if not self.low <= k <= self.high]
+        if outside:
+            raise ValueError(f"levels {outside} fall outside {self.low}..{self.high}")
+        return self
+
+    def normalize(self, level: float) -> float:
+        """Map a level onto the unit interval."""
+        level = min(max(level, self.low), self.high)
+        return (level - self.low) / (self.high - self.low)
+
+
 class Criterion(BaseModel):
     """One requirement with a weight.
 
@@ -34,6 +62,7 @@ class Criterion(BaseModel):
     weight: float = 1.0
     id: str = ""
     tags: tuple[str, ...] = ()
+    scale: Scale | None = None
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:

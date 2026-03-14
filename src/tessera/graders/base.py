@@ -10,7 +10,7 @@ from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message
-from tessera.parsing import parse_verdict, split_reasoning
+from tessera.parsing import parse_score, parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import ErrorPolicy, weighted_score
@@ -109,6 +109,8 @@ class Grader(ABC):
         self, criterion: Criterion, response: str, query: str | None = None
     ) -> CriterionResult:
         """Ask the judge about a single criterion, repairing bad replies."""
+        if criterion.scale is not None:
+            return await self.judge_scaled(criterion, response, query)
         messages = prompts.binary(criterion, response, query=query)
         parsed, completion, attempts, error = await self.ask(
             messages, parse_verdict, prompts.REPAIR_BINARY
@@ -119,6 +121,23 @@ class Grader(ABC):
             )
         verdict = Verdict.MET if parsed.label == "yes" else Verdict.UNMET
         result = CriterionResult.from_verdict(criterion, verdict, parsed.reason)
+        return result.model_copy(update={"attempts": attempts})
+
+    async def judge_scaled(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        scale = criterion.scale
+        assert scale is not None
+        messages = prompts.scaled(criterion, response, query=query)
+        repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+        parsed, completion, attempts, error = await self.ask(
+            messages, lambda text: parse_score(text, scale.low, scale.high), repair
+        )
+        if parsed is None:
+            return CriterionResult.failure(
+                criterion, error, raw=completion.text if completion else None, attempts=attempts
+            )
+        result = CriterionResult.from_level(criterion, parsed.value, parsed.reason)
         return result.model_copy(update={"attempts": attempts})
 
     async def ask(
@@ -154,7 +173,7 @@ class Grader(ABC):
                 error = "ran out of tokens before answering"
                 tokens = min(tokens * 2, 4 * (max_tokens or self.max_tokens) + 2048)
                 continue
-            error = "could not read a verdict from the reply"
+            error = "could not read an answer from the reply"
             messages = [
                 *messages,
                 {"role": "assistant", "content": completion.text},

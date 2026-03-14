@@ -86,17 +86,24 @@ class Batched(Grader):
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
     ) -> list[CriterionResult]:
-        chunks = self.pack(criteria, response, query)
+        # scaled criteria need their own level descriptions, so they are asked one by one
+        binary = [c for c in criteria if c.scale is None]
+        chunks = self.pack(binary, response, query)
         gate = asyncio.Semaphore(self.concurrency)
 
         async def run(chunk: list[Criterion]) -> list[CriterionResult]:
             async with gate:
                 return await self._judge_chunk(chunk, response, query)
 
-        results: list[CriterionResult] = []
-        for part in await asyncio.gather(*(run(c) for c in chunks)):
-            results.extend(part)
-        return results
+        async def single(criterion: Criterion) -> list[CriterionResult]:
+            async with gate:
+                return [await self.judge_one(criterion, response, query)]
+
+        jobs = [run(c) for c in chunks] + [single(c) for c in criteria if c.scale is not None]
+        by_id: dict[str, CriterionResult] = {}
+        for part in await asyncio.gather(*jobs):
+            by_id.update((r.id, r) for r in part)
+        return [by_id[c.id] for c in criteria]
 
     async def _judge_chunk(
         self, chunk: list[Criterion], response: str, query: str | None

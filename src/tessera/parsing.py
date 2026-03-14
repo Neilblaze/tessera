@@ -61,6 +61,24 @@ class ParsedVerdict:
     reason: str = ""
 
 
+@dataclass(frozen=True)
+class ParsedScore:
+    value: float
+    reason: str = ""
+
+
+SCORE_KEYS = ("score", "rating", "grade", "level", "value")
+_NUMBER = r"(-?\d+(?:\.\d+)?)"
+_PROMETHEUS = re.compile(r"\[RESULT\]\s*" + _NUMBER, re.IGNORECASE)
+_SCORE_LINE = re.compile(
+    r"\b(?:score|rating|grade|level)\b[\"'*\s]*[:=][\"'*\s]*"
+    + _NUMBER
+    + r"(?:\s*(?:/|out\s+of)\s*(\d+))?",
+    re.IGNORECASE,
+)
+_LONE_NUMBER = re.compile(r"^[\W_]*" + _NUMBER + r"(?:\s*(?:/|out\s+of)\s*(\d+))?[\W_]*$")
+
+
 def split_reasoning(text: str) -> tuple[str, str]:
     """Split model output into ``(answer, reasoning)``.
 
@@ -185,6 +203,48 @@ def parse_batch(text: str, count: int) -> dict[int, ParsedVerdict]:
             # a later line for the same criterion wins, models sometimes correct themselves
             found[index] = ParsedVerdict(label, match.group("reason").strip(" |*"))
     return found
+
+
+def parse_score(text: str, low: int, high: int) -> ParsedScore | None:
+    """Read a numeric score in ``low..high``.
+
+    Out of range numbers are rejected instead of clamped. A 7 on a 1 to 5 scale
+    usually means the model switched scales, and clamping would hide that.
+    """
+
+    def accept(raw: str, denominator: str | None, reason: str) -> ParsedScore | None:
+        if denominator is not None and int(denominator) != high:
+            return None
+        value = float(raw)
+        return ParsedScore(value, reason) if low <= value <= high else None
+
+    obj = extract_json(text)
+    if obj is not None:
+        lowered = {str(k).lower(): v for k, v in obj.items()}
+        reason = next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "").strip()
+        for key in SCORE_KEYS:
+            value = lowered.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)) or (
+                isinstance(value, str) and re.fullmatch(_NUMBER, value.strip())
+            ):
+                return accept(str(value).strip(), None, reason)
+
+    for pattern in (_PROMETHEUS, _SCORE_LINE):
+        matches = list(pattern.finditer(text))
+        if matches:
+            last = matches[-1]
+            denominator = last.group(2) if pattern is _SCORE_LINE else None
+            return accept(last.group(1), denominator, _reason_from_text(text, last.start()))
+
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    if lines:
+        lone = _LONE_NUMBER.match(lines[-1].strip())
+        if lone:
+            reason = _reason_from_text(text, len(text) - len(lines[-1]))
+            return accept(lone.group(1), lone.group(2), reason)
+    return None
 
 
 def _reason_from_text(text: str, verdict_at: int) -> str:

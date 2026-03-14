@@ -24,6 +24,7 @@ class CriterionResult(BaseModel):
     weight: float
     verdict: Verdict
     value: float | None = Field(default=None, ge=0.0, le=1.0)
+    level: float | None = None
     reason: str = ""
     truncated: bool = False
     attempts: int = 1
@@ -40,6 +41,23 @@ class CriterionResult(BaseModel):
             weight=criterion.weight,
             verdict=verdict,
             value=1.0 if verdict is Verdict.MET else 0.0,
+            reason=reason,
+        )
+
+    @classmethod
+    def from_level(cls, criterion: Criterion, level: float, reason: str = "") -> CriterionResult:
+        """Result for a scaled criterion, ``value`` is the level mapped onto 0..1."""
+        if criterion.scale is None:
+            raise ValueError(f"criterion {criterion.id!r} has no scale")
+        value = criterion.scale.normalize(level)
+        return cls(
+            id=criterion.id,
+            requirement=criterion.requirement,
+            weight=criterion.weight,
+            # a level above the midpoint reads as met, handy for tables and pass rates
+            verdict=Verdict.MET if value >= 0.5 else Verdict.UNMET,
+            value=value,
+            level=level,
             reason=reason,
         )
 

@@ -66,6 +66,27 @@ I could not find a score in that reply. Answer again with exactly two lines.
 reason: one short sentence
 score: a whole number from {{low}} to {{high}}"""
 
+HOLISTIC_SYSTEM = """\
+You give a response one overall score against a list of criteria. Higher weight means \
+the criterion matters more. Criteria marked [mistake] describe errors that should pull \
+the score down when the response makes them.
+
+Judge only what the response actually says. Do not reward length on its own."""
+
+HOLISTIC_USER = """\
+{{query_block}}<response>
+{{response}}
+</response>
+
+<criteria>
+{{criteria}}
+</criteria>
+
+Reply with two lines.
+reason: one or two short sentences
+score: a whole number from {{low}} to {{high}}, where {{high}} means every criterion is met \
+and no mistake is made"""
+
 REPAIR_BINARY = """\
 I could not find a verdict in that reply. Answer again with exactly two lines.
 reason: one short sentence
@@ -174,5 +195,31 @@ def batch(
     )
     return [
         {"role": "system", "content": BATCH_SYSTEM},
+        {"role": "user", "content": user},
+    ]
+
+
+def holistic(
+    criteria: Sequence[Criterion],
+    response: str,
+    scale: Scale,
+    *,
+    query: str | None = None,
+) -> list[Message]:
+    """Messages asking for one overall score."""
+    lines = []
+    for criterion in criteria:
+        marker = "[mistake] " if criterion.is_penalty else ""
+        lines.append(f"- {marker}(weight {abs(criterion.weight):g}) {criterion.requirement}")
+    user = render(
+        HOLISTIC_USER,
+        query_block=query_block(query),
+        response=response.strip(),
+        criteria="\n".join(lines),
+        low=str(scale.low),
+        high=str(scale.high),
+    )
+    return [
+        {"role": "system", "content": HOLISTIC_SYSTEM},
         {"role": "user", "content": user},
     ]

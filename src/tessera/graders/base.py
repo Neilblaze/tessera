@@ -98,6 +98,7 @@ class Grader(ABC):
             max_score=score.max,
             coverage=score.coverage,
             criteria=results,
+            truncated=truncated,
         )
 
     @abstractmethod

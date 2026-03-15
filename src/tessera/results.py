@@ -90,6 +90,10 @@ class GradeResult(BaseModel):
     max_score: float
     coverage: float = 1.0
     criteria: list[CriterionResult]
+    truncated: bool = False
+    # only set by graders that score the response as a whole
+    level: float | None = None
+    reason: str = ""
 
     @property
     def failed(self) -> list[CriterionResult]:
@@ -99,8 +103,3 @@ class GradeResult(BaseModel):
     @property
     def errors(self) -> list[CriterionResult]:
         return [r for r in self.criteria if r.verdict is Verdict.ERROR]
-
-    @property
-    def truncated(self) -> bool:
-        """True if the judge only saw a shortened copy of the input."""
-        return any(r.truncated for r in self.criteria)

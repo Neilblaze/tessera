@@ -26,6 +26,7 @@ class CriterionResult(BaseModel):
     value: float | None = Field(default=None, ge=0.0, le=1.0)
     level: float | None = None
     reason: str = ""
+    critical: bool = False
     truncated: bool = False
     attempts: int = 1
     error: str | None = None
@@ -42,6 +43,7 @@ class CriterionResult(BaseModel):
             verdict=verdict,
             value=1.0 if verdict is Verdict.MET else 0.0,
             reason=reason,
+            critical=criterion.critical,
         )
 
     @classmethod
@@ -59,6 +61,7 @@ class CriterionResult(BaseModel):
             value=value,
             level=level,
             reason=reason,
+            critical=criterion.critical,
         )
 
     @classmethod
@@ -73,6 +76,7 @@ class CriterionResult(BaseModel):
             error=error,
             raw=raw,
             attempts=attempts,
+            critical=criterion.critical,
         )
 
     @property
@@ -89,6 +93,7 @@ class GradeResult(BaseModel):
     raw_score: float
     max_score: float
     coverage: float = 1.0
+    gated: bool = False
     criteria: list[CriterionResult]
     truncated: bool = False
     # only set by graders that score the response as a whole

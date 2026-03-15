@@ -54,6 +54,8 @@ class Criterion(BaseModel):
 
     Positive weights reward a response that meets the requirement. Negative weights
     describe mistakes, and the weight is subtracted when the mistake shows up.
+    A ``critical`` criterion gates the whole score, missing it (or making the
+    mistake) zeroes the response no matter what else it got right.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -63,6 +65,7 @@ class Criterion(BaseModel):
     id: str = ""
     tags: tuple[str, ...] = ()
     scale: Scale | None = None
+    critical: bool = False
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:

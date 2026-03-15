@@ -69,7 +69,8 @@ score: a whole number from {{low}} to {{high}}"""
 HOLISTIC_SYSTEM = """\
 You give a response one overall score against a list of criteria. Higher weight means \
 the criterion matters more. Criteria marked [mistake] describe errors that should pull \
-the score down when the response makes them.
+the score down when the response makes them. Missing a [required] criterion, or doing \
+something marked [must not happen], means the lowest score.
 
 Judge only what the response actually says. Do not reward length on its own."""
 
@@ -210,6 +211,8 @@ def holistic(
     lines = []
     for criterion in criteria:
         marker = "[mistake] " if criterion.is_penalty else ""
+        if criterion.critical:
+            marker += "[must not happen] " if criterion.is_penalty else "[required] "
         lines.append(f"- {marker}(weight {abs(criterion.weight):g}) {criterion.requirement}")
     user = render(
         HOLISTIC_USER,

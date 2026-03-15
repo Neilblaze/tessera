@@ -22,6 +22,7 @@ class Score:
     raw: float
     max: float
     coverage: float = 1.0
+    gated: bool = False
 
 
 def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -34,17 +35,23 @@ def weighted_score(
     """Weighted sum over the positive weight, clipped to the unit interval.
 
     A rubric made only of penalties starts at 1 and loses points for every mistake found.
+    Critical criteria then multiply in, by ``v`` when positive and by ``1 - v`` when
+    they are penalties, so a missed one takes the score to zero.
     """
     items = list(results)
     graded: list[tuple[float, float]] = []
+    gate = 1.0
     for r in items:
-        if r.verdict is Verdict.ERROR or r.value is None:
+        value = r.value
+        if r.verdict is Verdict.ERROR or value is None:
             if on_error == "raise":
                 raise GradingError(f"criterion {r.id!r} was not graded, {r.error or 'no value'}")
-            if on_error == "fail":
-                graded.append((r.weight, 0.0 if r.weight > 0 else 1.0))
-            continue
-        graded.append((r.weight, r.value))
+            if on_error != "fail":
+                continue
+            value = 0.0 if r.weight > 0 else 1.0
+        graded.append((r.weight, value))
+        if r.critical:
+            gate *= (1.0 - value) if r.weight < 0 else value
 
     positive = sum(w for w, _ in graded if w > 0)
     negative = sum(-w for w, _ in graded if w < 0)
@@ -58,4 +65,10 @@ def weighted_score(
     total = sum(abs(r.weight) for r in items)
     covered = sum(abs(w) for w, _ in graded)
     coverage = covered / total if total else 0.0
-    return Score(score=clamp(score), raw=raw, max=positive, coverage=coverage)
+    return Score(
+        score=clamp(score) * gate,
+        raw=raw,
+        max=positive,
+        coverage=coverage,
+        gated=gate < 1.0,
+    )

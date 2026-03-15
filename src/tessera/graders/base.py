@@ -97,6 +97,7 @@ class Grader(ABC):
             raw_score=score.raw,
             max_score=score.max,
             coverage=score.coverage,
+            gated=score.gated,
             criteria=results,
             truncated=truncated,
         )

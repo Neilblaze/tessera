@@ -12,6 +12,8 @@ from tessera.criterion import Criterion
 class Verdict(str, Enum):
     MET = "met"
     UNMET = "unmet"
+    # the criterion does not apply to this response, it counts for nothing
+    NA = "na"
     # the judge never gave a usable answer
     ERROR = "error"
 
@@ -41,7 +43,7 @@ class CriterionResult(BaseModel):
             requirement=criterion.requirement,
             weight=criterion.weight,
             verdict=verdict,
-            value=1.0 if verdict is Verdict.MET else 0.0,
+            value=_VALUES.get(verdict),
             reason=reason,
             critical=criterion.critical,
         )
@@ -81,9 +83,17 @@ class CriterionResult(BaseModel):
 
     @property
     def ok(self) -> bool:
-        """True when this criterion helped the response, or a penalty was avoided."""
+        """True when this criterion helped the response, or a penalty was avoided.
+
+        N/A counts as ok since nothing went wrong.
+        """
+        if self.verdict is Verdict.NA:
+            return True
         met = self.verdict is Verdict.MET
         return not met if self.weight < 0 else met
+
+
+_VALUES = {Verdict.MET: 1.0, Verdict.UNMET: 0.0}
 
 
 class GradeResult(BaseModel):
@@ -108,3 +118,7 @@ class GradeResult(BaseModel):
     @property
     def errors(self) -> list[CriterionResult]:
         return [r for r in self.criteria if r.verdict is Verdict.ERROR]
+
+    @property
+    def not_applicable(self) -> list[CriterionResult]:
+        return [r for r in self.criteria if r.verdict is Verdict.NA]

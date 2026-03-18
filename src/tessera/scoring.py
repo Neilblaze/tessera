@@ -36,9 +36,10 @@ def weighted_score(
 
     A rubric made only of penalties starts at 1 and loses points for every mistake found.
     Critical criteria then multiply in, by ``v`` when positive and by ``1 - v`` when
-    they are penalties, so a missed one takes the score to zero.
+    they are penalties, so a missed one takes the score to zero. N/A results are
+    left out completely, they neither earn nor lower coverage.
     """
-    items = list(results)
+    items = [r for r in results if r.verdict is not Verdict.NA]
     graded: list[tuple[float, float]] = []
     gate = 1.0
     for r in items:
@@ -64,7 +65,7 @@ def weighted_score(
         score = 0.0
     total = sum(abs(r.weight) for r in items)
     covered = sum(abs(w) for w, _ in graded)
-    coverage = covered / total if total else 0.0
+    coverage = covered / total if total else 1.0
     return Score(
         score=clamp(score) * gate,
         raw=raw,

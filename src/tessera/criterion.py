@@ -56,6 +56,10 @@ class Criterion(BaseModel):
     describe mistakes, and the weight is subtracted when the mistake shows up.
     A ``critical`` criterion gates the whole score, missing it (or making the
     mistake) zeroes the response no matter what else it got right.
+
+    Set ``allow_na`` for criteria that only make sense for some prompts, like
+    "warns about drug interactions" on a rubric shared across medical questions.
+    The judge may then answer N/A and the criterion drops out of the score.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -66,6 +70,7 @@ class Criterion(BaseModel):
     tags: tuple[str, ...] = ()
     scale: Scale | None = None
     critical: bool = False
+    allow_na: bool = False
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:

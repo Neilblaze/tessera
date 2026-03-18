@@ -131,3 +131,21 @@ def test_parse_batch_json_and_missing_entries():
 def test_parse_batch_later_line_wins():
     parsed = parse_batch("C1: YES\nC1: NO | actually the date is wrong", 1)
     assert parsed[0].label == "no"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["verdict: NA", "verdict: N/A", "Verdict: not applicable", '{"verdict": "n/a"}', "\n\nNA"],
+)
+def test_not_applicable(text):
+    assert parse_verdict(text).label == "na"
+
+
+def test_restated_format_with_na_is_skipped():
+    text = "Format is verdict: YES, NO or NA\nreason: the question is about cooking\nverdict: NA"
+    assert parse_verdict(text).label == "na"
+
+
+def test_parse_batch_na():
+    parsed = parse_batch("C1: YES | ok\nC2: N/A | not a medical question", 2)
+    assert parsed[1].label == "na"

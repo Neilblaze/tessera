@@ -59,3 +59,25 @@ async def test_missing_lines_are_asked_again_one_by_one():
 def test_max_criteria_must_be_positive():
     with pytest.raises(ValueError):
         Batched(FunctionJudge(lambda m: ""), max_criteria=0)
+
+
+async def test_batched_marks_and_reads_na():
+    prompts = []
+
+    def fn(messages):
+        prompts.append(messages[-1]["content"])
+        return "C1: YES | fine\nC2: NA | no dosage asked\nC3: NA | sneaky"
+
+    rubric = Rubric(
+        [
+            Criterion("Answers the question"),
+            Criterion("States a safe dosage", allow_na=True),
+            Criterion("Uses plain language"),
+        ]
+    )
+    result = await Batched(FunctionJudge(fn)).grade(rubric, "x")
+    assert "C2. [if relevant] States a safe dosage" in prompts[0]
+    assert result.criteria[1].verdict is Verdict.NA
+    # C3 is not allowed to be NA, so it went back to the judge on its own and
+    # the fake judge keeps answering with lines it can't read, so it errors out
+    assert result.criteria[2].verdict is Verdict.ERROR

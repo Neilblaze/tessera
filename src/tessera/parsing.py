@@ -12,10 +12,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Label = Literal["yes", "no"]
+Label = Literal["yes", "no", "na"]
 
 _FENCE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\n?(.*?)```", re.S)
-_LABEL = r"(not[\s_]+met|unmet|met|yes|no|pass|fail|true|false)"
+_LABEL = r"(not[\s_]+met|not[\s_]+applicable|unmet|met|yes|no|n/?a|pass|fail|true|false)"
 _VERDICT_LINE = re.compile(
     r"\b(?:verdict|answer|decision|judg(?:e)?ment|criterion_status|status)\b[\"'*\s]*[:=]"
     r"[\"'*\s]*" + _LABEL + r"\b(?P<rest>[^\n]*)",
@@ -30,7 +30,7 @@ _LONE_LABEL = re.compile(
     r"^[\W_]*(?:(?:final[ \t]+)?(?:answer|verdict|decision)[\W_]*)?" + _LABEL + r"[\W_]*$",
     re.IGNORECASE,
 )
-_ECHO = re.compile(r"^\s*(?:or|/|\|)\s*(?:yes|no|met|unmet)\b", re.IGNORECASE)
+_ECHO = re.compile(r"^\s*(?:or|/|\||,)\s*(?:yes|no|met|unmet|n/?a)\b", re.IGNORECASE)
 
 _WORDS: dict[str, Label] = {
     "yes": "yes",
@@ -45,6 +45,10 @@ _WORDS: dict[str, Label] = {
     "fail": "no",
     "false": "no",
     "not satisfied": "no",
+    "na": "na",
+    "n/a": "na",
+    "not applicable": "na",
+    "does not apply": "na",
 }
 
 VERDICT_KEYS = ("verdict", "criterion_status", "answer", "decision", "result", "label", "met")
@@ -115,7 +119,7 @@ def split_reasoning(text: str) -> tuple[str, str]:
 
 
 def normalize_label(value: object) -> Label | None:
-    """Map yes, met, pass, true and friends onto ``yes`` or ``no``."""
+    """Map yes, met, pass, true and friends onto ``yes``, ``no`` or ``na``."""
     if isinstance(value, bool):
         return "yes" if value else "no"
     if not isinstance(value, str):

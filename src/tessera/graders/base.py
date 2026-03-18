@@ -10,7 +10,7 @@ from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message
-from tessera.parsing import parse_score, parse_verdict, split_reasoning
+from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import ErrorPolicy, weighted_score
@@ -21,6 +21,8 @@ T = TypeVar("T")
 
 # used when neither the grader nor the judge knows the context size
 DEFAULT_CONTEXT_WINDOW = 8192
+
+VERDICTS = {"yes": Verdict.MET, "no": Verdict.UNMET, "na": Verdict.NA}
 
 
 class Grader(ABC):
@@ -114,15 +116,21 @@ class Grader(ABC):
         if criterion.scale is not None:
             return await self.judge_scaled(criterion, response, query)
         messages = prompts.binary(criterion, response, query=query)
-        parsed, completion, attempts, error = await self.ask(
-            messages, parse_verdict, prompts.REPAIR_BINARY
-        )
+        repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
+
+        def parse(text: str) -> ParsedVerdict | None:
+            parsed = parse_verdict(text)
+            # an NA the rubric did not allow is no answer, ask again
+            if parsed is None or (parsed.label == "na" and not criterion.allow_na):
+                return None
+            return parsed
+
+        parsed, completion, attempts, error = await self.ask(messages, parse, repair)
         if parsed is None:
             return CriterionResult.failure(
                 criterion, error, raw=completion.text if completion else None, attempts=attempts
             )
-        verdict = Verdict.MET if parsed.label == "yes" else Verdict.UNMET
-        result = CriterionResult.from_verdict(criterion, verdict, parsed.reason)
+        result = CriterionResult.from_verdict(criterion, VERDICTS[parsed.label], parsed.reason)
         return result.model_copy(update={"attempts": attempts})
 
     async def judge_scaled(

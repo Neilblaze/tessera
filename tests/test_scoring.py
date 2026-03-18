@@ -97,3 +97,27 @@ def test_soft_values_gate_softly():
     soft = critical(1, True).model_copy(update={"value": 0.5})
     s = weighted_score([soft, result(1, True)])
     assert s.score == pytest.approx(0.75 * 0.5)
+
+
+def na(weight: float, critical: bool = False) -> CriterionResult:
+    criterion = Criterion("n", weight=weight, critical=critical, allow_na=True)
+    return CriterionResult.from_verdict(criterion, Verdict.NA)
+
+
+def test_na_drops_out_of_both_sums():
+    s = weighted_score([result(2, True), result(1, False), na(5), na(-3)])
+    assert s.score == pytest.approx(2 / 3)
+    assert s.max == 3.0
+    assert s.coverage == 1.0
+
+
+def test_na_critical_does_not_gate():
+    s = weighted_score([result(1, True), na(1, critical=True)])
+    assert s.score == 1.0
+    assert not s.gated
+
+
+def test_na_is_ok_and_not_failed():
+    assert na(1).ok
+    assert na(-1).ok
+    assert na(1).value is None

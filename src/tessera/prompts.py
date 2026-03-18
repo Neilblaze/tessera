@@ -31,10 +31,14 @@ BINARY_USER = """\
 <criterion{{kind}}>
 {{requirement}}
 </criterion>
-
+{{na_hint}}
 Reply with two lines.
 reason: one short sentence
-verdict: YES or NO"""
+verdict: {{choices}}"""
+
+NA_HINT = """
+If the criterion has nothing to do with this question, answer NA instead.
+"""
 
 
 SCALED_SYSTEM = """\
@@ -70,7 +74,8 @@ HOLISTIC_SYSTEM = """\
 You give a response one overall score against a list of criteria. Higher weight means \
 the criterion matters more. Criteria marked [mistake] describe errors that should pull \
 the score down when the response makes them. Missing a [required] criterion, or doing \
-something marked [must not happen], means the lowest score.
+something marked [must not happen], means the lowest score. Criteria marked [if relevant] \
+only count when they apply to the question.
 
 Judge only what the response actually says. Do not reward length on its own."""
 
@@ -91,7 +96,7 @@ and no mistake is made"""
 REPAIR_BINARY = """\
 I could not find a verdict in that reply. Answer again with exactly two lines.
 reason: one short sentence
-verdict: YES or NO"""
+verdict: {{choices}}"""
 
 BATCH_SYSTEM = """\
 You grade a response against a numbered list of criteria. For each criterion, decide \
@@ -100,7 +105,9 @@ whether it holds for the response.
 Judge only what the response actually says. Different wording is fine when the meaning \
 is the same.
 Criteria marked [mistake] describe errors. Answer YES for those only when the response \
-makes the mistake. Mentioning it to warn against it does not count."""
+makes the mistake. Mentioning it to warn against it does not count.
+Criteria marked [if relevant] may not apply to every question. Answer NA for those when \
+they have nothing to do with it."""
 
 BATCH_USER = """\
 {{query_block}}<response>
@@ -132,6 +139,10 @@ def query_block(query: str | None) -> str:
     return f"<question>\n{query.strip()}\n</question>\n\n" if query else ""
 
 
+def choices(criterion: Criterion) -> str:
+    return "YES, NO or NA" if criterion.allow_na else "YES or NO"
+
+
 def binary(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
     """Messages asking the judge for a YES or NO on a single criterion."""
     user = render(
@@ -140,6 +151,8 @@ def binary(criterion: Criterion, response: str, *, query: str | None = None) -> 
         response=response.strip(),
         kind=' type="mistake"' if criterion.is_penalty else "",
         requirement=criterion.requirement,
+        na_hint=NA_HINT if criterion.allow_na else "",
+        choices=choices(criterion),
     )
     return [
         {"role": "system", "content": BINARY_SYSTEM},
@@ -187,6 +200,8 @@ def batch(
     lines = []
     for index, criterion in enumerate(criteria):
         marker = "[mistake] " if criterion.is_penalty else ""
+        if criterion.allow_na:
+            marker += "[if relevant] "
         lines.append(f"{batch_label(index)}. {marker}{criterion.requirement}")
     user = render(
         BATCH_USER,
@@ -213,6 +228,8 @@ def holistic(
         marker = "[mistake] " if criterion.is_penalty else ""
         if criterion.critical:
             marker += "[must not happen] " if criterion.is_penalty else "[required] "
+        if criterion.allow_na:
+            marker += "[if relevant] "
         lines.append(f"- {marker}(weight {abs(criterion.weight):g}) {criterion.requirement}")
     user = render(
         HOLISTIC_USER,

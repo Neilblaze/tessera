@@ -8,10 +8,10 @@ from collections.abc import Sequence
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.errors import JudgeError
-from tessera.graders.base import FitPolicy, Grader
+from tessera.graders.base import VERDICTS, FitPolicy, Grader
 from tessera.judges import Judge, Message
 from tessera.parsing import ParsedVerdict, parse_batch, split_reasoning
-from tessera.results import CriterionResult, Verdict
+from tessera.results import CriterionResult
 from tessera.scoring import ErrorPolicy
 from tessera.tokens import estimate_messages, estimate_tokens
 
@@ -124,9 +124,9 @@ class Batched(Grader):
         results: list[CriterionResult] = []
         for index, criterion in enumerate(chunk):
             verdict = parsed.get(index)
-            if verdict is None:
+            if verdict is None or (verdict.label == "na" and not criterion.allow_na):
                 results.append(await self.judge_one(criterion, response, query))
                 continue
-            label = Verdict.MET if verdict.label == "yes" else Verdict.UNMET
+            label = VERDICTS[verdict.label]
             results.append(CriterionResult.from_verdict(criterion, label, verdict.reason))
         return results

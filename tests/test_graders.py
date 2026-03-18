@@ -148,3 +148,38 @@ async def test_backend_failure_is_an_error_verdict():
     result = await Rubric(["Is polite"]).grade("x", judge=FunctionJudge(fn))
     assert result.criteria[0].verdict is Verdict.ERROR
     assert "server down" in result.criteria[0].error
+
+
+async def test_na_allowed_drops_criterion():
+    def fn(messages):
+        if "NA" in messages[-1]["content"]:
+            return "reason: not about medicine\nverdict: NA"
+        return "verdict: YES"
+
+    rubric = Rubric(
+        [
+            Criterion("Answers the question", weight=2),
+            Criterion("Warns about drug interactions", weight=3, allow_na=True),
+        ]
+    )
+    result = await rubric.grade("Boil the pasta for 9 minutes.", judge=FunctionJudge(fn))
+    assert result.criteria[1].verdict is Verdict.NA
+    assert [r.id for r in result.not_applicable] == [rubric[1].id]
+    assert result.score == 1.0
+    assert result.coverage == 1.0
+
+
+async def test_na_not_allowed_is_asked_again():
+    replies = iter(["verdict: NA", "verdict: NO"])
+    seen = []
+
+    def fn(messages):
+        seen.append(messages)
+        return next(replies)
+
+    result = await Rubric(["Cites a source"]).grade("x", judge=FunctionJudge(fn))
+    assert result.criteria[0].verdict is Verdict.UNMET
+    assert result.criteria[0].attempts == 2
+    # the plain prompt never offers NA
+    assert "NA" not in seen[0][-1]["content"]
+    assert "YES or NO" in seen[1][-1]["content"]

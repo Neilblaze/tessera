@@ -1,0 +1,71 @@
+"""Client for the OpenAI style chat completions API."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import httpx
+
+from tessera.errors import JudgeError
+from tessera.judges.base import Completion, Message
+from tessera.judges.http import HTTPJudge
+
+
+class OpenAICompatible(HTTPJudge):
+    """Client for servers that speak the OpenAI chat completions API.
+
+    That covers vLLM, llama.cpp's llama-server, LM Studio, SGLang, Ollama's ``/v1``
+    route and most hosted APIs.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "http://localhost:8000/v1",
+        api_key: str | None = None,
+        timeout: float = 120.0,
+        max_retries: int = 3,
+        headers: Mapping[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        context_window: int | None = None,
+    ) -> None:
+        self.context_window = context_window
+        super().__init__(
+            model,
+            base_url=base_url,
+            api_key=api_key,
+            timeout=timeout,
+            max_retries=max_retries,
+            headers=headers,
+            transport=transport,
+        )
+
+    def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
+            if options.get(key) is not None:
+                payload[key] = options[key]
+        payload.update(options.get("extra_body") or {})
+        return payload
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        payload = self.build_payload(messages, **options)
+        data = await self._post("/chat/completions", payload)
+        try:
+            choice = data["choices"][0]
+            message = choice.get("message") or {}
+        except (KeyError, IndexError, TypeError) as exc:
+            raise JudgeError(f"unexpected response shape from {self.base_url}") from exc
+        usage = data.get("usage") or {}
+        return Completion(
+            text=message.get("content") or "",
+            # vLLM, llama-server and friends report thinking separately when asked to
+            reasoning=message.get("reasoning_content") or message.get("reasoning"),
+            model=data.get("model", self.model),
+            finish_reason=choice.get("finish_reason"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            raw=data,
+        )

@@ -53,7 +53,7 @@ async def test_basic_completion_and_payload():
 
 
 async def test_retries_on_503_then_succeeds(monkeypatch):
-    monkeypatch.setattr("tessera.judges._backoff", lambda attempt: 0)
+    monkeypatch.setattr("tessera.judges.http._backoff", lambda attempt: 0)
     calls = {"n": 0}
 
     def handler(request):
@@ -68,7 +68,7 @@ async def test_retries_on_503_then_succeeds(monkeypatch):
 
 
 async def test_gives_up_after_max_retries(monkeypatch):
-    monkeypatch.setattr("tessera.judges._backoff", lambda attempt: 0)
+    monkeypatch.setattr("tessera.judges.http._backoff", lambda attempt: 0)
 
     def handler(request):
         return httpx.Response(429, headers={"retry-after": "0"}, text="slow down")

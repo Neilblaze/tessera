@@ -23,7 +23,7 @@ class Holistic(Grader):
     dozen weighted criteria in mind at once.
     """
 
-    def __init__(self, judge: Judge, *, low: int = 1, high: int = 10, **kwargs: Any) -> None:
+    def __init__(self, judge: Judge | str, *, low: int = 1, high: int = 10, **kwargs: Any) -> None:
         super().__init__(judge, **kwargs)
         self.scale = Scale(low=low, high=high)
 

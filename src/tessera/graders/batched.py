@@ -29,7 +29,7 @@ class Batched(Grader):
 
     def __init__(
         self,
-        judge: Judge,
+        judge: Judge | str,
         *,
         max_criteria: int = 6,
         concurrency: int = 4,

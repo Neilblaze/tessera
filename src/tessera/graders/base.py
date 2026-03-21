@@ -9,7 +9,7 @@ from typing import Literal, TypeVar
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
-from tessera.judges import Completion, Judge, Message
+from tessera.judges import Completion, Judge, Message, resolve
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -28,13 +28,15 @@ VERDICTS = {"yes": Verdict.MET, "no": Verdict.UNMET, "na": Verdict.NA}
 class Grader(ABC):
     """Base class. Subclasses decide how criteria are put in front of the judge.
 
+    ``judge`` is a judge object or a spec string like ``"ollama:qwen3:4b"``.
+
     ``retries`` is how many times an unreadable reply gets a repair prompt.
     ``on_error`` decides what a criterion that still failed does to the score.
     """
 
     def __init__(
         self,
-        judge: Judge,
+        judge: Judge | str,
         *,
         concurrency: int = 4,
         temperature: float = 0.0,
@@ -48,7 +50,7 @@ class Grader(ABC):
             raise ValueError("concurrency must be at least 1")
         if retries < 0:
             raise ValueError("retries can't be negative")
-        self.judge = judge
+        self.judge = resolve(judge)
         self.concurrency = concurrency
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -56,7 +58,7 @@ class Grader(ABC):
         self.retries = retries
         self.on_error = on_error
         self.context_window = (
-            context_window or getattr(judge, "context_window", None) or DEFAULT_CONTEXT_WINDOW
+            context_window or getattr(self.judge, "context_window", None) or DEFAULT_CONTEXT_WINDOW
         )
 
     def budget(self, max_tokens: int | None = None) -> Budget:

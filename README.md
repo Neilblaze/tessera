@@ -49,6 +49,21 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Judges
+
+A judge can be an object or a short spec string. The part before the first colon picks
+the backend.
+
+```python
+await rubric.grade(answer, judge="ollama:qwen3:4b")
+await rubric.grade(answer, judge="llamacpp:any")
+await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-box:8000/v1")
+```
+
+Known backends are `ollama`, `vllm`, `sglang`, `llamacpp`, `lmstudio`, `localai`, `mlx`
+and `jan` for local servers, plus `openai`, `openrouter`, `groq`, `together` and `hf`
+for hosted ones (those read their key from the usual environment variable).
+
 ## Scoring
 
 Every criterion has a weight. Positive weights are things you want to see, negative

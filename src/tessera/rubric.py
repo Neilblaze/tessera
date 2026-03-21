@@ -133,7 +133,7 @@ class Rubric(BaseModel):
         self,
         response: str,
         *,
-        judge: Judge | None = None,
+        judge: Judge | str | None = None,
         grader: Grader | None = None,
         query: str | None = None,
     ) -> GradeResult:

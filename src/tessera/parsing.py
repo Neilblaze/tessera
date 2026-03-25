@@ -15,14 +15,31 @@ from typing import Any, Literal
 Label = Literal["yes", "no", "na"]
 
 _FENCE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\n?(.*?)```", re.S)
-_LABEL = r"(not[\s_]+met|not[\s_]+applicable|unmet|met|yes|no|n/?a|pass|fail|true|false)"
+# a few non english answers too, multilingual judges like qwen drift into them now and then
+_FOREIGN_YES = ("是", "是的", "符合", "满足", "はい", "हाँ", "हां", "sí", "si", "oui", "ja", "sim")
+_FOREIGN_NO = ("否", "不是", "不符合", "不满足", "いいえ", "नहीं", "non", "nein", "não", "nao")
+_FOREIGN_NA = ("不适用", "該当なし", "non applicable", "no aplica", "nicht zutreffend")
+_FOREIGN = "|".join(
+    re.escape(w).replace(r"\ ", r"[\s_]+")
+    for w in sorted(_FOREIGN_YES + _FOREIGN_NO + _FOREIGN_NA, key=len, reverse=True)
+)
+_LABEL = (
+    r"(not[\s_]+met|not[\s_]+applicable|"
+    + _FOREIGN
+    + r"|unmet|met|yes|no|n/?a|pass|fail|true|false)"
+)
+_COLON = r"[\"'*\s]*[:=：][\"'*\s]*"
 _VERDICT_LINE = re.compile(
-    r"\b(?:verdict|answer|decision|judg(?:e)?ment|criterion_status|status)\b[\"'*\s]*[:=]"
-    r"[\"'*\s]*" + _LABEL + r"\b(?P<rest>[^\n]*)",
+    r"(?:\b(?:verdict|answer|decision|judg(?:e)?ment|criterion_status|status)\b|判断|判定|结论|答案)"
+    + _COLON
+    + _LABEL
+    + r"\b(?P<rest>[^\n]*)",
     re.IGNORECASE,
 )
 _REASON_LINE = re.compile(
-    r"\b(?:reason|explanation|rationale|justification)\b[\"'*\s]*[:=]\s*(?P<reason>[^\n]+)",
+    r"(?:\b(?:reason|explanation|rationale|justification)\b|理由|原因)"
+    + _COLON
+    + r"(?P<reason>[^\n]+)",
     re.IGNORECASE,
 )
 # a final line that is just the label, maybe after "answer" or "final verdict"
@@ -50,6 +67,9 @@ _WORDS: dict[str, Label] = {
     "not applicable": "na",
     "does not apply": "na",
 }
+_WORDS.update(dict.fromkeys(_FOREIGN_YES, "yes"))
+_WORDS.update(dict.fromkeys(_FOREIGN_NO, "no"))
+_WORDS.update(dict.fromkeys(_FOREIGN_NA, "na"))
 
 VERDICT_KEYS = ("verdict", "criterion_status", "answer", "decision", "result", "label", "met")
 REASON_KEYS = ("reason", "explanation", "rationale", "justification", "reasoning")
@@ -124,7 +144,7 @@ def normalize_label(value: object) -> Label | None:
         return "yes" if value else "no"
     if not isinstance(value, str):
         return None
-    key = " ".join(value.strip().strip("\"'*`.!").lower().replace("_", " ").split())
+    key = " ".join(value.strip().strip("\"'*`.!。！").lower().replace("_", " ").split())
     return _WORDS.get(key)
 
 

@@ -149,3 +149,32 @@ def test_restated_format_with_na_is_skipped():
 def test_parse_batch_na():
     parsed = parse_batch("C1: YES | ok\nC2: N/A | not a medical question", 2)
     assert parsed[1].label == "na"
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("理由：回答提到了巴黎\n判断：是", "yes"),
+        ("结论：不符合", "no"),
+        ("答案：是。", "yes"),
+        ("verdict: 否", "no"),
+        ("結論 はい", None),
+        ("verdict: はい", "yes"),
+        ("verdict: Oui", "yes"),
+        ("verdict: Nein", "no"),
+        ("verdict: Sí, cumple el criterio", "yes"),
+        ("verdict: não", "no"),
+        ("verdict: नहीं", "no"),
+        ("verdict: non applicable", "na"),
+        ("结论：不适用", "na"),
+        ("verdict: nonsense", None),
+    ],
+)
+def test_other_languages(text, label):
+    parsed = parse_verdict(text)
+    assert (parsed.label if parsed else None) == label
+
+
+def test_chinese_reason_is_kept():
+    parsed = parse_verdict("理由：没有提到日期\n结论：否")
+    assert parsed.reason == "没有提到日期"

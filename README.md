@@ -49,6 +49,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Not in async code? `rubric.grade_sync(...)` takes the same arguments and also works
+inside a Jupyter notebook, where a loop is already running.
+
 ## Judges
 
 A judge can be an object or a short spec string. The part before the first colon picks

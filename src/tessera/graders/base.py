@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from typing import Literal, TypeVar
 
 from tessera import prompts
+from tessera._sync import run_sync
 from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message, resolve
@@ -105,6 +106,10 @@ class Grader(ABC):
             criteria=results,
             truncated=truncated,
         )
+
+    def grade_sync(self, rubric: Rubric, response: str, *, query: str | None = None) -> GradeResult:
+        """Blocking version of :meth:`grade`."""
+        return run_sync(self.grade(rubric, response, query=query))
 
     @abstractmethod
     async def judge_criteria(

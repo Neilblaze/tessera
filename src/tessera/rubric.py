@@ -145,3 +145,16 @@ class Rubric(BaseModel):
 
             grader = PerCriterion(judge)
         return await grader.grade(self, response, query=query)
+
+    def grade_sync(
+        self,
+        response: str,
+        *,
+        judge: Judge | str | None = None,
+        grader: Grader | None = None,
+        query: str | None = None,
+    ) -> GradeResult:
+        """Blocking version of :meth:`grade`, safe to call from a notebook cell."""
+        from tessera._sync import run_sync
+
+        return run_sync(self.grade(response, judge=judge, grader=grader, query=query))

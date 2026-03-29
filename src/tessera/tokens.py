@@ -44,8 +44,8 @@ def estimate_tokens(text: str) -> int:
     return int(total) + 1
 
 
-def estimate_messages(messages: Iterable[Mapping[str, str]]) -> int:
-    return sum(estimate_tokens(m.get("content", "")) + _PER_MESSAGE for m in messages) + 3
+def estimate_messages(messages: Iterable[Mapping[str, object]]) -> int:
+    return sum(estimate_tokens(str(m.get("content") or "")) + _PER_MESSAGE for m in messages) + 3
 
 
 @dataclass(frozen=True)

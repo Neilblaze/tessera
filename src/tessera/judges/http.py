@@ -99,7 +99,7 @@ class HTTPJudge:
 
 
 def _backoff(attempt: int, base: float = 0.5, cap: float = 20.0) -> float:
-    return min(cap, base * 2**attempt) * (0.5 + random.random() / 2)
+    return min(cap, base * 2.0**attempt) * (0.5 + random.random() / 2)
 
 
 def _retry_after(response: httpx.Response) -> float | None:

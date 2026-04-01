@@ -30,6 +30,15 @@ def _coerce(item: CriterionLike) -> Criterion:
     raise TypeError(f"cannot build a criterion from {type(item).__name__}")
 
 
+def _dump(criterion: Criterion) -> dict[str, Any]:
+    data: dict[str, Any] = criterion.model_dump(exclude_defaults=True, mode="json")
+    if criterion.check is not None:
+        # the type tag is a default, but loading needs it to pick the check class
+        dumped = criterion.check.model_dump(exclude_defaults=True, mode="json")
+        data["check"] = {"type": criterion.check.type, **dumped}
+    return data
+
+
 class Rubric(BaseModel):
     """An ordered set of weighted criteria."""
 
@@ -112,8 +121,11 @@ class Rubric(BaseModel):
         return loading.build_rubric(loading.read_file(path), cls)
 
     def to_dict(self) -> dict[str, Any]:
+        custom = [c.id for c in self.criteria if c.check is not None and c.check.type == "function"]
+        if custom:
+            raise ValueError(f"criteria {custom} use python functions and can't be saved")
         data: dict[str, Any] = self.model_dump(exclude_defaults=True, mode="json")
-        data["criteria"] = [c.model_dump(exclude_defaults=True, mode="json") for c in self.criteria]
+        data["criteria"] = [_dump(c) for c in self.criteria]
         return data
 
     def dump(self, path: str | Path) -> None:
@@ -140,6 +152,10 @@ class Rubric(BaseModel):
         """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``."""
         if grader is None:
             if judge is None:
+                if all(c.check is not None for c in self.criteria):
+                    from tessera.graders.base import grade_checks
+
+                    return grade_checks(self, response)
                 raise ValueError("pass either a judge or a grader")
             from tessera.graders import PerCriterion
 

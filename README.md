@@ -67,6 +67,28 @@ Known backends are `ollama`, `vllm`, `sglang`, `llamacpp`, `lmstudio`, `localai`
 and `jan` for local servers, plus `openai`, `openrouter`, `groq`, `together` and `hf`
 for hosted ones (those read their key from the usual environment variable).
 
+## Checks
+
+Some criteria don't need a model at all. Give them a `check` and they are decided in
+Python, on the full response, before the judge sees anything.
+
+```python
+from tessera.checks import Contains, Json, Length, Regex
+
+rubric = Rubric(
+    [
+        Criterion("Explains the refund policy", weight=3),
+        Criterion(check=Length(max=120), weight=1),
+        Criterion(check=Regex(pattern=r"ORD-\d{6}"), weight=1),
+        Criterion("Promises a refund date", check=Contains(text="guarantee"), weight=-2),
+    ]
+)
+```
+
+Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`,
+`bullets` and `case`. A plain function that takes the response and returns a bool or a
+float works too. A rubric made only of checks can be graded without a judge.
+
 ## Scoring
 
 Every criterion has a weight. Positive weights are things you want to see, negative

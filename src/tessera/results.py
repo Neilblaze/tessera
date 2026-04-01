@@ -6,6 +6,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from tessera.checks import Outcome
 from tessera.criterion import Criterion
 
 
@@ -30,6 +31,7 @@ class CriterionResult(BaseModel):
     reason: str = ""
     critical: bool = False
     truncated: bool = False
+    # judge calls spent on this criterion, zero for checks
     attempts: int = 1
     error: str | None = None
     raw: str | None = None
@@ -64,6 +66,20 @@ class CriterionResult(BaseModel):
             level=level,
             reason=reason,
             critical=criterion.critical,
+        )
+
+    @classmethod
+    def from_check(cls, criterion: Criterion, outcome: Outcome) -> CriterionResult:
+        value = min(1.0, max(0.0, outcome.value))
+        return cls(
+            id=criterion.id,
+            requirement=criterion.requirement,
+            weight=criterion.weight,
+            verdict=Verdict.MET if value >= 0.5 else Verdict.UNMET,
+            value=value,
+            reason=outcome.reason,
+            critical=criterion.critical,
+            attempts=0,
         )
 
     @classmethod

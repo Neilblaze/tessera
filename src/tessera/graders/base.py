@@ -92,20 +92,19 @@ class Grader(ABC):
     async def grade(
         self, rubric: Rubric, response: str, *, query: str | None = None
     ) -> GradeResult:
-        response, query, truncated = self.fit_inputs(rubric.criteria, response, query)
-        results = await self.judge_criteria(rubric.criteria, response, query=query)
-        if truncated:
-            results = [r.model_copy(update={"truncated": True}) for r in results]
-        score = weighted_score(results, on_error=self.on_error)
-        return GradeResult(
-            score=score.score,
-            raw_score=score.raw,
-            max_score=score.max,
-            coverage=score.coverage,
-            gated=score.gated,
-            criteria=results,
-            truncated=truncated,
-        )
+        # checks see the full response, only the judge gets the truncated one
+        checked = {c.id: run_check(c, response) for c in rubric.criteria if c.check is not None}
+        judged = [c for c in rubric.criteria if c.check is None]
+        truncated = False
+        found: list[CriterionResult] = []
+        if judged:
+            response, query, truncated = self.fit_inputs(judged, response, query)
+            found = await self.judge_criteria(judged, response, query=query)
+            if truncated:
+                found = [r.model_copy(update={"truncated": True}) for r in found]
+        by_id = {**checked, **{r.id: r for r in found}}
+        results = [by_id[c.id] for c in rubric.criteria]
+        return assemble(results, on_error=self.on_error, truncated=truncated)
 
     def grade_sync(self, rubric: Rubric, response: str, *, query: str | None = None) -> GradeResult:
         """Blocking version of :meth:`grade`."""
@@ -197,3 +196,35 @@ class Grader(ABC):
                 {"role": "user", "content": repair},
             ]
         return None, completion, self.retries + 1, error
+
+
+def run_check(criterion: Criterion, response: str) -> CriterionResult:
+    assert criterion.check is not None
+    try:
+        outcome = criterion.check.run(response)
+    except Exception as exc:
+        return CriterionResult.failure(criterion, f"check raised {exc!r}", attempts=0)
+    return CriterionResult.from_check(criterion, outcome)
+
+
+def assemble(
+    results: list[CriterionResult], *, on_error: ErrorPolicy = "exclude", truncated: bool = False
+) -> GradeResult:
+    score = weighted_score(results, on_error=on_error)
+    return GradeResult(
+        score=score.score,
+        raw_score=score.raw,
+        max_score=score.max,
+        coverage=score.coverage,
+        gated=score.gated,
+        criteria=results,
+        truncated=truncated,
+    )
+
+
+def grade_checks(rubric: Rubric, response: str) -> GradeResult:
+    """Score a rubric made only of checks, no judge needed."""
+    missing = [c.id for c in rubric.criteria if c.check is None]
+    if missing:
+        raise ValueError(f"criteria {missing} need a judge, pass judge= or grader=")
+    return assemble([run_check(c, response) for c in rubric.criteria])

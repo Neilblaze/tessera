@@ -7,7 +7,9 @@ import math
 import re
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+
+from tessera.checks import Check, coerce
 
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 
@@ -49,6 +51,9 @@ class Scale(BaseModel):
         return (level - self.low) / (self.high - self.low)
 
 
+_CHECK: TypeAdapter[Check] = TypeAdapter(Check)
+
+
 class Criterion(BaseModel):
     """One requirement with a weight.
 
@@ -60,6 +65,9 @@ class Criterion(BaseModel):
     Set ``allow_na`` for criteria that only make sense for some prompts, like
     "warns about drug interactions" on a rubric shared across medical questions.
     The judge may then answer N/A and the criterion drops out of the score.
+
+    A criterion with a ``check`` is decided in Python and never reaches the judge.
+    The requirement text defaults to a description of the check.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -71,6 +79,7 @@ class Criterion(BaseModel):
     scale: Scale | None = None
     critical: bool = False
     allow_na: bool = False
+    check: Check | None = None
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:
@@ -79,11 +88,17 @@ class Criterion(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _default_id(cls, data: Any) -> Any:
-        if isinstance(data, dict) and not data.get("id"):
-            requirement = data.get("requirement")
-            if isinstance(requirement, str):
-                data = {**data, "id": slugify(requirement)}
+    def _defaults(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get("check") is not None:
+            check = _CHECK.validate_python(coerce(data["check"]))
+            data["check"] = check
+            if not data.get("requirement"):
+                data["requirement"] = check.describe()
+        if not data.get("id") and isinstance(data.get("requirement"), str):
+            data["id"] = slugify(data["requirement"])
         return data
 
     @field_validator("requirement")

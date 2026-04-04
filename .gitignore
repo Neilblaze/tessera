@@ -24,3 +24,6 @@ uv.lock
 .DS_Store
 .idea/
 .vscode/
+
+# judge reply cache
+.tessera-cache*

@@ -89,6 +89,18 @@ Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_
 `bullets` and `case`. A plain function that takes the response and returns a bool or a
 float works too. A rubric made only of checks can be graded without a judge.
 
+## Command line
+
+```bash
+tessera validate rubric.yaml
+tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
+tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g batched
+```
+
+Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and
+its own `rubric`. Anything else is kept as metadata. Add `--cache judge.sqlite` to skip
+repeat calls while you tune a rubric.
+
 ## Scoring
 
 Every criterion has a weight. Positive weights are things you want to see, negative

@@ -1,0 +1,93 @@
+import io
+import json
+
+import pytest
+
+from tessera import FunctionJudge
+from tessera.cli import main
+
+RUBRIC = """
+name: capitals
+criteria:
+  - requirement: Names Paris as the capital
+    weight: 3
+  - requirement: Invents a population figure
+    weight: -2
+  - check: {type: length, max: 20}
+"""
+
+CHECKS_ONLY = """
+criteria:
+  - check: {type: contains, text: paris}
+  - check: {type: length, max: 3}
+"""
+
+
+@pytest.fixture
+def rubric_file(tmp_path):
+    path = tmp_path / "rubric.yaml"
+    path.write_text(RUBRIC)
+    return path
+
+
+@pytest.fixture
+def fake_judge(monkeypatch):
+    def fn(messages):
+        criterion = messages[-1]["content"].split("<criterion")[1]
+        return "verdict: YES" if "Paris" in criterion else "reason: no numbers\nverdict: NO"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(fn, name=spec))
+
+
+def run(*argv):
+    out = io.StringIO()
+    code = main(list(argv), out=out)
+    return code, out.getvalue()
+
+
+def test_grade_one_response(rubric_file, fake_judge):
+    code, out = run("grade", str(rubric_file), "-r", "Paris.", "-j", "fake:model")
+    assert code == 0
+    assert "score 1.000" in out
+    assert "met" in out
+
+
+def test_grade_json_output(rubric_file, fake_judge):
+    code, out = run("grade", str(rubric_file), "-r", "Paris.", "-j", "fake:m", "--json")
+    data = json.loads(out)
+    assert data["score"] == 1.0
+    assert len(data["criteria"]) == 3
+
+
+def test_grade_without_judge_needs_checks(rubric_file, tmp_path, capsys):
+    code, _ = run("grade", str(rubric_file), "-r", "Paris.")
+    assert code == 2
+    assert "needs a judge" in capsys.readouterr().err
+    checks = tmp_path / "checks.yaml"
+    checks.write_text(CHECKS_ONLY)
+    code, out = run("grade", str(checks), "-r", "Paris is big")
+    assert code == 0
+    assert "score 1.000" in out
+
+
+def test_grade_a_jsonl_file(rubric_file, fake_judge, tmp_path):
+    data = tmp_path / "in.jsonl"
+    data.write_text('{"id": "a", "response": "Paris"}\n{"id": "b", "response": "Lyon"}\n')
+    out_file = tmp_path / "out.jsonl"
+    code, out = run("grade", str(rubric_file), "-i", str(data), "-j", "fake:m", "-o", str(out_file))
+    assert code == 0
+    assert json.loads(out)["n"] == 2
+    assert len(out_file.read_text().splitlines()) == 2
+
+
+def test_validate(rubric_file):
+    code, out = run("validate", str(rubric_file))
+    assert code == 0
+    assert out.startswith("3 criteria, max score 4")
+    assert "[check length]" in out
+
+
+def test_missing_file(capsys):
+    code, _ = run("validate", "does-not-exist.yaml")
+    assert code == 2
+    assert "does-not-exist" in capsys.readouterr().err

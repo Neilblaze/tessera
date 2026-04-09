@@ -45,6 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument("--parallel", type=int, default=4, help="samples in flight at once")
     grade.add_argument("--cache", type=Path, help="sqlite file to cache judge replies in")
     grade.add_argument("--json", action="store_true", help="print the result as json")
+    grade.add_argument(
+        "--min-score",
+        type=float,
+        help="exit with status 1 when the score, or the mean over a file, is below this",
+    )
 
     validate = sub.add_parser("validate", help="load a rubric and show what tessera sees")
     validate.add_argument("rubric", type=Path)
@@ -94,7 +99,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         if args.output:
             report.to_jsonl(args.output)
         print(json.dumps(report.summary(), indent=2), file=out)
-        return 0
+        return _below(report.mean if report.scored else 0.0, args.min_score)
 
     if needs_judge and not args.judge:
         raise TesseraError("this rubric needs a judge, pass --judge")
@@ -106,7 +111,14 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         print_result(result, out)
     if args.output:
         args.output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    return 0
+    return _below(result.score, args.min_score)
+
+
+def _below(score: float, threshold: float | None) -> int:
+    if threshold is None or score >= threshold:
+        return 0
+    print(f"tessera: score {score:.3f} is below {threshold:g}", file=sys.stderr)
+    return 1
 
 
 def run_validate(args: argparse.Namespace, out: TextIO) -> int:

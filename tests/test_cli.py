@@ -91,3 +91,15 @@ def test_missing_file(capsys):
     code, _ = run("validate", "does-not-exist.yaml")
     assert code == 2
     assert "does-not-exist" in capsys.readouterr().err
+
+
+def test_min_score_sets_the_exit_code(rubric_file, fake_judge, tmp_path, capsys):
+    code, _ = run("grade", str(rubric_file), "-r", "Paris.", "-j", "f:m", "--min-score", "0.9")
+    assert code == 0
+    code, _ = run("grade", str(rubric_file), "-r", "Lyon " * 30, "-j", "f:m", "--min-score", "0.9")
+    assert code == 1
+    assert "below 0.9" in capsys.readouterr().err
+    data = tmp_path / "in.jsonl"
+    data.write_text('{"response": "Paris"}\n{"response": "' + "x " * 40 + '"}\n')
+    code, _ = run("grade", str(rubric_file), "-i", str(data), "-j", "f:m", "--min-score", "0.9")
+    assert code == 1

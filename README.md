@@ -99,7 +99,8 @@ tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g ba
 
 Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and
 its own `rubric`. Anything else is kept as metadata. Add `--cache judge.sqlite` to skip
-repeat calls while you tune a rubric.
+repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in
+CI when the score drops.
 
 ## Scoring
 

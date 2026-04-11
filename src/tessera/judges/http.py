@@ -6,12 +6,13 @@ import asyncio
 import email.utils
 import random
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
 
 from tessera.errors import JudgeError, RetryableJudgeError
+from tessera.judges.base import Message, shape_messages
 
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
@@ -40,6 +41,14 @@ class HTTPJudge:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        # chat template workarounds, usually set by profiles.tune
+        self.fold_system = False
+        self.system_suffix = ""
+
+    def shape(self, messages: Sequence[Message]) -> list[Message]:
+        return shape_messages(
+            messages, fold_system=self.fold_system, system_suffix=self.system_suffix
+        )
 
     def _http(self) -> httpx.AsyncClient:
         # an AsyncClient is tied to the loop it was made on, and grade_sync style

@@ -30,8 +30,11 @@ class OpenAICompatible(HTTPJudge):
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         context_window: int | None = None,
+        extra_body: Mapping[str, Any] | None = None,
     ) -> None:
         self.context_window = context_window
+        # sent with every request, vllm style chat_template_kwargs go here
+        self.extra_body: dict[str, Any] = dict(extra_body or {})
         super().__init__(
             model,
             base_url=base_url,
@@ -43,10 +46,11 @@ class OpenAICompatible(HTTPJudge):
         )
 
     def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
-        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        payload: dict[str, Any] = {"model": self.model, "messages": self.shape(messages)}
         for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
             if options.get(key) is not None:
                 payload[key] = options[key]
+        payload.update(self.extra_body)
         payload.update(options.get("extra_body") or {})
         return payload
 

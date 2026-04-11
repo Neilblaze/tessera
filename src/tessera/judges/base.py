@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
+from typing import Any, Literal, Protocol, TypedDict, cast, runtime_checkable
 
 Role = Literal["system", "user", "assistant"]
 
@@ -67,3 +67,26 @@ def _takes_kwargs(fn: Callable[..., Any]) -> bool:
     except (TypeError, ValueError):
         return False
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def shape_messages(
+    messages: Sequence[Message], *, fold_system: bool = False, system_suffix: str = ""
+) -> list[Message]:
+    """Adjust messages for chat templates with quirks.
+
+    ``fold_system`` moves system text into the first user turn, for templates that
+    reject a system role. ``system_suffix`` appends a switch like ``/no_think``.
+    """
+    out: list[dict[str, str]] = [{"role": m["role"], "content": m["content"]} for m in messages]
+    if system_suffix:
+        if out and out[0]["role"] == "system":
+            out[0]["content"] = f"{out[0]['content']}\n{system_suffix}".strip()
+        else:
+            out.insert(0, {"role": "system", "content": system_suffix})
+    if fold_system and out and out[0]["role"] == "system":
+        system = out.pop(0)["content"]
+        if out and out[0]["role"] == "user":
+            out[0]["content"] = f"{system}\n\n{out[0]['content']}"
+        else:
+            out.insert(0, {"role": "user", "content": system})
+    return cast("list[Message]", out)

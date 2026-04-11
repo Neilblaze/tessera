@@ -87,3 +87,18 @@ async def test_batched_sends_scaled_criteria_alone():
     assert len(prompts) == 2
     assert [r.id for r in result.criteria] == [c.id for c in rubric]
     assert result.criteria[1].value == 0.25
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "reason"),
+    [
+        ("Feedback: covers both points but no example. [RESULT] 4", 4, "covers both points"),
+        ("<feedback>\nmisses the date\n</feedback>\n<score>\n2\n</score>", 2, "misses the date"),
+        ("**Reasoning:** clear and correct\n\n**Result:** 5", 5, "clear and correct"),
+        ("<reasoning>ok</reasoning><highlight>x</highlight><score>3</score>", 3, "ok"),
+    ],
+)
+def test_small_judge_formats(text, value, reason):
+    parsed = parse_score(text, 1, 5)
+    assert parsed.value == value
+    assert reason in parsed.reason

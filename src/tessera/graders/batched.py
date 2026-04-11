@@ -60,7 +60,11 @@ class Batched(Grader):
         return prompts.batch(longest[: self.max_criteria], "", query=None)
 
     def _answer_tokens(self, count: int) -> int:
-        return self._batch_tokens or 64 + _TOKENS_PER_ANSWER * count
+        if self._batch_tokens:
+            return self._batch_tokens
+        thinking = self.profile is not None and self.profile.thinking != "off"
+        # a model that thinks first needs its usual thinking room on top of the answers
+        return 64 + _TOKENS_PER_ANSWER * count + (self.max_tokens if thinking else 0)
 
     def pack(
         self, criteria: Sequence[Criterion], response: str, query: str | None = None

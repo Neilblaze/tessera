@@ -12,6 +12,7 @@ from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message, resolve
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
+from tessera.profiles import for_judge
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import ErrorPolicy, weighted_score
@@ -31,7 +32,9 @@ class Grader(ABC):
 
     ``judge`` is a judge object or a spec string like ``"ollama:qwen3:4b"``.
 
-    ``retries`` is how many times an unreadable reply gets a repair prompt.
+    ``max_tokens`` and ``context_window`` default to what the model's profile
+    suggests, when tessera knows the model. ``retries`` is how many times an
+    unreadable reply gets a repair prompt.
     ``on_error`` decides what a criterion that still failed does to the score.
     """
 
@@ -41,7 +44,7 @@ class Grader(ABC):
         *,
         concurrency: int = 4,
         temperature: float = 0.0,
-        max_tokens: int = 200,
+        max_tokens: int | None = None,
         context_window: int | None = None,
         fit: FitPolicy = "truncate",
         retries: int = 2,
@@ -52,14 +55,17 @@ class Grader(ABC):
         if retries < 0:
             raise ValueError("retries can't be negative")
         self.judge = resolve(judge)
+        self.profile = for_judge(self.judge)
         self.concurrency = concurrency
         self.temperature = temperature
-        self.max_tokens = max_tokens
+        self.max_tokens = max_tokens or (self.profile.max_tokens if self.profile else 200)
         self.fit = fit
         self.retries = retries
         self.on_error = on_error
         self.context_window = (
-            context_window or getattr(self.judge, "context_window", None) or DEFAULT_CONTEXT_WINDOW
+            context_window
+            or getattr(self.judge, "context_window", None)
+            or (self.profile.grading_context if self.profile else DEFAULT_CONTEXT_WINDOW)
         )
 
     def budget(self, max_tokens: int | None = None) -> Budget:

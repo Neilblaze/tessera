@@ -37,7 +37,7 @@ _VERDICT_LINE = re.compile(
     re.IGNORECASE,
 )
 _REASON_LINE = re.compile(
-    r"(?:\b(?:reason|explanation|rationale|justification)\b|理由|原因)"
+    r"(?:\b(?:reason|reasoning|explanation|rationale|justification|feedback)\b|理由|原因)"
     + _COLON
     + r"(?P<reason>[^\n]+)",
     re.IGNORECASE,
@@ -94,8 +94,10 @@ class ParsedScore:
 SCORE_KEYS = ("score", "rating", "grade", "level", "value")
 _NUMBER = r"(-?\d+(?:\.\d+)?)"
 _PROMETHEUS = re.compile(r"\[RESULT\]\s*" + _NUMBER, re.IGNORECASE)
+# flow judge and glider wrap the number in tags
+_SCORE_TAG = re.compile(r"<score>\s*" + _NUMBER + r"\s*</score>", re.IGNORECASE)
 _SCORE_LINE = re.compile(
-    r"\b(?:score|rating|grade|level)\b[\"'*\s]*[:=][\"'*\s]*"
+    r"\b(?:score|rating|grade|level|result)\b[\"'*\s]*[:=][\"'*\s]*"
     + _NUMBER
     + r"(?:\s*(?:/|out\s+of)\s*(\d+))?",
     re.IGNORECASE,
@@ -255,7 +257,7 @@ def parse_score(text: str, low: int, high: int) -> ParsedScore | None:
             ):
                 return accept(str(value).strip(), None, reason)
 
-    for pattern in (_PROMETHEUS, _SCORE_LINE):
+    for pattern in (_PROMETHEUS, _SCORE_TAG, _SCORE_LINE):
         matches = list(pattern.finditer(text))
         if matches:
             last = matches[-1]

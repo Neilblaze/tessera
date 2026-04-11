@@ -67,6 +67,22 @@ Known backends are `ollama`, `vllm`, `sglang`, `llamacpp`, `lmstudio`, `localai`
 and `jan` for local servers, plus `openai`, `openrouter`, `groq`, `together` and `hf`
 for hosted ones (those read their key from the usual environment variable).
 
+## Model profiles
+
+Tessera keeps notes on about seventy small models in
+[`profiles.yaml`](src/tessera/data/profiles.yaml): trained context, whether the model
+thinks before answering and how to turn that off, and template quirks. Graders read it
+to pick a context window and a reply budget. `tune` goes further and applies the
+switches to your judge.
+
+```python
+from tessera.profiles import tune
+
+judge = tune(Ollama("qwen3:4b"))  # think=False, num_ctx=8192
+```
+
+Unknown models are left alone, so a private fine tune works the same as before.
+
 ## Checks
 
 Some criteria don't need a model at all. Give them a `check` and they are decided in

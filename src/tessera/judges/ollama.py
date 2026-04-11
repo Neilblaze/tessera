@@ -53,7 +53,7 @@ class Ollama(HTTPJudge):
             opts["num_ctx"] = self.num_ctx
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": list(messages),
+            "messages": self.shape(messages),
             "stream": False,
             "options": opts,
         }

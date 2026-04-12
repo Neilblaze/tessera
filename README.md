@@ -10,13 +10,20 @@ and keeps every prompt small enough for that to work.
 
 ## Install
 
-Not on PyPI yet, so install from a checkout.
+Not on PyPI yet. Install straight from GitHub, or from a checkout if you want to hack on it.
+
+```bash
+pip install "tessera-evals @ git+https://github.com/Neilblaze/tessera"
+```
 
 ```bash
 git clone https://github.com/Neilblaze/tessera
 cd tessera
 uv sync
 ```
+
+The distribution is called `tessera-evals` because the plain name is taken on PyPI.
+The import name is still `tessera`.
 
 ## Quick look
 

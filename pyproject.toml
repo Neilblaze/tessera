@@ -3,19 +3,37 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "tessera"
+name = "tessera-evals"
 dynamic = ["version"]
 description = "Weighted rubric evaluation with small language models as judges"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [{ name = "Pratyay Banerjee" }]
+keywords = ["evaluation", "llm-as-a-judge", "rubric", "small-language-models", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+
 dependencies = [
     "httpx>=0.27",
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "tomli>=2.0; python_version < '3.11'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Neilblaze/tessera"
+Issues = "https://github.com/Neilblaze/tessera/issues"
 
 [project.scripts]
 tessera = "tessera.cli:main"

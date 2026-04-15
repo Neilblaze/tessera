@@ -3,6 +3,9 @@
 Thanks for taking a look. Bug reports, rubric files that break the loader, and replies
 from small models that the parser gets wrong are all very welcome.
 
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+Security problems go through [private reporting](SECURITY.md), not public issues.
+
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/).

@@ -1,0 +1,34 @@
+name: Bug report
+description: Something broke or gave a wrong score
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest rubric and response that show it, if you can share them.
+      render: python
+  - type: input
+    id: judge
+    attributes:
+      label: Judge
+      description: Model and server, for example qwen3:4b on Ollama 0.6 or Qwen3-4B-Instruct-2507 on vLLM.
+  - type: input
+    id: version
+    attributes:
+      label: Tessera version
+      description: Output of `python -c "import tessera; print(tessera.__version__)"`
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Traceback or logs
+      render: text

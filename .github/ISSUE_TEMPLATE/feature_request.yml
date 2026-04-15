@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea for something tessera should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The evaluation you want to run and where tessera gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+  - type: textarea
+    id: refs
+    attributes:
+      label: Papers or prior work
+      description: Links are welcome if the idea comes from a paper or another tool.

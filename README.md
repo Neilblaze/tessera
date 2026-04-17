@@ -6,7 +6,7 @@ Most LLM-as-a-judge setups assume a large hosted model. Tessera goes the other w
 expects a 1B to 8B model running on your own machine through Ollama, llama.cpp or vLLM,
 and keeps every prompt small enough for that to work.
 
-> Early days. Expect the API to move around.
+> Early days. The API may still change before 1.0.
 
 ## Install
 
@@ -58,6 +58,50 @@ asyncio.run(main())
 
 Not in async code? `rubric.grade_sync(...)` takes the same arguments and also works
 inside a Jupyter notebook, where a loop is already running.
+
+## Rubric files
+
+Rubrics load from YAML, JSON or TOML. Sections become tags, and a few common field
+names from other rubric dumps (`criterion`, `points`) are understood too.
+
+```yaml
+name: refund answers
+criteria:
+  - requirement: Explains how to request a refund
+    weight: 3
+    critical: true
+  - requirement: Mentions the 30 day window
+    weight: 2
+  - requirement: Warns about restocking fees on opened items
+    weight: 1
+    allow_na: true
+  - requirement: Promises a refund the policy does not allow
+    weight: -3
+  - requirement: Tone
+    scale:
+      low: 1
+      high: 5
+      levels:
+        1: Rude or dismissive
+        3: Neutral
+        5: Warm and clear
+```
+
+```python
+rubric = Rubric.load("refunds.yaml")
+```
+
+## Graders
+
+| Grader | Judge calls | When to use it |
+| --- | --- | --- |
+| `PerCriterion` | one per criterion | the default, most stable on small judges |
+| `Batched` | one per few criteria | long rubrics on a slow machine, skipped lines are re asked |
+| `Holistic` | one per response | a quick overall score, no breakdown |
+
+All of them retry replies they can't read with a short repair prompt, give thinking
+models more room when they run out mid thought, and cut long responses down the middle
+so the prompt fits the judge's context window.
 
 ## Judges
 
@@ -137,6 +181,22 @@ $$
 
 where $v_i$ is 1 when the judge said YES and 0 otherwise. A rubric that only lists
 mistakes starts at 1 and loses points for each one it finds.
+
+$$
+s_{\text{penalties only}} = 1 + \frac{\sum_i w_i v_i}{\sum_i \lvert w_i \rvert}
+$$
+
+A few things change the picture.
+
+- **Scales.** A criterion with a `scale` is rated instead of checked, and the level is
+  mapped onto $[0, 1]$ before it goes into the sum.
+- **Critical criteria** multiply the final score by $v_i$, or by $1 - v_i$ for a
+  critical mistake, so missing one sends the score to zero.
+- **N/A.** Criteria with `allow_na` that don't apply to the question drop out of both
+  sums.
+- **Errors.** A criterion the judge never answered is left out by default and lowers
+  `coverage` instead of the score. Set `on_error="fail"` to count it as missed, or
+  `"raise"` to stop.
 
 ## License
 

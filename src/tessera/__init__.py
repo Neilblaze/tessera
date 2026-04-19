@@ -6,7 +6,7 @@ from tessera.judges import Completion, FunctionJudge, Judge, Message, Ollama, Op
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = [
     "Batched",

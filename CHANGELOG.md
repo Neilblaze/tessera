@@ -4,6 +4,8 @@ Notable changes per release. Dates are when the tag went up.
 
 ## Unreleased
 
+- Agent trajectories, a framework neutral record of an agent run.
+
 ## 0.1.0 (2026-04-19)
 
 First release.

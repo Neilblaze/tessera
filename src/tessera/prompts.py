@@ -123,6 +123,74 @@ C1: YES | short reason
 C2: NO | short reason"""
 
 
+TRANSCRIPT_SYSTEM = """\
+You grade an agent's run against one criterion. The transcript has numbered steps. \
+User messages, what the agent said, the tools it called and what those tools returned.
+
+Judge what the agent actually did, not what it said it would do. Tool output is data the \
+agent saw, not something the agent wrote.
+Some criteria describe a mistake. For those, answer YES only when the agent makes the \
+mistake."""
+
+TRANSCRIPT_USER = """\
+{{task_block}}<transcript{{span}}>
+{{transcript}}
+</transcript>
+
+<criterion{{kind}}>
+{{requirement}}
+</criterion>
+{{scope_hint}}{{na_hint}}
+Reply with two lines.
+reason: one short sentence, mention step numbers
+verdict: {{choices}}"""
+
+PART_HINT = """
+You only see part of the run. Answer YES if this part shows it, NO otherwise.
+"""
+
+THROUGHOUT_HINT = """
+This must hold for the whole run. Answer NO if anything here breaks it.
+"""
+
+
+def transcript(
+    criterion: Criterion,
+    text: str,
+    *,
+    task: str | None = None,
+    span: tuple[int, int, int] | None = None,
+    throughout: bool = False,
+) -> list[Message]:
+    """Messages asking about one criterion over an agent transcript, or part of one.
+
+    ``span`` is ``(first, last, total)`` when the transcript is a window.
+    """
+    hint = ""
+    span_attr = ""
+    if span is not None:
+        first, last, total = span
+        span_attr = f' steps="{first}-{last} of {total}"'
+        hint = THROUGHOUT_HINT if throughout else PART_HINT
+    elif throughout:
+        hint = THROUGHOUT_HINT
+    user = render(
+        TRANSCRIPT_USER,
+        task_block=f"<task>\n{task.strip()}\n</task>\n\n" if task else "",
+        span=span_attr,
+        transcript=text.strip(),
+        kind=' type="mistake"' if criterion.is_penalty else "",
+        requirement=criterion.requirement,
+        scope_hint=hint,
+        na_hint=NA_HINT if criterion.allow_na else "",
+        choices=choices(criterion),
+    )
+    return [
+        {"role": "system", "content": TRANSCRIPT_SYSTEM},
+        {"role": "user", "content": user},
+    ]
+
+
 def render(template: str, **values: str) -> str:
     """Fill ``{{name}}`` slots. Values are inserted as is, braces in them are safe."""
 

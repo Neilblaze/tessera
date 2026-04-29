@@ -1,6 +1,7 @@
 """Evaluating agents, from single tool using agents to multi agent runs."""
 
 from tessera.agents.adapters import from_any, from_chat, from_responses, load_trajectory
+from tessera.agents.grading import TrajectoryGrader
 from tessera.agents.tools import ToolMatch, match_calls, tool_f1
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory, render_step
 
@@ -10,6 +11,7 @@ __all__ = [
     "Step",
     "ToolCall",
     "Trajectory",
+    "TrajectoryGrader",
     "from_any",
     "from_chat",
     "from_responses",

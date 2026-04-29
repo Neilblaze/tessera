@@ -13,6 +13,7 @@ from tessera import loading
 from tessera.criterion import Criterion
 
 if TYPE_CHECKING:
+    from tessera.agents.trajectory import Trajectory
     from tessera.graders import Grader
     from tessera.judges import Judge
     from tessera.results import GradeResult
@@ -143,13 +144,25 @@ class Rubric(BaseModel):
 
     async def grade(
         self,
-        response: str,
+        response: str | Trajectory,
         *,
         judge: Judge | str | None = None,
         grader: Grader | None = None,
         query: str | None = None,
     ) -> GradeResult:
-        """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``."""
+        """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``.
+
+        Pass a :class:`~tessera.agents.Trajectory` to grade a whole agent run.
+        """
+        from tessera.agents.trajectory import Trajectory
+
+        if isinstance(response, Trajectory):
+            from tessera.agents.grading import TrajectoryGrader
+
+            target = grader or judge
+            if target is None:
+                raise ValueError("pass either a judge or a grader")
+            return await TrajectoryGrader(target).grade(self, response)
         if grader is None:
             if judge is None:
                 if all(c.check is not None for c in self.criteria):
@@ -164,7 +177,7 @@ class Rubric(BaseModel):
 
     def grade_sync(
         self,
-        response: str,
+        response: str | Trajectory,
         *,
         judge: Judge | str | None = None,
         grader: Grader | None = None,

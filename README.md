@@ -103,6 +103,22 @@ All of them retry replies they can't read with a short repair prompt, give think
 models more room when they run out mid thought, and cut long responses down the middle
 so the prompt fits the judge's context window.
 
+## Agent runs
+
+Pass a trajectory instead of a string and the judge sees a compact, numbered transcript
+of the run. Chat completion messages and Responses API items convert directly.
+
+```python
+from tessera.agents import from_chat
+
+run = from_chat(messages)
+result = await rubric.grade(run, judge="ollama:qwen3:4b")
+```
+
+Runs that don't fit the judge's context are split into overlapping windows of steps.
+Most criteria pass when any window shows them. Tag a criterion `throughout` when it has
+to hold everywhere, or `final` when it is only about the answer.
+
 ## Judges
 
 A judge can be an object or a short spec string. The part before the first colon picks

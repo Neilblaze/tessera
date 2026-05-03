@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from tessera.errors import TesseraError
 from tessera.graders.base import Grader
+from tessera.metrics.reliability import reliability
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
 
@@ -74,6 +75,22 @@ class Report(BaseModel):
                     continue
                 hits.setdefault(r.id, []).append(r.ok)
         return {cid: sum(v) / len(v) for cid, v in hits.items()}
+
+    def reliability(
+        self, key: str = "task", *, threshold: float = 1.0, ks: Iterable[int] = (1, 2, 4, 8)
+    ) -> dict[int, dict[str, float]]:
+        """``pass@k`` and ``pass^k`` when the same task was run several times.
+
+        Samples are grouped by ``metadata[key]``, and a try counts as a success when
+        its score reaches ``threshold``. Ungraded samples count as failures.
+        """
+        groups: dict[str, list[bool]] = {}
+        for sample in self.samples:
+            if key not in sample.metadata:
+                raise ValueError(f"sample {sample.id!r} has no {key!r} in its metadata")
+            ok = sample.score is not None and sample.score >= threshold
+            groups.setdefault(str(sample.metadata[key]), []).append(ok)
+        return reliability(groups, ks)
 
     def summary(self) -> dict[str, Any]:
         return {

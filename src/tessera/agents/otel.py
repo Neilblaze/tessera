@@ -16,7 +16,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from tessera.agents.adapters import text_of
+from tessera.agents.adapters import _output_text, text_of
 from tessera.agents.trajectory import Step, ToolCall, Trajectory
 
 Span = dict[str, Any]
@@ -202,7 +202,7 @@ def from_otel(data: Any, *, task: str | None = None) -> Trajectory:
                     role="tool",
                     name=str(name) if name else None,
                     tool_call_id=str(call_id) if call_id else None,
-                    content=result if isinstance(result, str) else json.dumps(result),
+                    content=_output_text(result),
                     error=span["error"],
                     agent=agent_of(span),
                 )

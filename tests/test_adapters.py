@@ -242,3 +242,22 @@ def test_smolagents_agent_object():
         memory = Memory()
 
     assert from_smolagents(Agent()).stats()["tool_calls"] == 1
+
+
+def test_tool_output_as_list_of_parts():
+    t = from_responses(
+        [
+            {"type": "function_call", "call_id": "c1", "name": "screenshot", "arguments": "{}"},
+            {
+                "type": "function_call_output",
+                "call_id": "c1",
+                "output": [
+                    {"type": "input_text", "text": "page title is Checkout"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                ],
+            },
+            {"type": "function_call_output", "call_id": "c2", "output": {"ok": True}},
+        ]
+    )
+    assert t.steps[1].content == "page title is Checkout\n[image]"
+    assert t.steps[2].content == '{"ok": true}'

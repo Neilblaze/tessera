@@ -155,7 +155,7 @@ def from_responses(
             other(
                 Step(
                     role="tool",
-                    content=output if isinstance(output, str) else json.dumps(output),
+                    content=_output_text(output),
                     tool_call_id=item.get("call_id"),
                     name=_name_for(steps, item.get("call_id")),
                 )
@@ -358,3 +358,12 @@ def _has_blocks(message: Mapping[str, Any]) -> bool:
         isinstance(b, Mapping) and b.get("type") in ("tool_use", "tool_result", "thinking")
         for b in content
     )
+
+
+def _output_text(output: Any) -> str:
+    """Tool output as text. Newer APIs send a list of content parts instead of a string."""
+    if output is None or isinstance(output, str):
+        return output or ""
+    if isinstance(output, list) and all(isinstance(p, Mapping) and "type" in p for p in output):
+        return text_of(output)
+    return json.dumps(output, ensure_ascii=False)

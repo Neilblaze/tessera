@@ -106,7 +106,9 @@ so the prompt fits the judge's context window.
 ## Agent runs
 
 Pass a trajectory instead of a string and the judge sees a compact, numbered transcript
-of the run. Chat completion messages and Responses API items convert directly.
+of the run. Adapters cover chat completion messages, Responses API items, content block
+messages, smolagents memory and OpenTelemetry GenAI spans. `from_any` guesses which one
+it is looking at.
 
 ```python
 from tessera.agents import from_chat

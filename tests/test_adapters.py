@@ -122,3 +122,123 @@ def test_from_any_and_file(tmp_path):
     assert load_trajectory(str(path)).stats()["tool_calls"] == 3
     with pytest.raises(ValueError):
         from_any("nope")
+
+
+BLOCKS = [
+    {"role": "user", "content": "Is it raining in Oslo?"},
+    {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "check the weather"},
+            {"type": "text", "text": "Checking."},
+            {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "Oslo"}},
+        ],
+    },
+    {
+        "role": "user",
+        "content": [
+            {
+                "type": "tool_result",
+                "tool_use_id": "tu_1",
+                "content": [{"type": "text", "text": "rain"}],
+            }
+        ],
+    },
+    {"role": "assistant", "content": [{"type": "text", "text": "Yes, it is raining."}]},
+]
+
+
+def test_content_blocks():
+    from tessera.agents.adapters import from_blocks
+
+    t = from_blocks(BLOCKS, system="be brief")
+    assert [s.role for s in t.steps] == ["system", "user", "assistant", "tool", "assistant"]
+    assert t.steps[2].reasoning == "check the weather"
+    assert t.steps[2].tool_calls[0].arguments == {"city": "Oslo"}
+    assert t.steps[3].name == "weather"
+    assert t.steps[3].content == "rain"
+    assert from_any(BLOCKS).answer == "Yes, it is raining."
+
+
+def test_block_tool_errors():
+    from tessera.agents.adapters import from_blocks
+
+    t = from_blocks(
+        [
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "x", "name": "f", "input": {}}],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "x",
+                        "content": "boom",
+                        "is_error": True,
+                    },
+                    {"type": "text", "text": "what happened?"},
+                ],
+            },
+        ]
+    )
+    assert t.steps[1].error == "boom"
+    assert t.steps[2].role == "user"
+
+
+SMOL = [
+    {"system_prompt": "You are a helpful agent."},
+    {"task": "What is 2 to the 10th?"},
+    {
+        "step_number": 1,
+        "model_output": "Thought: compute it\nCode: print(2**10)",
+        "tool_calls": [
+            {
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "python_interpreter", "arguments": "print(2**10)"},
+            }
+        ],
+        "observations": "Execution logs:\n1024",
+        "error": None,
+    },
+    {
+        "step_number": 2,
+        "model_output": "final_answer(1024)",
+        "tool_calls": [],
+        "error": {"type": "AgentExecutionError", "message": "oops, retrying"},
+    },
+    {
+        "step_number": 3,
+        "model_output": "final_answer(1024)",
+        "is_final_answer": True,
+        "action_output": 1024,
+    },
+    {"output": 1024},
+]
+
+
+def test_smolagents_steps():
+    from tessera.agents.adapters import from_smolagents
+
+    t = from_smolagents(SMOL, agent="calc")
+    assert t.task == "What is 2 to the 10th?"
+    assert t.answer == "1024"
+    assert t.tool_calls()[0].arguments == {"_raw": "print(2**10)"}
+    assert t.tool_errors()[0].error == "oops, retrying"
+    assert t.agents() == ["calc"]
+    assert from_any(SMOL).answer == "1024"
+
+
+def test_smolagents_agent_object():
+    from tessera.agents.adapters import from_smolagents
+
+    class Memory:
+        def get_full_steps(self):
+            return SMOL
+
+    class Agent:
+        memory = Memory()
+
+    assert from_smolagents(Agent()).stats()["tool_calls"] == 1

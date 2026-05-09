@@ -194,6 +194,135 @@ def _name_for(steps: list[Step], call_id: Any) -> str | None:
     return None
 
 
+def from_blocks(
+    messages: Iterable[Mapping[str, Any]],
+    *,
+    system: str | None = None,
+    agent: str | None = None,
+    task: str | None = None,
+) -> Trajectory:
+    """Messages whose content is a list of typed blocks.
+
+    Tool calls are ``tool_use`` blocks on assistant turns, and their results come
+    back as ``tool_result`` blocks inside the next user turn.
+    """
+    steps: list[Step] = [Step(role="system", content=system)] if system else []
+    names: dict[str, str] = {}
+    for message in messages:
+        role = _ROLES.get(str(message.get("role", "")).lower(), "user")
+        content = message.get("content")
+        if isinstance(content, str) or content is None:
+            steps.append(Step(role=role, content=content or "", agent=_who(role, agent)))
+            continue
+        texts: list[str] = []
+        calls: list[ToolCall] = []
+        thoughts: list[str] = []
+        results: list[Step] = []
+        for block in content:
+            kind = block.get("type")
+            if kind == "text":
+                texts.append(str(block.get("text", "")))
+            elif kind in ("tool_use", "server_tool_use"):
+                call = ToolCall(
+                    name=str(block.get("name", "")),
+                    arguments=block.get("input"),
+                    id=block.get("id"),
+                )
+                if call.id:
+                    names[call.id] = call.name
+                calls.append(call)
+            elif kind == "thinking":
+                thoughts.append(str(block.get("thinking", "")))
+            elif kind == "tool_result" or str(kind).endswith("_tool_result"):
+                call_id = block.get("tool_use_id")
+                body = text_of(block.get("content"))
+                results.append(
+                    Step(
+                        role="tool",
+                        content=body,
+                        tool_call_id=call_id,
+                        name=names.get(str(call_id)),
+                        error=(body or "tool error") if block.get("is_error") else None,
+                    )
+                )
+        # results go first, they answer the calls from the turn before
+        steps.extend(results)
+        if texts or calls or thoughts or not results:
+            steps.append(
+                Step(
+                    role=role,
+                    content="\n".join(t for t in texts if t),
+                    tool_calls=calls,
+                    reasoning="\n".join(thoughts) or None,
+                    agent=_who(role, agent),
+                )
+            )
+    return Trajectory(steps=steps, task=task)
+
+
+def _who(role: Role, agent: str | None) -> str | None:
+    return agent if role == "assistant" else None
+
+
+def from_smolagents(
+    steps: Iterable[Mapping[str, Any]] | Any, *, agent: str | None = None
+) -> Trajectory:
+    """Memory steps from a smolagents agent.
+
+    Pass ``agent.memory.get_full_steps()``, or the agent itself.
+    """
+    memory = getattr(steps, "memory", None)
+    if memory is not None:
+        steps = memory.get_full_steps()
+    name = agent or None
+    out: list[Step] = []
+    task: str | None = None
+    final: str | None = None
+    for raw in steps:
+        item = dict(raw)
+        if "system_prompt" in item:
+            out.append(Step(role="system", content=str(item["system_prompt"])))
+        elif "task" in item and "step_number" not in item:
+            task = str(item["task"])
+            out.append(Step(role="user", content=task))
+        elif "plan" in item:
+            out.append(
+                Step(
+                    role="assistant", agent=name, content=str(item["plan"]), metadata={"plan": True}
+                )
+            )
+        elif "step_number" in item or "model_output" in item:
+            calls = [_chat_call(c) for c in item.get("tool_calls") or []]
+            error = item.get("error")
+            if isinstance(error, Mapping):
+                error = error.get("message") or str(error)
+            out.append(
+                Step(
+                    role="assistant",
+                    agent=name,
+                    content=text_of(item.get("model_output")),
+                    tool_calls=calls,
+                    metadata={"step_number": item.get("step_number")},
+                )
+            )
+            observations = item.get("observations")
+            if observations or error:
+                out.append(
+                    Step(
+                        role="tool",
+                        name=calls[0].name if calls else None,
+                        tool_call_id=calls[0].id if calls else None,
+                        content=text_of(observations),
+                        error=str(error) if error else None,
+                    )
+                )
+            if item.get("is_final_answer"):
+                final = text_of(item.get("action_output"))
+        elif "output" in item:
+            final = text_of(item["output"])
+    return Trajectory(steps=out, task=task, final_answer=final)
+
+
 def from_any(data: Any, *, agent: str | None = None) -> Trajectory:
     """Guess the format and convert. Accepts a trajectory dict too."""
     if isinstance(data, Trajectory):
@@ -206,9 +335,14 @@ def from_any(data: Any, *, agent: str | None = None) -> Trajectory:
         if "messages" in data:
             return from_chat(data["messages"], agent=agent, task=data.get("task"))
     if isinstance(data, list):
-        if any(isinstance(i, Mapping) and i.get("type") not in (None, "message") for i in data):
-            return from_responses(data, agent=agent)
-        return from_chat(data, agent=agent)
+        items = [i for i in data if isinstance(i, Mapping)]
+        if any("step_number" in i or "system_prompt" in i for i in items):
+            return from_smolagents(items, agent=agent)
+        if any(i.get("type") not in (None, "message") for i in items):
+            return from_responses(items, agent=agent)
+        if any(_has_blocks(i) for i in items):
+            return from_blocks(items, agent=agent)
+        return from_chat(items, agent=agent)
     raise ValueError("could not tell what kind of agent log this is")
 
 
@@ -216,3 +350,11 @@ def load_trajectory(path: str, *, agent: str | None = None) -> Trajectory:
     """Read a JSON file holding a chat transcript, response items or a trajectory."""
     with open(path, encoding="utf-8") as f:
         return from_any(json.load(f), agent=agent)
+
+
+def _has_blocks(message: Mapping[str, Any]) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(b, Mapping) and b.get("type") in ("tool_use", "tool_result", "thinking")
+        for b in content
+    )

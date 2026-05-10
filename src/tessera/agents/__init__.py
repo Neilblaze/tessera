@@ -9,12 +9,16 @@ from tessera.agents.adapters import (
     load_trajectory,
 )
 from tessera.agents.grading import TrajectoryGrader
+from tessera.agents.multi import Handoff, HandoffGraph, Loop, by_agent, find_loops, handoffs
 from tessera.agents.otel import from_otel, load_otel
 from tessera.agents.steps import StepGrader, StepReport, StepVerdict
 from tessera.agents.tools import ToolMatch, match_calls, tool_f1
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory, render_step
 
 __all__ = [
+    "Handoff",
+    "HandoffGraph",
+    "Loop",
     "Role",
     "ToolMatch",
     "Step",
@@ -24,12 +28,15 @@ __all__ = [
     "ToolCall",
     "Trajectory",
     "TrajectoryGrader",
+    "by_agent",
+    "find_loops",
     "from_any",
     "from_blocks",
     "from_chat",
     "from_otel",
     "from_responses",
     "from_smolagents",
+    "handoffs",
     "load_otel",
     "load_trajectory",
     "match_calls",

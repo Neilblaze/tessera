@@ -9,6 +9,7 @@ from tessera.agents.adapters import (
     load_trajectory,
 )
 from tessera.agents.grading import TrajectoryGrader
+from tessera.agents.mast import failure_modes, mast_rubric
 from tessera.agents.multi import Handoff, HandoffGraph, Loop, by_agent, find_loops, handoffs
 from tessera.agents.otel import from_otel, load_otel
 from tessera.agents.steps import StepGrader, StepReport, StepVerdict
@@ -29,6 +30,7 @@ __all__ = [
     "Trajectory",
     "TrajectoryGrader",
     "by_agent",
+    "failure_modes",
     "find_loops",
     "from_any",
     "from_blocks",
@@ -39,6 +41,7 @@ __all__ = [
     "handoffs",
     "load_otel",
     "load_trajectory",
+    "mast_rubric",
     "match_calls",
     "render_step",
     "tool_f1",

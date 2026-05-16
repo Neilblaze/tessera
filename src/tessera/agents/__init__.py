@@ -8,6 +8,7 @@ from tessera.agents.adapters import (
     from_smolagents,
     load_trajectory,
 )
+from tessera.agents.blame import Blame, Blamer, blame
 from tessera.agents.grading import TrajectoryGrader
 from tessera.agents.mast import failure_modes, mast_rubric
 from tessera.agents.multi import Handoff, HandoffGraph, Loop, by_agent, find_loops, handoffs
@@ -17,6 +18,8 @@ from tessera.agents.tools import ToolMatch, match_calls, tool_f1
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory, render_step
 
 __all__ = [
+    "Blame",
+    "Blamer",
     "Handoff",
     "HandoffGraph",
     "Loop",
@@ -29,6 +32,7 @@ __all__ = [
     "ToolCall",
     "Trajectory",
     "TrajectoryGrader",
+    "blame",
     "by_agent",
     "failure_modes",
     "find_loops",

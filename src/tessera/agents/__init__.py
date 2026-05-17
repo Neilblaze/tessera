@@ -13,6 +13,13 @@ from tessera.agents.grading import TrajectoryGrader
 from tessera.agents.mast import failure_modes, mast_rubric
 from tessera.agents.multi import Handoff, HandoffGraph, Loop, by_agent, find_loops, handoffs
 from tessera.agents.otel import from_otel, load_otel
+from tessera.agents.pipeline import (
+    PipelineResult,
+    Stage,
+    StageOutput,
+    grade_pipeline,
+    stages_from_trajectory,
+)
 from tessera.agents.steps import StepGrader, StepReport, StepVerdict
 from tessera.agents.tools import ToolMatch, match_calls, tool_f1
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory, render_step
@@ -23,8 +30,11 @@ __all__ = [
     "Handoff",
     "HandoffGraph",
     "Loop",
+    "PipelineResult",
     "Role",
     "ToolMatch",
+    "Stage",
+    "StageOutput",
     "Step",
     "StepGrader",
     "StepReport",
@@ -42,11 +52,13 @@ __all__ = [
     "from_otel",
     "from_responses",
     "from_smolagents",
+    "grade_pipeline",
     "handoffs",
     "load_otel",
     "load_trajectory",
     "mast_rubric",
     "match_calls",
     "render_step",
+    "stages_from_trajectory",
     "tool_f1",
 ]

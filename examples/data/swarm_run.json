@@ -1,0 +1,19 @@
+{
+  "task": "A customer says they were charged twice for order 4417 and wants the extra charge refunded.",
+  "messages": [
+    {"role": "user", "content": "I was charged twice for order 4417. Please refund the second charge."},
+    {"role": "assistant", "agent": "triage", "content": "This is a billing problem, passing you to billing.",
+     "tool_calls": [{"id": "h1", "type": "function", "function": {"name": "transfer_to_billing", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "h1", "name": "transfer_to_billing", "content": "transferred"},
+    {"role": "assistant", "agent": "billing", "content": "Let me look at the charges.",
+     "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "list_charges", "arguments": "{\"order_id\": \"4417\"}"}}]},
+    {"role": "tool", "tool_call_id": "c1", "name": "list_charges", "content": "[{\"id\": \"ch_1\", \"amount\": 59.0}, {\"id\": \"ch_2\", \"amount\": 59.0}]"},
+    {"role": "assistant", "agent": "billing", "content": "Two identical charges. Refunds are handled by the refunds team.",
+     "tool_calls": [{"id": "h2", "type": "function", "function": {"name": "transfer_to_refunds", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "h2", "name": "transfer_to_refunds", "content": "transferred"},
+    {"role": "assistant", "agent": "refunds", "content": "Refunding the duplicate.",
+     "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "refund", "arguments": "{\"charge_id\": \"ch_1\"}"}}]},
+    {"role": "tool", "tool_call_id": "c2", "name": "refund", "content": "refunded ch_1, 59.00"},
+    {"role": "assistant", "agent": "refunds", "content": "Done. I refunded 59.00 for the extra charge on order 4417. It should show up in 5 to 10 days."}
+  ]
+}

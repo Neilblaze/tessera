@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - pyproject.toml
+      - src/**
+      - .github/workflows/build.yml
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8
+      - run: uv build
+      - name: Check the metadata
+        run: uvx twine check --strict dist/*
+      - name: Install the wheel in a clean env and run the cli
+        run: |
+          uv venv /tmp/wheel-env
+          uv pip install --python /tmp/wheel-env/bin/python dist/*.whl
+          /tmp/wheel-env/bin/tessera --help
+          /tmp/wheel-env/bin/python -c "import tessera.profiles as p; assert len(p.PROFILES) > 50"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/

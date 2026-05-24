@@ -33,6 +33,8 @@ class CriterionResult(BaseModel):
     truncated: bool = False
     # judge calls spent on this criterion, zero for checks
     attempts: int = 1
+    # how sure the judge was, from token probabilities when the grader reads them
+    confidence: float | None = None
     # for agent runs, the steps the deciding verdict came from, 1 based and inclusive
     span: tuple[int, int] | None = None
     error: str | None = None

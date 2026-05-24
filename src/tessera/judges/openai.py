@@ -47,7 +47,15 @@ class OpenAICompatible(HTTPJudge):
 
     def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": self.model, "messages": self.shape(messages)}
-        for key in ("temperature", "max_tokens", "seed", "stop", "top_p"):
+        for key in (
+            "temperature",
+            "max_tokens",
+            "seed",
+            "stop",
+            "top_p",
+            "logprobs",
+            "top_logprobs",
+        ):
             if options.get(key) is not None:
                 payload[key] = options[key]
         payload.update(self.extra_body)
@@ -71,5 +79,23 @@ class OpenAICompatible(HTTPJudge):
             finish_reason=choice.get("finish_reason"),
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            top_logprobs=_top_logprobs(choice.get("logprobs")),
             raw=data,
         )
+
+
+def _top_logprobs(raw: Any) -> list[list[tuple[str, float]]] | None:
+    """Alternatives per generated token from a chat completions ``logprobs`` field."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("content"), list):
+        return None
+    out: list[list[tuple[str, float]]] = []
+    for position in raw["content"]:
+        alternatives = position.get("top_logprobs") or [position]
+        out.append(
+            [
+                (str(a.get("token", "")), float(a["logprob"]))
+                for a in alternatives
+                if isinstance(a, dict) and a.get("logprob") is not None
+            ]
+        )
+    return out

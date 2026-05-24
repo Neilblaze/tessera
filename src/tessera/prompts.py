@@ -207,6 +207,22 @@ def query_block(query: str | None) -> str:
     return f"<question>\n{query.strip()}\n</question>\n\n" if query else ""
 
 
+ONE_WORD = """\
+Reply with one word, {{choices}}."""
+
+
+def one_word(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
+    """The binary prompt, but the verdict has to be the very first token.
+
+    Used when reading token probabilities, so there is no reason line before it.
+    """
+    messages = binary(criterion, response, query=query)
+    user = messages[1]["content"]
+    head = user[: user.rindex("Reply with two lines.")]
+    messages[1] = {"role": "user", "content": head + render(ONE_WORD, choices=choices(criterion))}
+    return messages
+
+
 def choices(criterion: Criterion) -> str:
     return "YES, NO or NA" if criterion.allow_na else "YES or NO"
 

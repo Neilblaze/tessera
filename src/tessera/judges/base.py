@@ -25,6 +25,8 @@ class Completion:
     finish_reason: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # one list per generated token, each holding (token, logprob) alternatives
+    top_logprobs: list[list[tuple[str, float]]] | None = None
     raw: Any = field(default=None, repr=False, compare=False)
 
 

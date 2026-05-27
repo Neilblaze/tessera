@@ -91,3 +91,40 @@ async def test_openai_compatible_parses_logprobs():
     result = await Logprob(judge).grade(Rubric(["x"]), "y")
     expected = math.exp(-0.1) / (math.exp(-0.1) + math.exp(-2.4))
     assert result.criteria[0].value == pytest.approx(expected)
+
+
+def test_spellings_add_up_in_any_order():
+    from tessera.graders.logprob import label_probabilities
+
+    # unsorted, the way mlx returns them
+    mass = label_probabilities(
+        [
+            ("Ġno", math.log(0.1)),
+            ("Yes", math.log(0.3)),
+            ("▁YES", math.log(0.2)),
+            ("yes.", math.log(0.1)),
+        ]
+    )
+    assert mass["yes"] == pytest.approx(0.6)
+    assert mass["no"] == pytest.approx(0.1)
+
+
+def test_leading_newline_and_bold_are_skipped():
+    from tessera.graders.logprob import answer_probabilities
+
+    positions = [
+        [("Ċ", math.log(0.8)), ("YES", math.log(0.1))],
+        [("**", math.log(0.9))],
+        [("YES", math.log(0.7)), ("NO", math.log(0.3))],
+    ]
+    # the first position already has some yes mass, so it is used as is
+    assert answer_probabilities(positions)["no"] == 0.0
+    mass = answer_probabilities(positions[1:])
+    assert mass["yes"] == pytest.approx(0.7)
+    assert answer_probabilities([[("The", math.log(0.9))], [("YES", 0.0)]]) is None
+
+
+async def test_variants_through_the_grader():
+    judge = fixed([[("ĠYes", math.log(0.45)), ("ĠNo", math.log(0.15)), ("Ġyes", math.log(0.15))]])
+    result = await Logprob(judge).grade(Rubric(["x"]), "y")
+    assert result.criteria[0].value == pytest.approx(0.6 / 0.75)

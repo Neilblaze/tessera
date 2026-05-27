@@ -26,16 +26,44 @@ from tessera.judges import Completion, Judge
 from tessera.parsing import normalize_label, parse_verdict
 from tessera.results import CriterionResult, Verdict
 
+# byte level bpe marks a leading space with \u0120 and a newline with \u010a, sentencepiece
+# uses \u2581 for the space
+_MARKERS = str.maketrans({"\u0120": " ", "\u010a": "\n", "\u2581": " "})
+_JUNK = set(" \t\n*`\"'.:-_#>")
+
+
+def clean_token(token: str) -> str:
+    return token.translate(_MARKERS).strip()
+
 
 def label_probabilities(alternatives: list[tuple[str, float]]) -> dict[str, float]:
-    """Probability mass on yes, no and na among one position's alternatives."""
+    """Probability mass on yes, no and na among one position's alternatives.
+
+    Spellings are added up, so " Yes", "YES" and "yes" all count towards yes. The
+    order of the alternatives doesn't matter, some servers don't sort them.
+    """
     mass = {"yes": 0.0, "no": 0.0, "na": 0.0}
     for token, logprob in alternatives:
-        label = normalize_label(token.strip())
-        if label is not None and mass[label] == 0.0:
-            # alternatives come sorted, the first hit is the likeliest spelling
-            mass[label] = math.exp(logprob)
+        label = normalize_label(clean_token(token))
+        if label is not None:
+            mass[label] += math.exp(logprob)
     return mass
+
+
+def answer_probabilities(positions: list[list[tuple[str, float]]]) -> dict[str, float] | None:
+    """Label mass at the first position that holds the answer.
+
+    Leading positions that are mostly whitespace or markdown, a newline or the
+    ``**`` of a bold answer, are skipped.
+    """
+    for alternatives in positions:
+        mass = label_probabilities(alternatives)
+        if sum(mass.values()) > 0:
+            return mass
+        junk = sum(math.exp(lp) for t, lp in alternatives if set(t.translate(_MARKERS)) <= _JUNK)
+        if junk < 0.5:
+            return None
+    return None
 
 
 class Logprob(Grader):
@@ -93,8 +121,8 @@ class Logprob(Grader):
     def from_completion(
         self, criterion: Criterion, completion: Completion
     ) -> CriterionResult | None:
-        if completion.top_logprobs:
-            mass = label_probabilities(completion.top_logprobs[0])
+        mass = answer_probabilities(completion.top_logprobs or [])
+        if mass is not None:
             yes, no, na = mass["yes"], mass["no"], mass["na"]
             if criterion.allow_na and na > yes + no:
                 result = CriterionResult.from_verdict(criterion, Verdict.NA)

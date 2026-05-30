@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import email.utils
 import random
+import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
 
-from tessera.errors import JudgeError, RetryableJudgeError
+from tessera.errors import ContextLengthError, JudgeError, RetryableJudgeError
 from tessera.judges.base import Message, shape_messages
 
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
@@ -89,6 +90,9 @@ class HTTPJudge:
                     except ValueError as exc:
                         raise JudgeError(f"non json response from {url}") from exc
                     return result
+                overflow = _context_overflow(response)
+                if overflow is not None:
+                    raise overflow
                 if response.status_code not in _RETRY_STATUS:
                     raise JudgeError(
                         f"{response.status_code} from {url}: {response.text[:200]}",
@@ -124,3 +128,31 @@ def _retry_after(response: httpx.Response) -> float | None:
     except (TypeError, ValueError):
         return None
     return min(60.0, max(0.0, when - time.time()))
+
+
+# how servers say the prompt was too long, llama-server, vllm and sglang, ollama and lm studio
+_OVERFLOW = re.compile(
+    r"exceed_context_size_error|maximum context length is (\d+)|context length of (\d+)|"
+    r"exceeds the context|context window|n_ctx\D{0,20}(\d+)|too many tokens|prompt is too long",
+    re.IGNORECASE,
+)
+
+
+def _context_overflow(response: httpx.Response) -> ContextLengthError | None:
+    if response.status_code not in (400, 413, 422, 500):
+        return None
+    text = response.text[:2000]
+    match = _OVERFLOW.search(text)
+    if match is None:
+        return None
+    limit = next((int(g) for g in match.groups() if g), None)
+    if limit is None:
+        found = re.search(r'"n_ctx"\s*:\s*(\d+)', text)
+        limit = int(found.group(1)) if found else None
+    hint = f", the server allows {limit} tokens" if limit else ""
+    return ContextLengthError(
+        f"prompt too long for the judge{hint}, set context_window lower",
+        status=response.status_code,
+        body=text,
+        limit=limit,
+    )

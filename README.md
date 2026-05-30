@@ -137,6 +137,18 @@ Known backends are `ollama`, `vllm`, `sglang`, `llamacpp`, `lmstudio`, `localai`
 and `jan` for local servers, plus `openai`, `openrouter`, `groq`, `together` and `hf`
 for hosted ones (those read their key from the usual environment variable).
 
+Not sure what is running on a port, or what context window it was started with?
+
+```python
+from tessera.judges import autoconfigure
+
+info = await autoconfigure(judge)
+print(info.kind, info.context, info.notes)
+```
+
+It reads the real window from vLLM, SGLang, llama-server and LM Studio and sets it on
+the judge, so prompts get trimmed to what the server will take instead of failing.
+
 ## Model profiles
 
 Tessera keeps notes on about seventy small models in

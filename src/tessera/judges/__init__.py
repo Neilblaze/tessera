@@ -7,6 +7,7 @@ Anything with an async ``complete`` method works. Wrap a plain function with
 """
 
 from tessera.judges.base import Completion, FunctionJudge, Judge, Message, Role
+from tessera.judges.detect import ServerInfo, autoconfigure, detect
 from tessera.judges.http import HTTPJudge
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
@@ -22,6 +23,9 @@ __all__ = [
     "Ollama",
     "OpenAICompatible",
     "Role",
+    "ServerInfo",
+    "autoconfigure",
+    "detect",
     "from_spec",
     "parse_spec",
     "resolve",

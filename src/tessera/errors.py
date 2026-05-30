@@ -35,5 +35,18 @@ class ContextOverflowError(TesseraError):
     """The prompt cannot fit in the judge's context window."""
 
 
+class ContextLengthError(JudgeError):
+    """The server refused the prompt as too long for its context window.
+
+    ``limit`` is the window the server reported, when it said.
+    """
+
+    def __init__(
+        self, message: str, *, status: int | None = None, body: str = "", limit: int | None = None
+    ) -> None:
+        super().__init__(message, status=status, body=body)
+        self.limit = limit
+
+
 class GradingError(TesseraError):
     """A grade could not be produced, see the message for which criterion."""

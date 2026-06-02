@@ -10,9 +10,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
-from tessera.cache import CachedJudge
+from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
-from tessera.graders import Batched, Grader, Holistic, PerCriterion
+from tessera.graders import Batched, Grader, Holistic, Jury, PerCriterion
 from tessera.judges import FunctionJudge, Judge, from_spec
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -37,7 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("-r", "--response", help="response text, or - to read stdin")
     source.add_argument("-i", "--input", type=Path, help="jsonl file with one sample per line")
     grade.add_argument("-q", "--query", help="the question the response answers")
-    grade.add_argument("-j", "--judge", help="judge spec, like ollama:qwen3:4b")
+    grade.add_argument(
+        "-j",
+        "--judge",
+        action="append",
+        help="judge spec, like ollama:qwen3:4b, repeat it to have several judges vote",
+    )
     grade.add_argument("-g", "--grader", choices=sorted(GRADERS), default="per-criterion")
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
     grade.add_argument("--context-window", type=int)
@@ -62,11 +67,17 @@ def _no_judge(messages: object) -> str:
 
 def make_grader(args: argparse.Namespace) -> Grader:
     # a rubric made only of checks never calls the judge, so a stub is enough
-    judge: Judge = from_spec(args.judge) if args.judge else FunctionJudge(_no_judge, "none")
+    judges: list[Judge] = [from_spec(j) for j in args.judge or []] or [
+        FunctionJudge(_no_judge, "none")
+    ]
     if args.cache:
-        judge = CachedJudge(judge, args.cache)
+        cache = Cache(args.cache)
+        judges = [CachedJudge(j, cache) for j in judges]
     cls = GRADERS[args.grader]
-    return cls(judge, concurrency=args.concurrency, context_window=args.context_window)
+    graders = [
+        cls(j, concurrency=args.concurrency, context_window=args.context_window) for j in judges
+    ]
+    return graders[0] if len(graders) == 1 else Jury(graders, concurrency=args.concurrency)
 
 
 def print_result(result: GradeResult, out: TextIO) -> None:

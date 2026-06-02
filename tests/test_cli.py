@@ -103,3 +103,26 @@ def test_min_score_sets_the_exit_code(rubric_file, fake_judge, tmp_path, capsys)
     data.write_text('{"response": "Paris"}\n{"response": "' + "x " * 40 + '"}\n')
     code, _ = run("grade", str(rubric_file), "-i", str(data), "-j", "f:m", "--min-score", "0.9")
     assert code == 1
+
+
+def test_repeated_judge_makes_a_jury():
+    from tessera.cli import build_parser, make_grader
+    from tessera.graders import Jury
+
+    args = build_parser().parse_args(
+        [
+            "grade",
+            "r.yaml",
+            "-r",
+            "x",
+            "-j",
+            "ollama:qwen3:4b",
+            "-j",
+            "ollama:gemma3:4b",
+            "-j",
+            "ollama:granite3.3:2b",
+        ]
+    )
+    grader = make_grader(args)
+    assert isinstance(grader, Jury)
+    assert len(grader.jurors) == 3

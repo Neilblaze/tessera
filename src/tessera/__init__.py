@@ -1,7 +1,7 @@
 """Weighted rubric evaluation with small language models as judges."""
 
 from tessera.criterion import Criterion, Scale
-from tessera.graders import Batched, Grader, Holistic, Logprob, PerCriterion
+from tessera.graders import Batched, Grader, Holistic, Jury, Logprob, PerCriterion
 from tessera.judges import Completion, FunctionJudge, Judge, Message, Ollama, OpenAICompatible
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -18,6 +18,7 @@ __all__ = [
     "Grader",
     "Holistic",
     "Judge",
+    "Jury",
     "Logprob",
     "Message",
     "Ollama",

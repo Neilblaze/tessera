@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from tessera.judges import Judge
     from tessera.results import GradeResult
 
+    Jurors = list[Judge | str] | tuple[Judge | str, ...]
+
 CriterionLike = Criterion | str | Mapping[str, Any]
 
 
@@ -146,15 +148,22 @@ class Rubric(BaseModel):
         self,
         response: str | Trajectory,
         *,
-        judge: Judge | str | None = None,
+        judge: Judge | str | Jurors | None = None,
         grader: Grader | None = None,
         query: str | None = None,
     ) -> GradeResult:
         """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``.
 
-        Pass a :class:`~tessera.agents.Trajectory` to grade a whole agent run.
+        Pass a :class:`~tessera.agents.Trajectory` to grade a whole agent run, and a
+        list of judges to have them vote as a :class:`~tessera.graders.Jury`.
         """
         from tessera.agents.trajectory import Trajectory
+
+        if isinstance(judge, (list, tuple)):
+            from tessera.graders.jury import Jury
+
+            grader = grader or Jury(judge)
+            judge = None
 
         if isinstance(response, Trajectory):
             from tessera.agents.grading import TrajectoryGrader
@@ -179,7 +188,7 @@ class Rubric(BaseModel):
         self,
         response: str | Trajectory,
         *,
-        judge: Judge | str | None = None,
+        judge: Judge | str | Jurors | None = None,
         grader: Grader | None = None,
         query: str | None = None,
     ) -> GradeResult:

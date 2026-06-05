@@ -100,6 +100,7 @@ rubric = Rubric.load("refunds.yaml")
 | `Holistic` | one per response | a quick overall score, no breakdown |
 | `Logprob` | one per criterion | servers that return token probabilities, gives $p(\text{yes})$ |
 | `Jury` | one per criterion per juror | a few small judges from different families that vote |
+| `Cascade` | small first, bigger only when unsure | most criteria are easy, save the big judge for the rest |
 
 All of them retry replies they can't read with a short repair prompt, give thinking
 models more room when they run out mid thought, and cut long responses down the middle

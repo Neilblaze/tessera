@@ -1,0 +1,171 @@
+"""Start small, escalate when unsure.
+
+Most criteria are easy, and a 1.7b judge gets them right. A cascade asks the
+cheapest grader first and only sends a criterion on to the next one when the answer
+came back unsure or broken (after Jung et al. 2024, "Trust or Escalate").
+
+Unsure needs a confidence, so the stages that can stop early should report one. The
+logprob grader does, and so does a jury, where it is the share of jurors that agreed.
+A stage without a confidence only escalates the criteria it failed on.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+from typing import TypeVar
+
+from tessera.criterion import Criterion
+from tessera.graders.base import Grader, assemble, run_check
+from tessera.graders.per_criterion import PerCriterion
+from tessera.judges import Completion, Judge, Message
+from tessera.results import CriterionResult, GradeResult, Verdict
+from tessera.rubric import Rubric
+from tessera.scoring import ErrorPolicy
+
+T = TypeVar("T")
+
+
+class Cascade(Grader):
+    """Graders from cheapest to most trusted.
+
+    ``threshold`` is the confidence a stage needs for its answer to stand, one number
+    for every stage or one per stage except the last. The last stage always has the
+    final say, unless it fails, then the best earlier answer is kept.
+    ``decided`` counts how many criteria each stage settled.
+    """
+
+    def __init__(
+        self,
+        stages: Sequence[Grader | Judge | str],
+        *,
+        threshold: float | Sequence[float] = 0.75,
+        concurrency: int = 4,
+        on_error: ErrorPolicy = "exclude",
+    ) -> None:
+        if isinstance(stages, str) or len(stages) < 2:
+            raise ValueError("a cascade needs at least two stages")
+        self.stages = [
+            s if isinstance(s, Grader) else PerCriterion(s, concurrency=concurrency) for s in stages
+        ]
+        if isinstance(threshold, (int, float)):
+            thresholds = [float(threshold)] * (len(self.stages) - 1)
+        else:
+            thresholds = [float(t) for t in threshold]
+        if len(thresholds) != len(self.stages) - 1:
+            raise ValueError("give one threshold per stage except the last")
+        if any(not 0 <= t <= 1 for t in thresholds):
+            raise ValueError("thresholds are confidences, between 0 and 1")
+        self.thresholds = thresholds
+        self.decided: Counter[int] = Counter()
+        first = self.stages[0]
+        super().__init__(
+            first.judge,
+            concurrency=concurrency,
+            max_tokens=max(s.max_tokens for s in self.stages),
+            context_window=min(s.context_window for s in self.stages),
+            retries=first.retries,
+            on_error=on_error,
+        )
+
+    def sure(self, result: CriterionResult, stage: int) -> bool:
+        if result.verdict is Verdict.ERROR:
+            return False
+        if stage >= len(self.thresholds) or result.confidence is None:
+            return True
+        return result.confidence >= self.thresholds[stage]
+
+    def _settle(self, history: list[CriterionResult], stage: int) -> CriterionResult:
+        """The answer to keep once a criterion leaves the cascade at ``stage``."""
+        result = history[-1]
+        if result.verdict is Verdict.ERROR:
+            answered = [r for r in history if r.verdict is not Verdict.ERROR]
+            if answered:
+                result = max(answered, key=lambda r: r.confidence or 0.0)
+                stage = history.index(result)
+        self.decided[stage] += 1
+        attempts = sum(r.attempts for r in history)
+        update: dict[str, object] = {"attempts": attempts}
+        if stage:
+            update["reason"] = f"stage {stage + 1}. {result.reason}".strip()
+        return result.model_copy(update=update)
+
+    async def escalate(
+        self,
+        criteria: Sequence[Criterion],
+        response: str,
+        query: str | None,
+        *,
+        fit: bool,
+    ) -> tuple[list[CriterionResult], bool]:
+        """Walk the criteria up the stages.
+
+        With ``fit`` each stage trims the response to its own window first.
+        """
+        history: dict[str, list[CriterionResult]] = {c.id: [] for c in criteria}
+        done: dict[str, CriterionResult] = {}
+        pending = list(criteria)
+        truncated = False
+        last = len(self.stages) - 1
+        for index, stage in enumerate(self.stages):
+            if not pending:
+                break
+            text, asked, cut = (
+                stage.fit_inputs(pending, response, query) if fit else (response, query, False)
+            )
+            found = await stage.judge_criteria(pending, text, query=asked)
+            if cut:
+                truncated = True
+                found = [r.model_copy(update={"truncated": True}) for r in found]
+            unsure = []
+            for criterion, result in zip(pending, found, strict=True):
+                history[criterion.id].append(result)
+                if index == last or self.sure(result, index):
+                    done[criterion.id] = self._settle(history[criterion.id], index)
+                else:
+                    unsure.append(criterion)
+            pending = unsure
+        return [done[c.id] for c in criteria], truncated
+
+    async def grade(
+        self, rubric: Rubric, response: str, *, query: str | None = None
+    ) -> GradeResult:
+        checked = {c.id: run_check(c, response) for c in rubric.criteria if c.check is not None}
+        judged = [c for c in rubric.criteria if c.check is None]
+        found, truncated = await self.escalate(judged, response, query, fit=True)
+        by_id = {**checked, **{r.id: r for r in found}}
+        results = [by_id[c.id] for c in rubric.criteria]
+        return assemble(results, on_error=self.on_error, truncated=truncated)
+
+    async def judge_criteria(
+        self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
+    ) -> list[CriterionResult]:
+        found, _ = await self.escalate(criteria, response, query, fit=False)
+        return found
+
+    async def judge_one(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        return (await self.judge_criteria([criterion], response, query=query))[0]
+
+    async def judge_scaled(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        return (await self.judge_criteria([criterion], response, query=query))[0]
+
+    async def ask(
+        self,
+        messages: list[Message],
+        parse: Callable[[str], T | None],
+        repair: str,
+        max_tokens: int | None = None,
+    ) -> tuple[T | None, Completion | None, int, str]:
+        """Free form prompts carry no confidence, so only a failed answer escalates."""
+        calls = 0
+        last: tuple[T | None, Completion | None, int, str] = (None, None, 0, "")
+        for stage in self.stages:
+            last = await stage.ask(messages, parse, repair, max_tokens)
+            calls += last[2]
+            if last[0] is not None:
+                break
+        return last[0], last[1], calls, last[3]

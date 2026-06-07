@@ -223,6 +223,25 @@ def one_word(criterion: Criterion, response: str, *, query: str | None = None) -
     return messages
 
 
+VIEWS = """\
+Other graders read the same response. This is what they said last round.
+{{views}}
+
+Weigh their reasons against your own. Change your answer only if one of them \
+convinced you, and not just because more of them disagree with you.
+
+"""
+
+
+def with_views(messages: list[Message], views: str) -> list[Message]:
+    """Put what the other graders said just before the reply instructions."""
+    user = messages[-1]["content"]
+    block = render(VIEWS, views=views)
+    cut = user.rfind("Reply with")
+    content = user[:cut] + block + user[cut:] if cut >= 0 else user + "\n\n" + block.rstrip()
+    return [*messages[:-1], {"role": "user", "content": content}]
+
+
 def choices(criterion: Criterion) -> str:
     return "YES, NO or NA" if criterion.allow_na else "YES or NO"
 

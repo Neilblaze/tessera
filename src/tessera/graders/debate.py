@@ -1,0 +1,165 @@
+"""Judges that read each other's reasons before the final vote.
+
+Every debater grades the criterion alone first. In each later round they see what
+the others answered, with reasons, and may change their mind. The last round is
+pooled like a jury. After ChatEval (Chan et al. 2023) and Du et al. 2023.
+
+Debate costs ``rounds`` times a jury, so it pays off on the criteria where judges
+split for a reason one of them can spell out, like a missed detail in a long answer.
+The others' reasons are cut short so the prompt stays small enough for a 4b model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+
+from tessera import prompts
+from tessera.criterion import Criterion
+from tessera.graders.base import VERDICTS, Grader
+from tessera.graders.jury import Method, pool
+from tessera.graders.per_criterion import PerCriterion
+from tessera.judges import Judge, Message
+from tessera.parsing import ParsedScore, ParsedVerdict, parse_score, parse_verdict
+from tessera.results import CriterionResult, Verdict
+from tessera.scoring import ErrorPolicy
+from tessera.tokens import truncate_middle
+
+_SAID = {Verdict.MET: "YES", Verdict.UNMET: "NO", Verdict.NA: "NA"}
+
+
+def views(votes: Sequence[CriterionResult], own: int, *, reason_tokens: int = 60) -> str:
+    """What everyone but ``own`` said, one line each, with names that don't give away a model."""
+    lines = []
+    for index, vote in enumerate(votes):
+        if index == own or vote.verdict is Verdict.ERROR:
+            continue
+        said = f"{vote.level:g}" if vote.level is not None else _SAID[vote.verdict]
+        reason, _ = truncate_middle(vote.reason.strip(), reason_tokens)
+        name = f"grader {chr(ord('A') + index)}"
+        lines.append(f"- {name} said {said}" + (f", because {reason}" if reason else ""))
+    return "\n".join(lines)
+
+
+class Debate(Grader):
+    """A few judges argue each criterion for ``rounds`` rounds, then vote.
+
+    Debaters are graders, or judges and spec strings that get a per criterion grader.
+    ``method`` is how the last round is pooled, as for a jury.
+    """
+
+    def __init__(
+        self,
+        debaters: Sequence[Grader | Judge | str],
+        *,
+        rounds: int = 2,
+        method: Method = "majority",
+        concurrency: int = 4,
+        on_error: ErrorPolicy = "exclude",
+    ) -> None:
+        if isinstance(debaters, str) or len(debaters) < 2:
+            raise ValueError("a debate needs at least two debaters")
+        if rounds < 1:
+            raise ValueError("rounds must be at least 1")
+        self.debaters = [
+            d if isinstance(d, Grader) else PerCriterion(d, concurrency=concurrency)
+            for d in debaters
+        ]
+        self.rounds = rounds
+        self.method: Method = method
+        first = self.debaters[0]
+        super().__init__(
+            first.judge,
+            concurrency=concurrency,
+            max_tokens=max(d.max_tokens for d in self.debaters),
+            context_window=min(d.context_window for d in self.debaters),
+            retries=first.retries,
+            on_error=on_error,
+        )
+
+    def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
+        # leave room for the other debaters' lines in the later rounds
+        longest = max(criteria, key=lambda c: len(c.requirement))
+        others = range(len(self.debaters) - 1)
+        filler = "\n".join(f"- grader {i} said NO, because " + "x " * 60 for i in others)
+        return prompts.with_views(prompts.binary(longest, "", query=None), filler)
+
+    async def judge_criteria(
+        self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
+    ) -> list[CriterionResult]:
+        gate = asyncio.Semaphore(self.concurrency)
+
+        async def one(criterion: Criterion) -> CriterionResult:
+            async with gate:
+                return await self.debate(criterion, response, query)
+
+        return list(await asyncio.gather(*(one(c) for c in criteria)))
+
+    async def judge_one(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        return await self.debate(criterion, response, query)
+
+    async def judge_scaled(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        return await self.debate(criterion, response, query)
+
+    async def debate(
+        self, criterion: Criterion, response: str, query: str | None = None
+    ) -> CriterionResult:
+        votes = list(
+            await asyncio.gather(*(d.judge_one(criterion, response, query) for d in self.debaters))
+        )
+        attempts = sum(v.attempts for v in votes)
+        for _ in range(1, self.rounds):
+            revised = await asyncio.gather(
+                *(
+                    self.reconsider(
+                        debater, criterion, response, query, views(votes, index), votes[index]
+                    )
+                    for index, debater in enumerate(self.debaters)
+                )
+            )
+            attempts += sum(v.attempts for v in revised)
+            votes = list(revised)
+        final = pool(criterion, votes, method=self.method)
+        return final.model_copy(update={"attempts": attempts})
+
+    async def reconsider(
+        self,
+        debater: Grader,
+        criterion: Criterion,
+        response: str,
+        query: str | None,
+        others: str,
+        previous: CriterionResult,
+    ) -> CriterionResult:
+        """One later round for one debater. A failed answer keeps the previous one."""
+        if not others:
+            return previous.model_copy(update={"attempts": 0})
+        if criterion.scale is not None:
+            scale = criterion.scale
+            messages = prompts.with_views(prompts.scaled(criterion, response, query=query), others)
+            repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+            score, _, used, _ = await debater.ask(
+                messages, lambda text: parse_score(text, scale.low, scale.high), repair
+            )
+            if isinstance(score, ParsedScore):
+                found = CriterionResult.from_level(criterion, score.value, score.reason)
+                return found.model_copy(update={"attempts": used})
+            return previous.model_copy(update={"attempts": used})
+
+        def parse(text: str) -> ParsedVerdict | None:
+            parsed = parse_verdict(text)
+            if parsed is None or (parsed.label == "na" and not criterion.allow_na):
+                return None
+            return parsed
+
+        messages = prompts.with_views(prompts.binary(criterion, response, query=query), others)
+        repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
+        verdict, _, used, _ = await debater.ask(messages, parse, repair)
+        if verdict is None:
+            return previous.model_copy(update={"attempts": used})
+        found = CriterionResult.from_verdict(criterion, VERDICTS[verdict.label], verdict.reason)
+        return found.model_copy(update={"attempts": used})

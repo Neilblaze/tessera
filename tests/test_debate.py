@@ -85,3 +85,46 @@ def test_bad_debates():
         Debate([FunctionJudge(str)])
     with pytest.raises(ValueError, match="rounds"):
         Debate([FunctionJudge(str), FunctionJudge(str)], rounds=0)
+
+
+async def test_agreement_skips_the_next_round():
+    seen = []
+    debate = Debate(
+        [debater("verdict: NO", seen=seen), debater("verdict: NO", seen=seen)], rounds=3
+    )
+    result = await debate.grade(Rubric(["x"]), "y")
+    assert result.criteria[0].attempts == 2
+    assert seen == []
+    debate = Debate(
+        [debater("verdict: NO", seen=seen), debater("verdict: NO", seen=seen)],
+        rounds=3,
+        stop_early=False,
+    )
+    result = await debate.grade(Rubric(["x"]), "y")
+    assert result.criteria[0].attempts == 6
+
+
+async def test_stops_once_they_converge():
+    seen = []
+    debate = Debate(
+        [
+            debater("reason: no source\nverdict: NO", seen=seen),
+            debater("verdict: YES", "verdict: NO", seen),
+            debater("verdict: NO", seen=seen),
+        ],
+        rounds=5,
+    )
+    result = await debate.grade(Rubric(["x"]), "y")
+    # one round apart, one together, then done
+    assert result.criteria[0].attempts == 6
+    assert len(seen) == 3
+
+
+def test_settled():
+    from tessera.graders.debate import settled
+
+    c = Criterion("x")
+    met = CriterionResult.from_verdict(c, Verdict.MET)
+    assert settled([met, met, CriterionResult.failure(c, "x")])
+    assert not settled([met, CriterionResult.failure(c, "x")])
+    assert not settled([met, CriterionResult.from_verdict(c, Verdict.UNMET)])

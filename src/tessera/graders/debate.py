@@ -41,11 +41,27 @@ def views(votes: Sequence[CriterionResult], own: int, *, reason_tokens: int = 60
     return "\n".join(lines)
 
 
+def settled(votes: Sequence[CriterionResult]) -> bool:
+    """True when every debater that answered gave the same verdict, or the same level.
+
+    A debater that failed doesn't hold the others back, but at least two answers
+    are needed to call it agreement.
+    """
+    answered = [v for v in votes if v.verdict is not Verdict.ERROR]
+    if len(answered) < 2:
+        return False
+    if all(v.level is not None for v in answered):
+        return len({v.level for v in answered}) == 1
+    return len({v.verdict for v in answered}) == 1
+
+
 class Debate(Grader):
     """A few judges argue each criterion for ``rounds`` rounds, then vote.
 
     Debaters are graders, or judges and spec strings that get a per criterion grader.
-    ``method`` is how the last round is pooled, as for a jury.
+    ``method`` is how the last round is pooled, as for a jury. With ``stop_early``
+    there is no next round once everyone gives the same answer, which on most rubrics
+    is most criteria.
     """
 
     def __init__(
@@ -54,6 +70,7 @@ class Debate(Grader):
         *,
         rounds: int = 2,
         method: Method = "majority",
+        stop_early: bool = True,
         concurrency: int = 4,
         on_error: ErrorPolicy = "exclude",
     ) -> None:
@@ -66,6 +83,7 @@ class Debate(Grader):
             for d in debaters
         ]
         self.rounds = rounds
+        self.stop_early = stop_early
         self.method: Method = method
         first = self.debaters[0]
         super().__init__(
@@ -113,6 +131,8 @@ class Debate(Grader):
         )
         attempts = sum(v.attempts for v in votes)
         for _ in range(1, self.rounds):
+            if self.stop_early and settled(votes):
+                break
             revised = await asyncio.gather(
                 *(
                     self.reconsider(

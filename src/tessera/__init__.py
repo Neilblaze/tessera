@@ -3,6 +3,7 @@
 from tessera.criterion import Criterion, Scale
 from tessera.graders import Batched, Cascade, Debate, Grader, Holistic, Jury, Logprob, PerCriterion
 from tessera.judges import Completion, FunctionJudge, Judge, Message, Ollama, OpenAICompatible
+from tessera.pairwise import Pairwise, PairwiseResult, compare
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 
@@ -25,8 +26,11 @@ __all__ = [
     "Message",
     "Ollama",
     "OpenAICompatible",
+    "Pairwise",
+    "PairwiseResult",
     "PerCriterion",
     "Rubric",
     "Scale",
     "Verdict",
+    "compare",
 ]

@@ -107,6 +107,18 @@ All of them retry replies they can't read with a short repair prompt, give think
 models more room when they run out mid thought, and cut long responses down the middle
 so the prompt fits the judge's context window.
 
+## Comparing two responses
+
+```python
+from tessera import compare
+
+result = await compare(old_answer, new_answer, "ollama:qwen3:4b", rubric=rubric)
+print(result.winner, result.preference, result.consistency)
+```
+
+Every question is asked twice with the order swapped. Small judges tend to favour
+one position, and an answer that flips with the order is counted as a tie.
+
 ## Agent runs
 
 Pass a trajectory instead of a string and the judge sees a compact, numbered transcript

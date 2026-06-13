@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Literal
 
 from tessera import prompts
@@ -245,3 +246,26 @@ async def compare(
 ) -> PairwiseResult:
     """Shortcut for ``Pairwise(judge, swap=swap).compare(a, b, ...)``."""
     return await Pairwise(judge, swap=swap).compare(a, b, query=query, rubric=rubric)
+
+
+async def round_robin(
+    responses: Mapping[str, str],
+    judge: Pairwise | Grader | Judge | str,
+    *,
+    query: str | None = None,
+    rubric: Rubric | Sequence[str | Criterion] | None = None,
+) -> list[tuple[str, str, Winner]]:
+    """Compare every pair of named responses to one request.
+
+    Feed the result, over many requests, to :func:`tessera.metrics.matches_from` and
+    then to a rating.
+    """
+    pairwise = judge if isinstance(judge, Pairwise) else Pairwise(judge)
+    pairs = list(combinations(responses, 2))
+    found = await asyncio.gather(
+        *(
+            pairwise.compare(responses[a], responses[b], query=query, rubric=rubric)
+            for a, b in pairs
+        )
+    )
+    return [(a, b, result.winner) for (a, b), result in zip(pairs, found, strict=True)]

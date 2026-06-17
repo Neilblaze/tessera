@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from tessera.errors import TesseraError
 from tessera.graders.base import Grader
+from tessera.metrics.intervals import Interval, bootstrap_ci
 from tessera.metrics.reliability import reliability
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -92,12 +93,20 @@ class Report(BaseModel):
             groups.setdefault(str(sample.metadata[key]), []).append(ok)
         return reliability(groups, ks)
 
+    def ci(self, level: float = 0.95) -> Interval:
+        """Bootstrap interval for the mean score."""
+        if not self.scored:
+            raise ValueError("no graded samples")
+        return bootstrap_ci(self.scored, level=level)
+
     def summary(self) -> dict[str, Any]:
+        interval = self.ci() if len(self.scored) > 1 else None
         return {
             "n": len(self.samples),
             "graded": len(self.scored),
             "failed": len(self.failed),
             "mean": self.mean,
+            "ci95": [interval.low, interval.high] if interval else None,
             "stdev": self.stdev,
         }
 

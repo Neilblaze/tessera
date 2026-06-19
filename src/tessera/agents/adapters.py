@@ -69,7 +69,7 @@ def from_chat(
             Step(
                 role=role,
                 content=text_of(message.get("content")),
-                agent=message.get("agent") or (agent if role == "assistant" else None),
+                agent=_speaker(message, role, agent),
                 tool_calls=calls,
                 tool_call_id=message.get("tool_call_id"),
                 name=message.get("name") if role == "tool" else None,
@@ -258,6 +258,16 @@ def from_blocks(
                 )
             )
     return Trajectory(steps=steps, task=task)
+
+
+def _speaker(message: Mapping[str, Any], role: str, agent: str | None) -> str | None:
+    """Who took an assistant turn. Group chats put the speaker in ``name``."""
+    named = message.get("agent")
+    if not named and role == "assistant":
+        named = message.get("name")
+    if isinstance(named, str) and named:
+        return named
+    return agent if role == "assistant" else None
 
 
 def _who(role: Role, agent: str | None) -> str | None:

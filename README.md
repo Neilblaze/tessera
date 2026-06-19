@@ -137,6 +137,12 @@ Runs that don't fit the judge's context are split into overlapping windows of st
 Most criteria pass when any window shows them. Tag a criterion `throughout` when it has
 to hold everywhere, or `final` when it is only about the answer.
 
+For runs with several agents there are handoff graphs, loop detection, the MAST
+failure modes as a rubric, stage by stage pipeline grading, and a way to find the step
+and agent that broke a failed run. See [docs/agents.md](docs/agents.md),
+[docs/multi-agent.md](docs/multi-agent.md) and, for juries, cascades and debates of
+small judges, [docs/panels.md](docs/panels.md).
+
 ## Judges
 
 A judge can be an object or a short spec string. The part before the first colon picks

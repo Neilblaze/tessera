@@ -1,0 +1,119 @@
+# Multi agent runs
+
+Runs with several agents, handing work to each other in a swarm or a fixed pipeline,
+fail in ways a single agent doesn't. Two agents pass a customer back and forth. A
+planner drops a detail on the way to the worker. Nobody checks the result because
+everyone assumes someone else did. Tessera has a few tools for these, most of which
+need no judge at all.
+
+Steps carry the name of the agent that took them in `step.agent`. The adapters fill
+it from an `agent` key on chat messages (or `name` on assistant messages, the way
+group chats log the speaker), from `gen_ai.agent.name` on spans, and from the `agent`
+argument when a whole log came from one agent.
+
+## Who handed off to whom
+
+```python
+from tessera.agents import HandoffGraph, handoffs
+
+graph = HandoffGraph.of(run)
+graph.order  # ['triage', 'billing', 'refunds']
+graph.bounces()  # times control went A to B and straight back
+graph.unused(["triage", "billing", "refunds", "fraud"])
+print(graph.to_mermaid())
+```
+
+A handoff is counted when a different agent speaks, or when a step calls a handoff
+tool. Tools named like `transfer_to_billing`, `handoff_to_x`, `delegate_to_x` and the
+generic `transfer_to_agent(agent_name=...)` are recognised. An explicit handoff
+followed by the target speaking counts once.
+
+## Loops
+
+```python
+from tessera.agents import find_loops
+
+for loop in find_loops(run):
+    print(loop.kind, loop.unit, loop.repeats, loop.start)
+```
+
+Two kinds are found. The same tool call with the same arguments repeated back to back,
+or a short cycle of them, and agents cycling through the same handoffs. Three repeats
+is the default bar. These are the most common failures of small agents and cost
+nothing to detect.
+
+## Grading one agent's part
+
+`by_agent(run, "billing")` cuts a run down to one agent's turns and the tool results
+those turns asked for. Grade it with a rubric written for that role.
+
+## MAST failure modes
+
+MAST (Cemri et al. 2025) sorts what goes wrong in multi agent systems into fourteen
+failure modes under three headings: specification, inter agent misalignment and
+verification. `mast_rubric()` turns them into penalty criteria a small judge can check
+against a transcript, and `failure_modes()` reads back the codes that were found.
+
+```python
+from tessera.agents import failure_modes, mast_rubric
+
+result = await mast_rubric().grade(run, judge="ollama:qwen3:4b")
+failure_modes(result)  # ['FM-1.3', 'FM-3.2']
+```
+
+A clean run scores 1. The modes that only make sense with more than one agent allow
+N/A, so the same rubric works on single agent runs. Pass `categories=["verification"]`
+to keep one heading.
+
+## Which step broke it
+
+When a run failed, `blame` looks for the decisive mistake, the earliest step that
+would most likely have led to success had it gone right, and the agent that made it.
+It follows the three ways of asking from Zhang et al. 2025.
+
+| Method | Calls | Needs |
+| --- | --- | --- |
+| `all_at_once` | 1 | the whole run in context |
+| `step_by_step` | up to one per agent step | the run up to each step |
+| `binary_search` | about $\log_2$ of the agent steps | half the remaining run at a time |
+
+`auto`, the default, picks all at once when the run fits and binary search when it
+doesn't, which is what makes this usable with a small judge on a long run. Telling it
+what should have happened helps a lot.
+
+```python
+from tessera.agents import blame
+
+found = await blame(run, "ollama:qwen3:4b", expected="refund ch_2, the later duplicate")
+found.step, found.agent, found.reason
+```
+
+## Pipelines
+
+A pipeline is a fixed chain where each stage feeds the next. Retrieve, summarise,
+answer. Grading only the end hides where things broke, so each stage gets its own
+rubric and threshold, and `first_failure` names the earliest stage below its bar.
+Later stages usually fail because of it, not on their own.
+
+```python
+from tessera.agents import Stage, grade_pipeline
+
+stages = [
+    Stage("retrieve", Rubric(["Includes the refund policy"]), threshold=1.0),
+    Stage("summarise", Rubric(["Mentions the 30 day window"]), weight=2),
+    Stage("answer", Rubric.load("rubrics/answer.yaml")),
+]
+result = await grade_pipeline(stages, outputs, "ollama:qwen3:4b", task=question)
+result.score, result.first_failure
+```
+
+`outputs` maps a stage name to its output text, an `(input, output)` pair, or a
+trajectory. For pipelines built out of agents, `stages_from_trajectory(run)` makes one
+stage per agent.
+
+## A worked example
+
+`examples/agent_swarm.py` grades a three agent support run with a 4b judge. It prints
+the handoff order and any loops, checks the tool calls against what should have
+happened, grades the run with a rubric and with MAST, labels each step, and blames the
+step that went wrong. Everything before the judge is free.

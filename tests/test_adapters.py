@@ -261,3 +261,15 @@ def test_tool_output_as_list_of_parts():
     )
     assert t.steps[1].content == "page title is Checkout\n[image]"
     assert t.steps[2].content == '{"ok": true}'
+
+
+def test_group_chat_names_become_agents():
+    run = from_chat(
+        [
+            {"role": "user", "content": "plan a trip"},
+            {"role": "assistant", "name": "planner", "content": "three days"},
+            {"role": "assistant", "name": "critic", "content": "too short"},
+            {"role": "tool", "name": "search", "tool_call_id": "1", "content": "x"},
+        ]
+    )
+    assert [s.agent for s in run.steps] == [None, "planner", "critic", None]

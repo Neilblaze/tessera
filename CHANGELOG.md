@@ -4,7 +4,53 @@ Notable changes per release. Dates are when the tag went up.
 
 ## Unreleased
 
-- Agent trajectories, a framework neutral record of an agent run.
+## 0.2.0 (2026-06-21)
+
+Agents, and judges that work together.
+
+### Agent runs
+
+- Trajectories, a framework neutral record of an agent run, read from chat messages,
+  Responses API items, content blocks, smolagents memory and OpenTelemetry GenAI spans.
+- Whole runs graded with a rubric. Runs longer than the judge's window are split into
+  overlapping windows, with `throughout` and `final` tags for criteria that have to
+  hold everywhere or only concern the answer.
+- Tool call matching in five modes, with precision, recall and F1.
+- Step level GOOD or BAD labels and the first bad step.
+- pass@k and pass^k for tasks run more than once.
+- Multi agent structure. Handoffs, a handoff graph, loops of tool calls and of agents,
+  and one agent's share of a run.
+- The fourteen MAST failure modes as a ready made rubric.
+- Finding the step and agent that broke a failed run, all at once, step by step or by
+  binary search.
+- Pipelines graded stage by stage, with the first failing stage reported.
+
+### Graders
+
+- `Logprob`, scoring a criterion by $p(\text{yes})$ from token probabilities.
+- `Jury`, several judges voting by majority, mean or unanimity.
+- `Cascade`, a small judge first and a bigger one only when unsure.
+- `Debate`, judges reading each other's reasons, stopping once they agree.
+- Pairwise comparison asked in both orders, with Bradley Terry and Elo ratings.
+- A list of judges passed as `judge=` becomes a jury, and so does repeating `-j`.
+
+### Judges
+
+- `autoconfigure` and `detect` find out which server is behind a URL and read its real
+  context window.
+- Context overflow replies raise `ContextLengthError` with the limit the server gave.
+
+### Metrics
+
+- Agreement with human labels. Cohen's kappa, weighted kappa, Krippendorff's alpha,
+  Spearman and Kendall, and a per criterion report with the judge's yes bias.
+- Bootstrap and Wilson intervals, and a paired bootstrap for comparing two systems.
+  `Report.summary()` includes a 95% interval.
+
+### Fixes
+
+- Tool outputs that arrive as a list of content parts are read as text.
+- The speaker of an assistant message is read from `name` when there is no `agent`.
 
 ## 0.1.0 (2026-04-19)
 

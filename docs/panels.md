@@ -112,6 +112,24 @@ more often than people do, the usual failing of small judges. For scores there a
 `spearman`, `kendall_tau` and `weighted_kappa`, and `krippendorff_alpha` handles any
 number of raters with missing labels.
 
+## Can the confidence be trusted
+
+A cascade only works if a confidence of 0.8 means right four times in five. Small
+judges are usually overconfident, their token probabilities bunch up near 0 and 1.
+Check with the same hand labels.
+
+```python
+from tessera.metrics import PlattScaler, expected_calibration_error, probabilities
+
+probs, labels = probabilities(results, human_labels)
+expected_calibration_error(probs, labels)
+scaler = PlattScaler.fit(probs, labels)
+```
+
+Platt scaling fits two numbers, a stretch and a shift on the logit, and fixes most of
+the overconfidence from a few dozen examples. Pick cascade thresholds on the scaled
+values.
+
 ## How sure is the score
 
 `Report.summary()` includes a 95% bootstrap interval for the mean. When comparing two

@@ -81,19 +81,36 @@ def build_rubric(data: Any, cls: type[Rubric]) -> Rubric:
         items = data
     if not isinstance(items, list) or not items:
         raise RubricFormatError("criteria must be a non empty list")
-    return cls(_flatten(items), **meta)
+    criteria, sections = _flatten(items)
+    if sections:
+        meta["sections"] = sections
+    try:
+        return cls(criteria, **meta)
+    except ValueError as exc:
+        raise RubricFormatError(str(exc)) from exc
 
 
-def _flatten(items: list[Any]) -> list[Criterion]:
+def _flatten(items: list[Any]) -> tuple[list[Criterion], dict[str, float]]:
     criteria: list[Criterion] = []
+    sections: dict[str, float] = {}
     for index, item in enumerate(items):
         if isinstance(item, Mapping) and "criteria" in item:
-            section = str(item.get("name") or f"section {index}")
-            for inner in item["criteria"]:
-                criteria.append(_criterion(inner, f"{section}", extra_tags=(section,)))
+            section = str(item.get("name") or f"section {index + 1}")
+            if section in sections:
+                raise RubricFormatError(f"section {section!r} appears twice")
+            weight = item.get("weight", 1.0)
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+                raise RubricFormatError(f"section {section!r} has a weight that isn't a number")
+            sections[section] = float(weight)
+            inner_items = item["criteria"]
+            if not isinstance(inner_items, list) or not inner_items:
+                raise RubricFormatError(f"section {section!r} needs a non empty criteria list")
+            for inner in inner_items:
+                found = _criterion(inner, section, extra_tags=(section,))
+                criteria.append(found.model_copy(update={"section": section}))
             continue
         criteria.append(_criterion(item, f"criterion {index}"))
-    return criteria
+    return criteria, sections
 
 
 def _criterion(item: Any, where: str, extra_tags: tuple[str, ...] = ()) -> Criterion:

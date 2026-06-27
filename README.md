@@ -61,8 +61,8 @@ inside a Jupyter notebook, where a loop is already running.
 
 ## Rubric files
 
-Rubrics load from YAML, JSON or TOML. Sections become tags, and a few common field
-names from other rubric dumps (`criterion`, `points`) are understood too.
+Rubrics load from YAML, JSON or TOML. A few common field names from other rubric dumps
+(`criterion`, `points`) are understood too.
 
 ```yaml
 name: refund answers
@@ -89,6 +89,25 @@ criteria:
 
 ```python
 rubric = Rubric.load("refunds.yaml")
+```
+
+Longer rubrics can be split into sections, each with its own weight. Every section is
+scored on its own and the rubric score is the weighted mean of the sections, so ten
+style criteria can't outvote two about correctness.
+
+```yaml
+name: support reply
+sections:
+  - name: accuracy
+    weight: 3
+    criteria:
+      - Gives the right refund window
+      - requirement: Makes up a policy
+        weight: -2
+  - name: tone
+    criteria:
+      - Is polite
+      - Doesn't blame the customer
 ```
 
 ## Graders
@@ -249,6 +268,15 @@ A few things change the picture.
 - **Errors.** A criterion the judge never answered is left out by default and lowers
   `coverage` instead of the score. Set `on_error="fail"` to count it as missed, or
   `"raise"` to stop.
+
+With sections, each section $k$ gets a score $s_k$ as above, a critical criterion
+gates only its own section, and
+
+$$
+s = \frac{\sum_k W_k s_k}{\sum_k W_k}
+$$
+
+over the sections that had anything to grade.
 
 ## License
 

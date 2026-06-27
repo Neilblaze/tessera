@@ -165,7 +165,12 @@ class Jury(Grader):
             votes = [found[criterion.id] for found in by_juror]
             # checks give the same answer for everyone
             results.append(votes[0] if criterion.check is not None else self.pool(criterion, votes))
-        return assemble(results, on_error=self.on_error, truncated=any(g.truncated for g in graded))
+        return assemble(
+            results,
+            on_error=self.on_error,
+            truncated=any(g.truncated for g in graded),
+            sections=rubric.sections,
+        )
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None

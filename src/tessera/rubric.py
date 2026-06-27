@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, overload
 
@@ -21,6 +22,35 @@ if TYPE_CHECKING:
     Jurors = list[Judge | str] | tuple[Judge | str, ...]
 
 CriterionLike = Criterion | str | Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Section:
+    """A named group of criteria with one weight for the whole group.
+
+    Pass sections to :class:`Rubric` in place of criteria. Each section is scored on
+    its own and the rubric score is the weighted mean of the section scores.
+    """
+
+    name: str
+    criteria: Sequence[CriterionLike]
+    weight: float = 1.0
+
+
+def _expand(items: Iterable[CriterionLike | Section]) -> tuple[list[Criterion], dict[str, float]]:
+    criteria: list[Criterion] = []
+    weights: dict[str, float] = {}
+    for item in items:
+        if not isinstance(item, Section):
+            criteria.append(_coerce(item))
+            continue
+        if item.name in weights:
+            raise ValueError(f"section {item.name!r} appears twice")
+        weights[item.name] = item.weight
+        for inner in item.criteria:
+            criterion = _coerce(inner)
+            criteria.append(criterion.model_copy(update={"section": item.name}))
+    return criteria, weights
 
 
 def _coerce(item: CriterionLike) -> Criterion:
@@ -50,16 +80,24 @@ class Rubric(BaseModel):
     criteria: tuple[Criterion, ...] = Field(min_length=1)
     name: str | None = None
     description: str | None = None
+    # weight per section name, empty when the rubric has no sections
+    sections: dict[str, float] = Field(default_factory=dict)
 
-    def __init__(self, criteria: Iterable[CriterionLike] | None = None, /, **data: Any) -> None:
+    def __init__(
+        self, criteria: Iterable[CriterionLike | Section] | None = None, /, **data: Any
+    ) -> None:
         if criteria is not None:
-            data["criteria"] = tuple(_coerce(c) for c in criteria)
+            found, weights = _expand(criteria)
+            data["criteria"] = tuple(found)
+            if weights:
+                data["sections"] = {**weights, **data.get("sections", {})}
         super().__init__(**data)
 
     @model_validator(mode="after")
     def _check(self) -> Rubric:
         if not any(c.weight for c in self.criteria):
             raise ValueError("rubric needs at least one criterion with a nonzero weight")
+        self._check_sections()
         # ids get used as keys later, so make sure they never collide
         taken: set[str] = set()
         fixed: list[Criterion] = []
@@ -74,6 +112,31 @@ class Rubric(BaseModel):
             )
         object.__setattr__(self, "criteria", tuple(fixed))
         return self
+
+    def _check_sections(self) -> None:
+        used = {c.section for c in self.criteria}
+        if used == {None} and not self.sections:
+            return
+        loose = [c.id for c in self.criteria if c.section is None]
+        if loose:
+            raise ValueError(f"criteria {loose} are outside any section, put them in one")
+        weights = {
+            name: self.sections.get(name, 1.0)
+            for name in dict.fromkeys(c.section for c in self.criteria if c.section is not None)
+        }
+        empty = set(self.sections) - set(weights)
+        if empty:
+            raise ValueError(f"sections {sorted(empty)} have no criteria")
+        bad = [name for name, w in weights.items() if not w > 0]
+        if bad:
+            raise ValueError(f"section weights must be positive, check {bad}")
+        object.__setattr__(self, "sections", weights)
+
+    def section(self, name: str) -> tuple[Criterion, ...]:
+        """The criteria in one section."""
+        if name not in self.sections:
+            raise KeyError(name)
+        return tuple(c for c in self.criteria if c.section == name)
 
     def __len__(self) -> int:
         return len(self.criteria)
@@ -128,7 +191,27 @@ class Rubric(BaseModel):
         if custom:
             raise ValueError(f"criteria {custom} use python functions and can't be saved")
         data: dict[str, Any] = self.model_dump(exclude_defaults=True, mode="json")
-        data["criteria"] = [_dump(c) for c in self.criteria]
+        data.pop("sections", None)
+        if not self.sections:
+            data["criteria"] = [_dump(c) for c in self.criteria]
+            return data
+        data.pop("criteria", None)
+        data["sections"] = []
+        for name, weight in self.sections.items():
+            items = []
+            for criterion in self.section(name):
+                dumped = _dump(criterion)
+                dumped.pop("section", None)
+                # loading adds the section name as a tag, so leave it off here
+                tags = [t for t in dumped.pop("tags", []) if t != name]
+                if tags:
+                    dumped["tags"] = tags
+                items.append(dumped)
+            entry: dict[str, Any] = {"name": name}
+            if weight != 1.0:
+                entry["weight"] = weight
+            entry["criteria"] = items
+            data["sections"].append(entry)
         return data
 
     def dump(self, path: str | Path) -> None:

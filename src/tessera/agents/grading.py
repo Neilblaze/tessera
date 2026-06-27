@@ -141,7 +141,12 @@ class TrajectoryGrader:
         found = await asyncio.gather(*(judge(c) for c in whole), *(on_answer(c) for c in final))
         by_id = {**checked, **{r.id: r for r in found}}
         results = [by_id[c.id] for c in rubric.criteria]
-        return assemble(results, on_error=self.grader.on_error, truncated=len(windows) > 1)
+        return assemble(
+            results,
+            on_error=self.grader.on_error,
+            truncated=len(windows) > 1,
+            sections=rubric.sections,
+        )
 
     async def _ask(self, criterion: Criterion, messages: list[Message]) -> CriterionResult:
         repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))

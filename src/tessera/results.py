@@ -39,6 +39,7 @@ class CriterionResult(BaseModel):
     span: tuple[int, int] | None = None
     error: str | None = None
     raw: str | None = None
+    section: str | None = None
 
     @classmethod
     def from_verdict(
@@ -52,6 +53,7 @@ class CriterionResult(BaseModel):
             value=_VALUES.get(verdict),
             reason=reason,
             critical=criterion.critical,
+            section=criterion.section,
         )
 
     @classmethod
@@ -70,6 +72,7 @@ class CriterionResult(BaseModel):
             level=level,
             reason=reason,
             critical=criterion.critical,
+            section=criterion.section,
         )
 
     @classmethod
@@ -83,6 +86,7 @@ class CriterionResult(BaseModel):
             value=value,
             reason=outcome.reason,
             critical=criterion.critical,
+            section=criterion.section,
             attempts=0,
         )
 
@@ -99,6 +103,7 @@ class CriterionResult(BaseModel):
             raw=raw,
             attempts=attempts,
             critical=criterion.critical,
+            section=criterion.section,
         )
 
     @property
@@ -129,6 +134,8 @@ class GradeResult(BaseModel):
     # only set by graders that score the response as a whole
     level: float | None = None
     reason: str = ""
+    # score per section, for rubrics split into weighted sections
+    sections: dict[str, float] | None = None
 
     @property
     def failed(self) -> list[CriterionResult]:

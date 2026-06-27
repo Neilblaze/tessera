@@ -4,6 +4,10 @@ Notable changes per release. Dates are when the tag went up.
 
 ## Unreleased
 
+- Weighted sections. Each section is scored on its own and the rubric takes their
+  weighted mean. Sections in rubric files used to be tags only, so rubrics that had
+  them will score a little differently. They still carry the section name as a tag.
+
 ## 0.2.0 (2026-06-21)
 
 Agents, and judges that work together.

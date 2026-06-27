@@ -135,7 +135,9 @@ class Cascade(Grader):
         found, truncated = await self.escalate(judged, response, query, fit=True)
         by_id = {**checked, **{r.id: r for r in found}}
         results = [by_id[c.id] for c in rubric.criteria]
-        return assemble(results, on_error=self.on_error, truncated=truncated)
+        return assemble(
+            results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
+        )
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None

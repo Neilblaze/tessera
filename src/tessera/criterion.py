@@ -80,6 +80,7 @@ class Criterion(BaseModel):
     critical: bool = False
     allow_na: bool = False
     check: Check | None = None
+    section: str | None = None
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:

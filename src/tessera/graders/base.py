@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, TypeVar
 
 from tessera import prompts
@@ -15,7 +15,7 @@ from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_rea
 from tessera.profiles import for_judge
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.scoring import ErrorPolicy, weighted_score
+from tessera.scoring import ErrorPolicy, sectioned_score, weighted_score
 from tessera.tokens import Budget, estimate_messages, estimate_tokens, truncate_middle
 
 FitPolicy = Literal["truncate", "error"]
@@ -110,7 +110,9 @@ class Grader(ABC):
                 found = [r.model_copy(update={"truncated": True}) for r in found]
         by_id = {**checked, **{r.id: r for r in found}}
         results = [by_id[c.id] for c in rubric.criteria]
-        return assemble(results, on_error=self.on_error, truncated=truncated)
+        return assemble(
+            results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
+        )
 
     def grade_sync(self, rubric: Rubric, response: str, *, query: str | None = None) -> GradeResult:
         """Blocking version of :meth:`grade`."""
@@ -214,9 +216,18 @@ def run_check(criterion: Criterion, response: str) -> CriterionResult:
 
 
 def assemble(
-    results: list[CriterionResult], *, on_error: ErrorPolicy = "exclude", truncated: bool = False
+    results: list[CriterionResult],
+    *,
+    on_error: ErrorPolicy = "exclude",
+    truncated: bool = False,
+    sections: Mapping[str, float] | None = None,
 ) -> GradeResult:
-    score = weighted_score(results, on_error=on_error)
+    """Score a full set of results, by section when ``sections`` gives their weights."""
+    by_section: dict[str, float] | None = None
+    if sections:
+        score, by_section = sectioned_score(results, sections, on_error=on_error)
+    else:
+        score = weighted_score(results, on_error=on_error)
     return GradeResult(
         score=score.score,
         raw_score=score.raw,
@@ -225,6 +236,7 @@ def assemble(
         gated=score.gated,
         criteria=results,
         truncated=truncated,
+        sections=by_section,
     )
 
 
@@ -233,4 +245,4 @@ def grade_checks(rubric: Rubric, response: str) -> GradeResult:
     missing = [c.id for c in rubric.criteria if c.check is None]
     if missing:
         raise ValueError(f"criteria {missing} need a judge, pass judge= or grader=")
-    return assemble([run_check(c, response) for c in rubric.criteria])
+    return assemble([run_check(c, response) for c in rubric.criteria], sections=rubric.sections)

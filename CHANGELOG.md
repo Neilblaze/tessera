@@ -7,6 +7,8 @@ Notable changes per release. Dates are when the tag went up.
 - Weighted sections. Each section is scored on its own and the rubric takes their
   weighted mean. Sections in rubric files used to be tags only, so rubrics that had
   them will score a little differently. They still carry the section name as a tag.
+- `tessera.mqm`, a judge lists errors with a category and a severity, scored with
+  the MQM weights. Spans the judge quotes but that aren't in the text are dropped.
 
 ## 0.2.0 (2026-06-21)
 

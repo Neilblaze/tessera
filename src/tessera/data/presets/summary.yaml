@@ -1,0 +1,22 @@
+name: summary
+description: A summary of a longer text. Pass the source text as the question.
+sections:
+  - name: faithfulness
+    weight: 3
+    criteria:
+      - requirement: Contains a claim the source does not support
+        weight: -3
+        critical: true
+      - requirement: Changes the meaning of something the source says
+        weight: -2
+  - name: coverage
+    weight: 2
+    criteria:
+      - Covers the main points of the source
+      - Keeps the conclusion or outcome of the source
+      - requirement: Spends space on minor details while leaving out a main point
+        weight: -1
+  - name: style
+    criteria:
+      - Is clearly shorter than the source
+      - Reads on its own without needing the source

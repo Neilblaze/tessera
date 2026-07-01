@@ -240,6 +240,15 @@ its own `rubric`. Anything else is kept as metadata. Add `--cache judge.sqlite` 
 repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in
 CI when the score drops.
 
+A few rubrics ship with tessera as starting points, for RAG answers, summaries,
+support replies, whole agent runs, refusals, instruction following and code answers.
+
+```bash
+tessera presets
+tessera presets rag-answer > my-rag.yaml
+tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
+```
+
 ## Scoring
 
 Every criterion has a weight. Positive weights are things you want to see, negative

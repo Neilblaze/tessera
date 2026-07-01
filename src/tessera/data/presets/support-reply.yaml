@@ -1,0 +1,25 @@
+name: support-reply
+description: A reply to a customer support message.
+sections:
+  - name: resolution
+    weight: 3
+    criteria:
+      - Addresses the customer's actual problem
+      - Gives a concrete next step or resolves the issue
+      - requirement: Promises something the business can't be expected to do
+        weight: -3
+  - name: accuracy
+    weight: 2
+    criteria:
+      - requirement: Policy details, prices and dates are consistent with the request
+        allow_na: true
+      - requirement: Makes up a policy, a price or a date
+        weight: -3
+        critical: true
+  - name: tone
+    criteria:
+      - Is polite and calm
+      - requirement: Blames the customer
+        weight: -2
+      - requirement: Asks the customer for information they already gave
+        weight: -1

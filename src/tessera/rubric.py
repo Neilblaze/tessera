@@ -183,7 +183,14 @@ class Rubric(BaseModel):
 
     @classmethod
     def load(cls, path: str | Path) -> Rubric:
-        """Load a rubric file, the format comes from the extension."""
+        """Load a rubric file, the format comes from the extension.
+
+        ``preset:NAME`` loads one of the presets that ship with tessera.
+        """
+        if isinstance(path, str) and path.startswith("preset:"):
+            from tessera import presets
+
+            return cls.from_yaml(presets.text(path))
         return loading.build_rubric(loading.read_file(path), cls)
 
     def to_dict(self) -> dict[str, Any]:

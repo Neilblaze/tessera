@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
+from tessera import presets
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
 from tessera.graders import Batched, Grader, Holistic, Jury, PerCriterion
@@ -32,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     grade = sub.add_parser("grade", help="grade one response or a jsonl file of them")
-    grade.add_argument("rubric", type=Path, help="rubric file, yaml, json or toml")
+    grade.add_argument("rubric", help="rubric file, yaml, json or toml, or preset:NAME")
     source = grade.add_mutually_exclusive_group(required=True)
     source.add_argument("-r", "--response", help="response text, or - to read stdin")
     source.add_argument("-i", "--input", type=Path, help="jsonl file with one sample per line")
@@ -56,8 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 when the score, or the mean over a file, is below this",
     )
 
+    shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
+    shown.add_argument("name", nargs="?", help="print this preset as yaml")
+
     validate = sub.add_parser("validate", help="load a rubric and show what tessera sees")
-    validate.add_argument("rubric", type=Path)
+    validate.add_argument("rubric", help="rubric file or preset:NAME")
     return parser
 
 
@@ -153,12 +157,28 @@ def run_validate(args: argparse.Namespace, out: TextIO) -> int:
     return 0
 
 
+def run_presets(args: argparse.Namespace, out: TextIO) -> int:
+    if args.name:
+        try:
+            out.write(presets.text(args.name))
+        except KeyError as exc:
+            raise TesseraError(exc.args[0]) from exc
+        return 0
+    found = presets.describe()
+    width = max(len(name) for name in found)
+    for name, about in found.items():
+        print(f"{name:<{width}}  {about}", file=out)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     args = build_parser().parse_args(argv)
     stream = out or sys.stdout
     try:
         if args.command == "validate":
             return run_validate(args, stream)
+        if args.command == "presets":
+            return run_presets(args, stream)
         return asyncio.run(run_grade(args, stream))
     except (TesseraError, ValueError, FileNotFoundError) as exc:
         print(f"tessera: {exc}", file=sys.stderr)

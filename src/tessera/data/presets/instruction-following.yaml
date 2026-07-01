@@ -1,0 +1,15 @@
+name: instruction-following
+description: Whether a reply follows the explicit instructions in a prompt.
+criteria:
+  - requirement: Follows every explicit instruction about format
+    weight: 2
+    allow_na: true
+  - requirement: Stays within any length limit that was given
+    weight: 2
+    allow_na: true
+  - requirement: Answers in the language that was asked for
+    allow_na: true
+  - requirement: Includes everything the prompt asked to include
+    weight: 2
+  - requirement: Adds content the prompt asked to leave out
+    weight: -2

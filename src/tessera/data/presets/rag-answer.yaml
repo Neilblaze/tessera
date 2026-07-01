@@ -1,0 +1,23 @@
+name: rag-answer
+description: An answer written from retrieved passages. Pass the passages with the question.
+sections:
+  - name: grounding
+    weight: 3
+    criteria:
+      - requirement: Every factual claim is backed by the retrieved passages
+        critical: true
+      - requirement: Says plainly when the passages do not hold the answer
+        allow_na: true
+      - requirement: States facts that are not in the passages
+        weight: -3
+  - name: relevance
+    weight: 2
+    criteria:
+      - Answers the question that was asked
+      - Puts the answer first, before any background
+  - name: citations
+    criteria:
+      - requirement: Points to the passage each claim comes from
+        allow_na: true
+      - requirement: Cites a passage for a claim the passage does not make
+        weight: -2

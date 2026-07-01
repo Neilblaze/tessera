@@ -9,6 +9,8 @@ Notable changes per release. Dates are when the tag went up.
   them will score a little differently. They still carry the section name as a tag.
 - `tessera.mqm`, a judge lists errors with a category and a severity, scored with
   the MQM weights. Spans the judge quotes but that aren't in the text are dropped.
+- Preset rubrics, `tessera presets` to list them and `preset:NAME` wherever a rubric
+  path goes.
 
 ## 0.2.0 (2026-06-21)
 

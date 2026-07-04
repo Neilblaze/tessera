@@ -94,5 +94,6 @@
 - {key: flow-judge-v0.1, hf: flowaicom/Flow-Judge-v0.1, params: 3.8, context: 131072, released: 2024-09, license: apache-2.0, kind: judge, notes: "Answers with <feedback> and <score> tags, 1 to 5 or 1 to 3."}
 - {key: selene-1-mini, hf: AtlaAI/Selene-1-Mini-Llama-3.1-8B, params: 8.0, context: 131072, released: 2025-01, license: apache-2.0, kind: judge, notes: "Answers '**Reasoning:** ... **Result:** n'."}
 - {key: glider, hf: PatronusAI/glider, params: 3.8, context: 8192, released: 2024-12, license: cc-by-nc-4.0, kind: judge, notes: "Answers with <reasoning>, <highlight> and <score> tags. Non commercial."}
+- {key: bespoke-minicheck-7b, hf: bespokelabs/Bespoke-MiniCheck-7B, params: 7.7, context: 32768, released: 2024-09, license: cc-by-nc-4.0, ollama: "bespoke-minicheck", kind: judge, notes: "Fact checker. Prompt is 'Document ... Claim ...', answers Yes or No. Non commercial."}
 - {key: granite-guardian-3.2-5b, hf: ibm-granite/granite-guardian-3.2-5b, params: 5.8, context: 131072, released: 2025-02, license: apache-2.0, kind: judge, notes: "Risk detector, YES means the risk is present."}
 - {key: granite-guardian-3.3-8b, hf: ibm-granite/granite-guardian-3.3-8b, params: 8.2, context: 131072, released: 2025-06, license: apache-2.0, thinking: toggle, no_think: default, kind: judge, notes: "Risk detector, YES means the risk is present. Takes custom criteria."}

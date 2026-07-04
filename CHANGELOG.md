@@ -11,6 +11,8 @@ Notable changes per release. Dates are when the tag went up.
   the MQM weights. Spans the judge quotes but that aren't in the text are dropped.
 - Preset rubrics, `tessera presets` to list them and `preset:NAME` wherever a rubric
   path goes.
+- `tessera.grounding` checks each sentence of a response against source documents,
+  with the prompt Bespoke-MiniCheck expects or a generic one for any chat model.
 
 ## 0.2.0 (2026-06-21)
 

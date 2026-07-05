@@ -58,8 +58,13 @@ class OpenAICompatible(HTTPJudge):
         ):
             if options.get(key) is not None:
                 payload[key] = options[key]
-        payload.update(self.extra_body)
-        payload.update(options.get("extra_body") or {})
+        for extra in (self.extra_body, options.get("extra_body") or {}):
+            for key, value in extra.items():
+                if isinstance(value, dict) and isinstance(payload.get(key), dict):
+                    # merge, so a per call guardian_config keeps enable_thinking from tune()
+                    payload[key] = {**payload[key], **value}
+                else:
+                    payload[key] = value
         return payload
 
     async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:

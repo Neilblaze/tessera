@@ -13,6 +13,10 @@ Notable changes per release. Dates are when the tag went up.
   path goes.
 - `tessera.grounding` checks each sentence of a response against source documents,
   with the prompt Bespoke-MiniCheck expects or a generic one for any chat model.
+- `Guardian`, Granite Guardian as a grader. Each criterion is a risk, a built in one
+  by id or your own definition in plain words.
+- Nested `extra_body` options are merged with the judge's own instead of replacing
+  them, so a per call `chat_template_kwargs` keeps what `tune()` set.
 
 ## 0.2.0 (2026-06-21)
 

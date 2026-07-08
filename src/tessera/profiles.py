@@ -115,6 +115,7 @@ def tune(judge: Judge) -> Judge:
     window big enough to grade in, and folds the system prompt into the user turn
     for templates without a system role. Unknown models are left alone.
     """
+    from tessera.judges.local import Transformers
     from tessera.judges.ollama import Ollama
     from tessera.judges.openai import OpenAICompatible
 
@@ -132,7 +133,10 @@ def tune(judge: Judge) -> Judge:
         if profile.thinking == "toggle" and profile.no_think == "kwarg":
             kwargs = judge.extra_body.setdefault("chat_template_kwargs", {})
             kwargs.setdefault("enable_thinking", False)
-    if isinstance(judge, HTTPJudge):
+    elif isinstance(judge, Transformers):
+        if profile.thinking == "toggle" and profile.no_think == "kwarg":
+            judge.template_kwargs.setdefault("enable_thinking", False)
+    if isinstance(judge, (HTTPJudge, Transformers)):
         if profile.thinking == "toggle" and profile.no_think == "flag" and not judge.system_suffix:
             judge.system_suffix = "/no_think"
         if not profile.system_role:

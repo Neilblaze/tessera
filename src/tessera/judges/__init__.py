@@ -9,6 +9,7 @@ Anything with an async ``complete`` method works. Wrap a plain function with
 from tessera.judges.base import Completion, FunctionJudge, Judge, Message, Role
 from tessera.judges.detect import ServerInfo, autoconfigure, detect
 from tessera.judges.http import HTTPJudge
+from tessera.judges.local import Transformers
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
 from tessera.judges.spec import PROVIDERS, from_spec, parse_spec, resolve
@@ -24,6 +25,7 @@ __all__ = [
     "OpenAICompatible",
     "Role",
     "ServerInfo",
+    "Transformers",
     "autoconfigure",
     "detect",
     "from_spec",

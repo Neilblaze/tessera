@@ -1,0 +1,178 @@
+"""Judges that run inside the Python process with Hugging Face transformers.
+
+No server to start, which suits notebooks, CI jobs on a GPU box and models no server
+supports yet. It is slower than vLLM or llama.cpp, generation runs one request at a
+time, so keep the grader's concurrency at 1 or 2.
+
+Needs the ``local`` extra, ``pip install "tessera-evals[local]"``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from tessera.errors import JudgeError
+from tessera.judges.base import Completion, Message, shape_messages
+
+
+class Transformers:
+    """A causal language model loaded with transformers.
+
+    ``model`` is a Hugging Face id or a local path. Pass ``model`` and ``tokenizer``
+    objects you already loaded to skip loading. ``template_kwargs`` go to the chat
+    template on every call, ``{"enable_thinking": False}`` for Qwen3 and friends,
+    which :func:`tessera.profiles.tune` sets for you.
+    """
+
+    def __init__(
+        self,
+        model: str | Any,
+        *,
+        tokenizer: Any = None,
+        device: str | None = None,
+        dtype: str = "auto",
+        context_window: int | None = None,
+        template_kwargs: Mapping[str, Any] | None = None,
+        fold_system: bool = False,
+        system_suffix: str = "",
+    ) -> None:
+        if isinstance(model, str):
+            self.model = model
+            self._model: Any = None
+        else:
+            self.model = str(getattr(getattr(model, "config", None), "_name_or_path", "local"))
+            self._model = model
+        self._tokenizer = tokenizer
+        self.name = f"transformers:{self.model}"
+        self.device = device
+        self.dtype = dtype
+        self._context_window = context_window
+        self.template_kwargs: dict[str, Any] = dict(template_kwargs or {})
+        self.fold_system = fold_system
+        self.system_suffix = system_suffix
+        self._lock = threading.Lock()
+
+    def _load(self) -> tuple[Any, Any]:
+        if self._model is not None and self._tokenizer is not None:
+            return self._tokenizer, self._model
+        try:
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+        except ImportError as exc:
+            raise JudgeError(
+                'in process judges need transformers, pip install "tessera-evals[local]"'
+            ) from exc
+        if self._tokenizer is None:
+            self._tokenizer = AutoTokenizer.from_pretrained(self.model)
+        if self._model is None:
+            self._model = AutoModelForCausalLM.from_pretrained(
+                self.model, torch_dtype=self.dtype, device_map=self.device or "auto"
+            )
+            self._model.eval()
+        return self._tokenizer, self._model
+
+    @property
+    def context_window(self) -> int | None:
+        if self._context_window is not None:
+            return self._context_window
+        config = getattr(self._model, "config", None)
+        size = getattr(config, "max_position_embeddings", None)
+        return int(size) if isinstance(size, int) else None
+
+    @context_window.setter
+    def context_window(self, value: int | None) -> None:
+        self._context_window = value
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        return await asyncio.to_thread(self._generate, list(messages), options)
+
+    def _template_kwargs(self, options: Mapping[str, Any]) -> dict[str, Any]:
+        kwargs = dict(self.template_kwargs)
+        extra = options.get("extra_body") or {}
+        # the guardian grader and friends send template kwargs the vllm way
+        kwargs.update(extra.get("chat_template_kwargs") or {})
+        return kwargs
+
+    def _generate(self, messages: list[Message], options: Mapping[str, Any]) -> Completion:
+        with self._lock:
+            tokenizer, model = self._load()
+            shaped = shape_messages(
+                messages, fold_system=self.fold_system, system_suffix=self.system_suffix
+            )
+            try:
+                inputs = tokenizer.apply_chat_template(
+                    shaped,
+                    add_generation_prompt=True,
+                    return_tensors="pt",
+                    return_dict=True,
+                    **self._template_kwargs(options),
+                )
+            except Exception as exc:
+                raise JudgeError(f"chat template failed for {self.model}, {exc}") from exc
+            inputs = inputs.to(model.device)
+            prompt_tokens = int(inputs["input_ids"].shape[-1])
+            limit = self.context_window
+            if limit is not None and prompt_tokens >= limit:
+                raise JudgeError(f"prompt has {prompt_tokens} tokens, the model takes {limit}")
+
+            temperature = float(options.get("temperature") or 0.0)
+            budget = int(options.get("max_tokens") or 256)
+            settings: dict[str, Any] = {
+                "max_new_tokens": budget,
+                "do_sample": temperature > 0,
+                "pad_token_id": tokenizer.pad_token_id
+                if tokenizer.pad_token_id is not None
+                else tokenizer.eos_token_id,
+                "return_dict_in_generate": True,
+            }
+            if temperature > 0:
+                settings["temperature"] = temperature
+                if options.get("top_p") is not None:
+                    settings["top_p"] = options["top_p"]
+            if options.get("stop"):
+                stop = options["stop"]
+                settings["stop_strings"] = [stop] if isinstance(stop, str) else list(stop)
+                settings["tokenizer"] = tokenizer
+            want = bool(options.get("logprobs"))
+            if want:
+                # raw logits, the processed scores have the sampling settings baked in
+                settings["output_logits"] = True
+            if options.get("seed") is not None:
+                import torch
+
+                torch.manual_seed(int(options["seed"]))
+
+            output = model.generate(**inputs, **settings)
+            new = output.sequences[0][prompt_tokens:]
+            text = tokenizer.decode(new, skip_special_tokens=True)
+            top = (
+                self._top_logprobs(tokenizer, output, int(options.get("top_logprobs") or 5))
+                if want
+                else None
+            )
+            return Completion(
+                text=text,
+                model=self.model,
+                finish_reason="length" if len(new) >= budget else "stop",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=len(new),
+                top_logprobs=top,
+            )
+
+    @staticmethod
+    def _top_logprobs(tokenizer: Any, output: Any, k: int) -> list[list[tuple[str, float]]]:
+        import torch
+
+        out = []
+        for logits in output.logits or ():
+            logprobs = torch.log_softmax(logits[0].float(), dim=-1)
+            values, ids = logprobs.topk(k)
+            out.append(
+                [
+                    (tokenizer.decode([int(i)]), float(v))
+                    for v, i in zip(values.tolist(), ids.tolist(), strict=True)
+                ]
+            )
+        return out

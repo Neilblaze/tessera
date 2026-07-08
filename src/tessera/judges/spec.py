@@ -60,13 +60,17 @@ def parse_spec(spec: str) -> tuple[str, str, str | None]:
 def from_spec(spec: str, **options: Any) -> Judge:
     """Make a judge from ``spec``. Extra keyword arguments go to the judge class."""
     provider, model, url = parse_spec(spec)
+    if provider == "transformers":
+        from tessera.judges.local import Transformers
+
+        return Transformers(model, **options)
     if provider == "ollama":
         if url:
             options.setdefault("host", url)
         return Ollama(model, **options)
     known = PROVIDERS.get(provider)
     if known is None:
-        names = ", ".join(sorted(["ollama", *PROVIDERS]))
+        names = ", ".join(sorted(["ollama", "transformers", *PROVIDERS]))
         raise ValueError(f"unknown judge provider {provider!r}, try one of {names}")
     options.setdefault("base_url", url or known.base_url)
     if known.key_env and "api_key" not in options:

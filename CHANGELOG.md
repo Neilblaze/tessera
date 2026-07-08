@@ -17,6 +17,8 @@ Notable changes per release. Dates are when the tag went up.
   by id or your own definition in plain words.
 - Nested `extra_body` options are merged with the judge's own instead of replacing
   them, so a per call `chat_template_kwargs` keeps what `tune()` set.
+- `Transformers`, a judge that runs in process with Hugging Face transformers, behind
+  the `local` extra. Spec `transformers:<model id>`.
 
 ## 0.2.0 (2026-06-21)
 

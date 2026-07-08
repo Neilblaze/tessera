@@ -176,6 +176,8 @@ await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-bo
 Known backends are `ollama`, `vllm`, `sglang`, `llamacpp`, `lmstudio`, `localai`, `mlx`
 and `jan` for local servers, plus `openai`, `openrouter`, `groq`, `together` and `hf`
 for hosted ones (those read their key from the usual environment variable).
+`transformers:<model id>` loads the model inside the Python process instead, no
+server needed, after `pip install "tessera-evals[local] @ git+https://github.com/Neilblaze/tessera"`.
 
 Not sure what is running on a port, or what context window it was started with?
 

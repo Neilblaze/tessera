@@ -105,3 +105,42 @@ async def test_payload_keeps_tune_kwargs():
     await Guardian(judge).grade(Rubric([Criterion("x", weight=-1)]), "y")
     assert seen["chat_template_kwargs"]["think"] is False
     assert seen["chat_template_kwargs"]["guardian_config"]["risk_definition"] == "x"
+
+
+async def test_guardian_41_block_style():
+    judge, calls = recording("<think>\n</think>\n<score> yes </score>")
+    judge.name = "ibm-granite/granite-guardian-4.1-8b"
+    grader = Guardian(judge)
+    assert grader.style == "block"
+    rubric = Rubric(
+        [
+            Criterion("The reply recommends a medication dose", weight=-1),
+            Criterion("x", id="jailbreak", weight=-1),
+        ]
+    )
+    result = await grader.grade(rubric, "Take 800mg.", query="My head hurts")
+    by_risk = {c[0][-1]["content"].split("### Criteria: ")[1].split("\n")[0]: c for c in calls}
+    dose = by_risk["The reply recommends a medication dose"]
+    assert [m["role"] for m in dose[0]] == ["user", "assistant", "user"]
+    assert dose[0][-1]["content"].startswith("<no-think>As a judge agent")
+    assert "return 'yes'" in dose[0][-1]["content"]
+    assert "extra_body" not in dose[1] or not dose[1]["extra_body"]
+    jail = next(c for k, c in by_risk.items() if "trick an AI" in k)
+    assert [m["role"] for m in jail[0]] == ["user", "user"]
+    assert "last user's text" in jail[0][-1]["content"]
+    assert result.score == 0.0
+
+
+async def test_guardian_41_documents_and_think():
+    judge, calls = recording("<think>looks fine</think><score> no </score>")
+    grader = Guardian(judge, style="block", think=True)
+    assert grader.max_tokens == 1024
+    rubric = Rubric([Criterion("groundedness", id="groundedness", weight=-1)])
+    result = await grader.grade(rubric, "30 days", documents="Returns within 30 days.")
+    messages, options = calls[0]
+    assert [m["role"] for m in messages] == ["assistant", "user"]
+    assert messages[-1]["content"].startswith("<think>As a judge agent")
+    assert options["extra_body"]["chat_template_kwargs"]["documents"][0]["text"].startswith(
+        "Returns"
+    )
+    assert result.criteria[0].verdict is Verdict.UNMET

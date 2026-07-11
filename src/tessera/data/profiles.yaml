@@ -15,6 +15,10 @@
 - {key: qwen3-vl-2b-instruct, hf: Qwen/Qwen3-VL-2B-Instruct, params: 2.1, context: 262144, released: 2025-10, license: apache-2.0}
 - {key: qwen3-vl-4b-instruct, hf: Qwen/Qwen3-VL-4B-Instruct, params: 4.4, context: 262144, released: 2025-10, license: apache-2.0}
 - {key: qwen3-vl-8b-instruct, hf: Qwen/Qwen3-VL-8B-Instruct, params: 8.8, context: 262144, released: 2025-10, license: apache-2.0}
+- {key: qwen3.5-0.8b, hf: Qwen/Qwen3.5-0.8B, params: 0.9, context: 262144, released: 2026-02, license: apache-2.0, thinking: toggle, no_think: kwarg, ollama: "qwen3.5:0.8b", notes: "Reads images too. Thinks by default, tune() turns it off."}
+- {key: qwen3.5-2b, hf: Qwen/Qwen3.5-2B, params: 2.3, context: 262144, released: 2026-02, license: apache-2.0, thinking: toggle, no_think: kwarg, ollama: "qwen3.5:2b", notes: "Reads images too. Thinks by default, tune() turns it off."}
+- {key: qwen3.5-4b, hf: Qwen/Qwen3.5-4B, params: 4.7, context: 262144, released: 2026-02, license: apache-2.0, thinking: toggle, no_think: kwarg, ollama: "qwen3.5:4b", notes: "Reads images too. Thinks by default, tune() turns it off."}
+- {key: qwen3.5-9b, hf: Qwen/Qwen3.5-9B, params: 9.7, context: 262144, released: 2026-02, license: apache-2.0, thinking: toggle, no_think: kwarg, ollama: "qwen3.5:9b", notes: "Reads images too. Thinks by default, tune() turns it off."}
 
 # llama
 - {key: llama-3.2-1b-instruct, hf: meta-llama/Llama-3.2-1B-Instruct, params: 1.2, context: 131072, released: 2024-09, license: llama3.2, ollama: "llama3.2:1b", notes: Leans towards YES on vague criteria.}
@@ -29,6 +33,8 @@
 - {key: gemma-3n-e4b-it, hf: google/gemma-3n-E4B-it, params: 7.8, context: 32768, released: 2025-06, license: gemma, ollama: "gemma3n:e4b", notes: About 4B effective parameters.}
 - {key: gemma-2-2b-it, hf: google/gemma-2-2b-it, params: 2.6, context: 8192, released: 2024-07, license: gemma, ollama: "gemma2:2b", system_role: false}
 - {key: gemma-2-9b-it, hf: google/gemma-2-9b-it, params: 9.2, context: 8192, released: 2024-06, license: gemma, ollama: "gemma2:9b", system_role: false}
+- {key: gemma-4-e2b-it, hf: google/gemma-4-E2B-it, params: 5.1, context: 131072, released: 2026-03, license: apache-2.0, thinking: toggle, no_think: default, ollama: "gemma4:e2b", notes: "About 2B effective parameters. Thinking is off unless enable_thinking is set."}
+- {key: gemma-4-e4b-it, hf: google/gemma-4-E4B-it, params: 8.0, context: 131072, released: 2026-03, license: apache-2.0, thinking: toggle, no_think: default, ollama: "gemma4:e4b", notes: "About 4B effective parameters. Thinking is off unless enable_thinking is set."}
 
 # phi
 - {key: phi-4-mini-instruct, hf: microsoft/Phi-4-mini-instruct, params: 3.8, context: 131072, released: 2025-02, license: mit, ollama: phi4-mini}
@@ -49,11 +55,15 @@
 - {key: granite-4.0-h-micro, hf: ibm-granite/granite-4.0-h-micro, params: 3.2, context: 131072, released: 2025-10, license: apache-2.0, ollama: "granite4:micro-h"}
 - {key: granite-4.0-h-tiny, hf: ibm-granite/granite-4.0-h-tiny, params: 6.9, context: 131072, released: 2025-10, license: apache-2.0, ollama: "granite4:tiny-h", notes: "Mixture of experts, about 1B active."}
 - {key: granite-4.0-h-1b, hf: ibm-granite/granite-4.0-h-1b, params: 1.5, context: 131072, released: 2025-10, license: apache-2.0}
+- {key: granite-4.1-3b, hf: ibm-granite/granite-4.1-3b, params: 3.4, context: 131072, released: 2026-04, license: apache-2.0}
+- {key: granite-4.1-8b, hf: ibm-granite/granite-4.1-8b, params: 8.8, context: 131072, released: 2026-04, license: apache-2.0}
 
 # mistral
 - {key: mistral-7b-instruct-v0.3, hf: mistralai/Mistral-7B-Instruct-v0.3, params: 7.2, context: 32768, released: 2024-05, license: apache-2.0, ollama: "mistral:7b"}
 - {key: ministral-3-3b-instruct, hf: mistralai/Ministral-3-3B-Instruct-2512, params: 3.8, context: 262144, released: 2025-12, license: apache-2.0, ollama: "ministral-3:3b"}
 - {key: ministral-3-8b-instruct, hf: mistralai/Ministral-3-8B-Instruct-2512, params: 8.9, context: 262144, released: 2025-12, license: apache-2.0, ollama: "ministral-3:8b"}
+- {key: ministral-3-3b-reasoning, hf: mistralai/Ministral-3-3B-Reasoning-2512, params: 3.8, context: 262144, released: 2025-12, license: apache-2.0, thinking: "on", notes: "Always reasons first, inside [THINK] and [/THINK]."}
+- {key: ministral-3-8b-reasoning, hf: mistralai/Ministral-3-8B-Reasoning-2512, params: 8.9, context: 262144, released: 2025-12, license: apache-2.0, thinking: "on", notes: "Always reasons first, inside [THINK] and [/THINK]."}
 
 # reasoning distills, they always think
 - {key: deepseek-r1-distill-qwen-1.5b, hf: deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B, params: 1.8, context: 131072, released: 2025-01, license: mit, thinking: "on", ollama: "deepseek-r1:1.5b", notes: Thinks for a long time and drifts. Give it max_tokens of 2048 or more.}
@@ -65,6 +75,8 @@
 - {key: lfm2-1.2b, hf: LiquidAI/LFM2-1.2B, params: 1.2, context: 32768, released: 2025-07, license: lfm1.0}
 - {key: lfm2-2.6b, hf: LiquidAI/LFM2-2.6B, params: 2.6, context: 32768, released: 2025-09, license: lfm1.0}
 - {key: lfm2.5-1.2b-instruct, hf: LiquidAI/LFM2.5-1.2B-Instruct, params: 1.2, context: 32768, released: 2026-01, license: lfm1.0}
+- {key: lfm2.5-350m, hf: LiquidAI/LFM2.5-350M, params: 0.35, context: 32768, released: 2026-03, license: lfm1.0, notes: Fast enough for checks on every step of a run. Weak on subtle criteria.}
+- {key: lfm2.5-1.2b-thinking, hf: LiquidAI/LFM2.5-1.2B-Thinking, params: 1.2, context: 32768, released: 2026-01, license: lfm1.0, thinking: "on"}
 
 # others
 - {key: exaone-3.5-2.4b-instruct, hf: LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct, params: 2.4, context: 32768, released: 2024-12, license: exaone, ollama: "exaone3.5:2.4b", notes: Non commercial license.}
@@ -88,6 +100,8 @@
 - {key: minicpm4-8b, hf: openbmb/MiniCPM4-8B, params: 8.2, context: 32768, released: 2025-06, license: apache-2.0}
 - {key: tinyllama-1.1b-chat, hf: TinyLlama/TinyLlama-1.1B-Chat-v1.0, params: 1.1, context: 2048, released: 2024-01, license: apache-2.0, ollama: tinyllama, notes: "2k context, only for smoke tests."}
 - {key: gpt-oss-20b, hf: openai/gpt-oss-20b, params: 20.9, context: 131072, released: 2025-08, license: apache-2.0, thinking: "on", ollama: "gpt-oss:20b", notes: "Mixture of experts with 3.6B active, fits in 16GB. Low reasoning effort is plenty."}
+- {key: nemotron-3-nano-4b, hf: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16, params: 4.0, context: 262144, released: 2026-03, license: nvidia-nemotron-open-model, thinking: toggle, no_think: kwarg, notes: "Hybrid Mamba and attention. Thinks by default, tune() turns it off."}
+- {key: minicpm5-1b, hf: openbmb/MiniCPM5-1B, params: 1.1, context: 131072, released: 2026-05, license: apache-2.0, thinking: toggle, no_think: kwarg}
 
 # models trained to be judges
 - {key: prometheus-7b-v2.0, hf: prometheus-eval/prometheus-7b-v2.0, params: 7.2, context: 32768, released: 2024-05, license: apache-2.0, kind: judge, notes: "Wants its own prompt with a score rubric, answers 'Feedback ... [RESULT] n'."}
@@ -97,3 +111,4 @@
 - {key: bespoke-minicheck-7b, hf: bespokelabs/Bespoke-MiniCheck-7B, params: 7.7, context: 32768, released: 2024-09, license: cc-by-nc-4.0, ollama: "bespoke-minicheck", kind: judge, notes: "Fact checker. Prompt is 'Document ... Claim ...', answers Yes or No. Non commercial."}
 - {key: granite-guardian-3.2-5b, hf: ibm-granite/granite-guardian-3.2-5b, params: 5.8, context: 131072, released: 2025-02, license: apache-2.0, kind: judge, notes: "Risk detector, YES means the risk is present."}
 - {key: granite-guardian-3.3-8b, hf: ibm-granite/granite-guardian-3.3-8b, params: 8.2, context: 131072, released: 2025-06, license: apache-2.0, thinking: toggle, no_think: default, kind: judge, notes: "Risk detector, YES means the risk is present. Takes custom criteria."}
+- {key: granite-guardian-4.1-8b, hf: ibm-granite/granite-guardian-4.1-8b, params: 8.4, context: 131072, released: 2026-04, license: apache-2.0, kind: judge, notes: "Risk detector and judge for your own criteria. No guardian_config any more, the criteria go in a final user turn, see Guardian."}

@@ -193,7 +193,7 @@ the judge, so prompts get trimmed to what the server will take instead of failin
 
 ## Model profiles
 
-Tessera keeps notes on about seventy small models in
+Tessera keeps notes on about ninety small models in
 [`profiles.yaml`](src/tessera/data/profiles.yaml): trained context, whether the model
 thinks before answering and how to turn that off, and template quirks. Graders read it
 to pick a context window and a reply budget. `tune` goes further and applies the

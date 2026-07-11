@@ -19,6 +19,11 @@ Notable changes per release. Dates are when the tag went up.
   them, so a per call `chat_template_kwargs` keeps what `tune()` set.
 - `Transformers`, a judge that runs in process with Hugging Face transformers, behind
   the `local` extra. Spec `transformers:<model id>`.
+- Profiles for Qwen3.5, Gemma 4, Granite 4.1, Nemotron 3 Nano 4B, LFM2.5 350M and
+  1.2B Thinking, MiniCPM5 1B, the Ministral 3 reasoning models and Granite Guardian
+  4.1, about ninety in all.
+- Mistral's `[THINK]` blocks are split off like `<think>` ones.
+- `Guardian` speaks the Granite Guardian 4.1 format, criteria in a final user turn.
 
 ## 0.2.0 (2026-06-21)
 

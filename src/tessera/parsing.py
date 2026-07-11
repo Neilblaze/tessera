@@ -108,10 +108,13 @@ _LONE_NUMBER = re.compile(r"^[\W_]*" + _NUMBER + r"(?:\s*(?:/|out\s+of)\s*(\d+))
 def split_reasoning(text: str) -> tuple[str, str]:
     """Split model output into ``(answer, reasoning)``.
 
-    Handles closed think blocks, templates that put the opening tag in the prompt
-    so only the closing one shows up, and blocks cut off by the token limit. In the
-    last case the answer is empty, which callers treat as no verdict.
+    Handles closed think blocks (Mistral's ``[THINK]`` ones too), templates that put
+    the opening tag in the prompt so only the closing one shows up, and blocks cut
+    off by the token limit. In the last case the answer is empty, which callers
+    treat as no verdict.
     """
+    # mistral reasoning models use their own brackets
+    text = text.replace("[THINK]", "<think>").replace("[/THINK]", "</think>")
     if _HARMONY_FINAL in text:
         head, _, tail = text.rpartition(_HARMONY_FINAL)
         for end in ("<|return|>", "<|end|>"):

@@ -85,3 +85,30 @@ def test_grader_defaults_follow_the_profile():
     assert PerCriterion(OpenAICompatible("x"), max_tokens=50).max_tokens == 50
     batched = Batched(OpenAICompatible("Qwen/Qwen3-4B-Thinking-2507"), max_criteria=2)
     assert batched._answer_tokens(2) == 64 + 80 + 1024
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "thinking"),
+    [
+        ("Qwen/Qwen3.5-4B", "qwen3.5-4b", "toggle"),
+        ("qwen3.5:9b", "qwen3.5-9b", "toggle"),
+        ("google/gemma-4-E4B-it", "gemma-4-e4b-it", "toggle"),
+        ("ibm-granite/granite-4.1-8b", "granite-4.1-8b", "off"),
+        ("mistralai/Ministral-3-3B-Reasoning-2512", "ministral-3-3b-reasoning", "on"),
+        ("nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16", "nemotron-3-nano-4b", "toggle"),
+        ("LiquidAI/LFM2.5-350M", "lfm2.5-350m", "off"),
+        ("openbmb/MiniCPM5-1B", "minicpm5-1b", "toggle"),
+        ("ibm-granite/granite-guardian-4.1-8b", "granite-guardian-4.1-8b", "off"),
+    ],
+)
+def test_newer_models(name, key, thinking):
+    found = find(name)
+    assert found is not None and found.key == key
+    assert found.thinking == thinking
+
+
+def test_gemma_4_thinks_only_when_asked():
+    from tessera import OpenAICompatible
+
+    judge = tune(OpenAICompatible("google/gemma-4-E4B-it"))
+    assert "chat_template_kwargs" not in judge.extra_body

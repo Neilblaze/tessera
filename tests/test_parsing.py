@@ -178,3 +178,10 @@ def test_other_languages(text, label):
 def test_chinese_reason_is_kept():
     parsed = parse_verdict("理由：没有提到日期\n结论：否")
     assert parsed.reason == "没有提到日期"
+
+
+def test_mistral_think_brackets():
+    answer, thought = split_reasoning("[THINK]The reply has no source.[/THINK]verdict: NO")
+    assert answer == "verdict: NO"
+    assert thought == "The reply has no source."
+    assert parse_verdict("[THINK]long thought[/THINK]\nreason: none\nverdict: YES").label == "yes"

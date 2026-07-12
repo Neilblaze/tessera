@@ -251,6 +251,23 @@ tessera presets rag-answer > my-rag.yaml
 tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
 ```
 
+### As an MCP server
+
+`tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over
+stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra.
+
+```json
+{
+  "mcpServers": {
+    "tessera": {
+      "command": "tessera",
+      "args": ["mcp"],
+      "env": {"TESSERA_JUDGE": "ollama:qwen3:4b"}
+    }
+  }
+}
+```
+
 ## Scoring
 
 Every criterion has a weight. Positive weights are things you want to see, negative

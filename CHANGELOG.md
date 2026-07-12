@@ -24,6 +24,8 @@ Notable changes per release. Dates are when the tag went up.
   4.1, about ninety in all.
 - Mistral's `[THINK]` blocks are split off like `<think>` ones.
 - `Guardian` speaks the Granite Guardian 4.1 format, criteria in a final user turn.
+- `tessera mcp`, an MCP server with grade, compare, check_grounding and list_presets
+  tools, behind the `mcp` extra.
 
 ## 0.2.0 (2026-06-21)
 

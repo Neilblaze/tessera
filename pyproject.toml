@@ -33,6 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["transformers>=4.51", "torch>=2.2", "accelerate>=1.0"]
+mcp = ["mcp>=1.26,<2"]
 
 [project.urls]
 Homepage = "https://github.com/Neilblaze/tessera"
@@ -74,7 +75,7 @@ plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 # optional, only there with the local extra
-module = ["transformers", "transformers.*", "torch", "torch.*"]
+module = ["transformers", "transformers.*", "torch", "torch.*", "mcp", "mcp.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -57,6 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 when the score, or the mean over a file, is below this",
     )
 
+    sub.add_parser("mcp", help="run an MCP server over stdio, needs the mcp extra")
+
     shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
     shown.add_argument("name", nargs="?", help="print this preset as yaml")
 
@@ -179,6 +181,11 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
             return run_validate(args, stream)
         if args.command == "presets":
             return run_presets(args, stream)
+        if args.command == "mcp":
+            from tessera.server import main as serve
+
+            serve()
+            return 0
         return asyncio.run(run_grade(args, stream))
     except (TesseraError, ValueError, FileNotFoundError) as exc:
         print(f"tessera: {exc}", file=sys.stderr)

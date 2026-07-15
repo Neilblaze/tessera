@@ -119,3 +119,23 @@ tau-bench), which is what matters when a user runs the agent and expects it to w
 report = await evaluate(samples, grader, rubric=rubric)
 report.reliability(key="task", threshold=1.0)
 ```
+
+## Letting the agent check itself
+
+`RubricTool` wraps a rubric as a function tool. The agent sends its draft, gets back
+a score and the criteria it missed, and can fix them before it answers.
+
+```python
+from tessera.agents import RubricTool
+
+check = RubricTool(rubric, "ollama:qwen3:4b", threshold=0.8, max_calls=2)
+tools = [check.chat_schema()]          # or responses_schema(), or to_smolagents()
+...
+reply = await check.run(tool_call.function.arguments)
+```
+
+Small agents will call a check like this over and over, so each run gets
+`max_calls` checks, three by default, and after that the tool tells the agent to
+answer. Call `check.reset()` between runs. The agent sees the criteria it failed,
+which is the point, so grade the final answer with more than the same rubric.
+

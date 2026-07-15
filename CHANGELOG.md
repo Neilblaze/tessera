@@ -26,6 +26,8 @@ Notable changes per release. Dates are when the tag went up.
 - `Guardian` speaks the Granite Guardian 4.1 format, criteria in a final user turn.
 - `tessera mcp`, an MCP server with grade, compare, check_grounding and list_presets
   tools, behind the `mcp` extra.
+- `RubricTool`, a rubric an agent can call on its own draft, with tool schemas for
+  chat completions and the Responses API, a smolagents tool, and a cap on checks.
 
 ## 0.2.0 (2026-06-21)
 

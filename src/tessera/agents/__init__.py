@@ -9,6 +9,7 @@ from tessera.agents.adapters import (
     load_trajectory,
 )
 from tessera.agents.blame import Blame, Blamer, blame
+from tessera.agents.checktool import RubricTool
 from tessera.agents.grading import TrajectoryGrader
 from tessera.agents.mast import failure_modes, mast_rubric
 from tessera.agents.multi import Handoff, HandoffGraph, Loop, by_agent, find_loops, handoffs
@@ -31,6 +32,7 @@ __all__ = [
     "HandoffGraph",
     "Loop",
     "PipelineResult",
+    "RubricTool",
     "Role",
     "ToolMatch",
     "Stage",

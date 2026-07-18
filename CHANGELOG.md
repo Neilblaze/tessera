@@ -28,6 +28,8 @@ Notable changes per release. Dates are when the tag went up.
   tools, behind the `mcp` extra.
 - `RubricTool`, a rubric an agent can call on its own draft, with tool schemas for
   chat completions and the Responses API, a smolagents tool, and a cap on checks.
+- `swarm_stats`, `summarize` and `share_of_work` for how a team of agents split the
+  work, talked, repeated tool calls and left agents idle.
 
 ## 0.2.0 (2026-06-21)
 

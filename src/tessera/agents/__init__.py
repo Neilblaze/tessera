@@ -22,6 +22,7 @@ from tessera.agents.pipeline import (
     stages_from_trajectory,
 )
 from tessera.agents.steps import StepGrader, StepReport, StepVerdict
+from tessera.agents.swarm import SwarmStats, share_of_work, summarize, swarm_stats
 from tessera.agents.tools import ToolMatch, match_calls, tool_f1
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory, render_step
 
@@ -36,6 +37,7 @@ __all__ = [
     "Role",
     "ToolMatch",
     "Stage",
+    "SwarmStats",
     "StageOutput",
     "Step",
     "StepGrader",
@@ -61,6 +63,9 @@ __all__ = [
     "mast_rubric",
     "match_calls",
     "render_step",
+    "share_of_work",
     "stages_from_trajectory",
+    "summarize",
+    "swarm_stats",
     "tool_f1",
 ]

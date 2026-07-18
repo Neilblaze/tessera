@@ -129,7 +129,7 @@ a score and the criteria it missed, and can fix them before it answers.
 from tessera.agents import RubricTool
 
 check = RubricTool(rubric, "ollama:qwen3:4b", threshold=0.8, max_calls=2)
-tools = [check.chat_schema()]          # or responses_schema(), or to_smolagents()
+tools = [check.chat_schema()]  # or responses_schema(), or to_smolagents()
 ...
 reply = await check.run(tool_call.function.arguments)
 ```

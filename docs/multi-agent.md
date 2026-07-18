@@ -111,6 +111,28 @@ result.score, result.first_failure
 trajectory. For pipelines built out of agents, `stages_from_trajectory(run)` makes one
 stage per agent.
 
+## How the team worked
+
+`swarm_stats` counts things about the run itself, with no judge. Pass the roster so
+agents that never took a turn show up.
+
+```python
+from tessera.agents import swarm_stats, summarize
+
+stats = swarm_stats(run, roster=["triage", "billing", "refunds", "fraud"])
+stats.balance  # 1 when turns are spread evenly, 0 when one agent took them all
+stats.chatter  # share of agent turns that called no tool, final answer left out
+stats.duplicates  # tool calls another agent had already made with the same arguments
+stats.unused  # ["fraud"]
+stats.agents["billing"].tool_errors
+```
+
+Tokens and latency are added up when the steps carry `tokens` (or `input_tokens`
+and `output_tokens`) and `latency_ms` in their metadata. Over many runs,
+`summarize(all_stats)` gives the means and how often each agent sat idle, and
+`share_of_work(all_stats)` gives each agent's share of the tool calls. A swarm where
+one agent makes nine calls in ten is a single agent with extra steps.
+
 ## A worked example
 
 `examples/agent_swarm.py` grades a three agent support run with a 4b judge. It prints

@@ -30,6 +30,9 @@ Notable changes per release. Dates are when the tag went up.
   chat completions and the Responses API, a smolagents tool, and a cap on checks.
 - `swarm_stats`, `summarize` and `share_of_work` for how a team of agents split the
   work, talked, repeated tool calls and left agents idle.
+- `tessera report`, a markdown report comparing graded runs with paired intervals,
+  per criterion pass rates and the samples that moved most. `tessera.runs` has the
+  same as functions.
 
 ## 0.2.0 (2026-06-21)
 

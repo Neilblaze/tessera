@@ -1,4 +1,4 @@
-"""Command line entry point, ``tessera grade`` and ``tessera validate``."""
+"""Command line entry point, ``tessera grade``, ``tessera report`` and friends."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from tessera.judges import FunctionJudge, Judge, from_spec
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.runner import evaluate, load_samples
+from tessera.runs import compare_runs, delta, load_report
 
 GRADERS: dict[str, type[Grader]] = {
     "per-criterion": PerCriterion,
@@ -58,6 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("mcp", help="run an MCP server over stdio, needs the mcp extra")
+
+    report = sub.add_parser("report", help="compare graded runs saved with grade -o, as markdown")
+    report.add_argument("runs", nargs="+", help="jsonl files, or name=file to pick the name")
+    report.add_argument("-b", "--baseline", help="run to compare against, the first by default")
+    report.add_argument("-t", "--title", default="Eval report")
+    report.add_argument("-o", "--output", type=Path, help="write the markdown here")
+    report.add_argument(
+        "--fail-if-worse",
+        action="store_true",
+        help="exit with status 1 when a run is clearly worse than the baseline",
+    )
 
     shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
     shown.add_argument("name", nargs="?", help="print this preset as yaml")
@@ -131,6 +143,50 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     return _below(result.score, args.min_score)
 
 
+def run_names(specs: Sequence[str]) -> dict[str, Path]:
+    """Name each run by its file stem, or by the parent folder too when stems clash."""
+    pairs: list[tuple[str | None, Path]] = []
+    for spec in specs:
+        label, sep, rest = spec.partition("=")
+        if sep and not Path(spec).exists():
+            pairs.append((label, Path(rest)))
+        else:
+            pairs.append((None, Path(spec)))
+    stems = [p.stem for n, p in pairs if n is None]
+    out: dict[str, Path] = {}
+    for given, path in pairs:
+        name = given
+        if name is None:
+            clash = stems.count(path.stem) > 1
+            name = f"{path.parent.name}/{path.stem}" if clash else path.stem
+        if name in out:
+            raise TesseraError(f"two runs are called {name!r}, name them with name=file")
+        out[name] = path
+    return out
+
+
+def run_report(args: argparse.Namespace, out: TextIO) -> int:
+    runs = {name: load_report(path) for name, path in run_names(args.runs).items()}
+    baseline = args.baseline or next(iter(runs))
+    text = compare_runs(runs, baseline=baseline, title=args.title)
+    if args.output:
+        args.output.write_text(text, encoding="utf-8")
+    else:
+        out.write(text)
+    if args.fail_if_worse:
+        worse = []
+        for name, report in runs.items():
+            if name == baseline:
+                continue
+            found = delta(runs[baseline], report, name).comparison
+            if found is not None and found.significant and found.difference.estimate < 0:
+                worse.append(name)
+        if worse:
+            print(f"tessera: worse than {baseline}, {', '.join(worse)}", file=sys.stderr)
+            return 1
+    return 0
+
+
 def _below(score: float, threshold: float | None) -> int:
     if threshold is None or score >= threshold:
         return 0
@@ -181,6 +237,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
             return run_validate(args, stream)
         if args.command == "presets":
             return run_presets(args, stream)
+        if args.command == "report":
+            return run_report(args, stream)
         if args.command == "mcp":
             from tessera.server import main as serve
 

@@ -251,6 +251,20 @@ tessera presets rag-answer > my-rag.yaml
 tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
 ```
 
+To see whether a change helped, grade the same file before and after and compare.
+
+```bash
+tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o old.jsonl
+# change the prompt, then
+tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o new.jsonl
+tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
+```
+
+The report is markdown, ready for a pull request comment. It lines samples up by id,
+gives the gap with a paired bootstrap interval, lists each criterion's pass rate per
+run and the samples that moved most. `--fail-if-worse` exits with status 1 only when
+the interval is clearly below zero, so noise alone won't fail the build.
+
 ### As an MCP server
 
 `tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over

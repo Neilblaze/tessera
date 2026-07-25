@@ -1,0 +1,52 @@
+# Reference
+
+The main classes. Everything here is importable from the package named in the
+heading.
+
+## Rubrics
+
+::: tessera.Rubric
+
+::: tessera.Criterion
+
+::: tessera.Section
+
+## Results
+
+::: tessera.GradeResult
+
+::: tessera.CriterionResult
+
+::: tessera.Verdict
+
+## Graders
+
+::: tessera.PerCriterion
+
+::: tessera.Batched
+
+::: tessera.Holistic
+
+::: tessera.Logprob
+
+::: tessera.Jury
+
+::: tessera.Cascade
+
+::: tessera.Debate
+
+::: tessera.graders.Guardian
+
+## Comparing
+
+::: tessera.Pairwise
+
+::: tessera.runs.compare_runs
+
+## Agents
+
+::: tessera.agents.Trajectory
+
+::: tessera.agents.RubricTool
+
+::: tessera.agents.swarm_stats

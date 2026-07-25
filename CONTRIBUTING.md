@@ -17,6 +17,13 @@ uv sync
 uv run pre-commit install
 ```
 
+The docs site is built with MkDocs. To preview it while you edit,
+
+```bash
+uv sync --group docs
+uv run mkdocs serve
+```
+
 ## Before you open a pull request
 
 ```bash

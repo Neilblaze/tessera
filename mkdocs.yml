@@ -1,0 +1,76 @@
+site_name: tessera
+site_description: Weighted rubric evaluation with small language models as judges
+site_url: https://neilblaze.github.io/tessera/
+repo_url: https://github.com/Neilblaze/tessera
+repo_name: Neilblaze/tessera
+edit_uri: edit/main/docs/
+copyright: Apache 2.0
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+
+nav:
+  - Home: index.md
+  - Guide:
+      - Rubrics: rubrics.md
+      - Scoring: scoring.md
+      - Graders: graders.md
+      - Command line: cli.md
+  - Agents:
+      - Grading agent runs: agents.md
+      - Multi agent runs: multi-agent.md
+  - More than one judge: panels.md
+  - Reference: reference.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_source: false
+            show_root_heading: true
+            members_order: source
+            docstring_style: sphinx
+            merge_init_into_class: true
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn

@@ -25,5 +25,8 @@ uv.lock
 .idea/
 .vscode/
 
+# built docs
+site/
+
 # judge reply cache
 .tessera-cache*

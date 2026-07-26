@@ -34,6 +34,8 @@ nav:
       - Rubrics: rubrics.md
       - Scoring: scoring.md
       - Graders: graders.md
+      - Judges: judges.md
+      - Models: models.md
       - Command line: cli.md
   - Agents:
       - Grading agent runs: agents.md
@@ -56,6 +58,12 @@ markdown_extensions:
 extra_javascript:
   - javascripts/mathjax.js
   - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js
+
+hooks:
+  - docs/hooks.py
+
+exclude_docs: |
+  hooks.py
 
 plugins:
   - search

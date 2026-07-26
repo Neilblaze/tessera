@@ -33,7 +33,8 @@ Notable changes per release. Dates are when the tag went up.
 - `tessera report`, a markdown report comparing graded runs with paired intervals,
   per criterion pass rates and the samples that moved most. `tessera.runs` has the
   same as functions.
-- A docs site built with MkDocs Material, with an API reference.
+- A docs site built with MkDocs Material, with an API reference and pages on judges
+  and models. The model tables are generated from `profiles.yaml`.
 
 ## 0.2.0 (2026-06-21)
 

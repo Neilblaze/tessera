@@ -1,0 +1,118 @@
+# Judges
+
+A judge is whatever answers the grading prompts. Tessera talks to it through one
+method, `complete(messages, **options)`, so anything that speaks the OpenAI chat
+format works, and so does a plain Python function.
+
+## Spec strings
+
+Everywhere a judge is taken, a short string works too. The part before the first
+colon picks the backend, the rest is the model, and an `@url` on the end points at a
+server somewhere other than the default port.
+
+```python
+await rubric.grade(answer, judge="ollama:qwen3:4b")
+await rubric.grade(answer, judge="llamacpp:any")
+await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-box:8000/v1")
+```
+
+| Backend | Default address | Notes |
+| --- | --- | --- |
+| `ollama` | `localhost:11434` | native API, so `think` and `num_ctx` work |
+| `llamacpp` | `localhost:8080/v1` | start llama-server with `--jinja` for template kwargs |
+| `vllm` | `localhost:8000/v1` | |
+| `sglang` | `localhost:30000/v1` | |
+| `lmstudio` | `localhost:1234/v1` | |
+| `localai` | `localhost:8080/v1` | |
+| `mlx` | `localhost:8080/v1` | `mlx_lm.server` |
+| `jan` | `localhost:1337/v1` | |
+| `transformers` | in process | needs the `local` extra |
+| `openai`, `openrouter`, `groq`, `together`, `hf` | hosted | key from `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` or `HF_TOKEN` |
+
+## Judge objects
+
+Build the judge yourself when you need more control.
+
+```python
+from tessera import Ollama, OpenAICompatible
+
+judge = Ollama("qwen3:4b", think=False, num_ctx=8192)
+judge = OpenAICompatible(
+    "Qwen/Qwen3-4B",
+    base_url="http://localhost:8000/v1",
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+```
+
+`FunctionJudge` wraps a function that takes the messages and returns text. It is
+handy in tests, and for models behind an API tessera doesn't know.
+
+```python
+from tessera import FunctionJudge
+
+judge = FunctionJudge(lambda messages: "reason: fine\nverdict: YES")
+```
+
+## Finding out what is running
+
+Servers differ in small ways that matter for grading. Ollama cuts prompts past its
+`num_ctx` without a word, llama-server splits its context between parallel slots, LM
+Studio rejects some response formats. `detect` asks the server what it is and
+`autoconfigure` also sets the real context window on the judge.
+
+```python
+from tessera.judges import autoconfigure
+
+info = await autoconfigure(judge)
+print(info.kind, info.context, info.notes)
+```
+
+## In process
+
+`transformers:<model id>` loads the model with Hugging Face transformers inside the
+Python process. No server to start, which suits notebooks and CI jobs on a GPU box,
+but it runs one request at a time, so keep the grader's concurrency low.
+
+```bash
+pip install "tessera-evals[local] @ git+https://github.com/Neilblaze/tessera"
+```
+
+```python
+from tessera.judges import Transformers
+
+judge = Transformers("Qwen/Qwen3-1.7B", template_kwargs={"enable_thinking": False})
+```
+
+It returns token probabilities too, so the `Logprob` grader works with it.
+
+## Context windows
+
+Every grader trims the response to fit the judge's context window, cutting from the
+middle and leaving a note in the text where it did. The window is the first of these
+that is set. What you pass to the grader as `context_window`, the judge's own
+`context_window` (which `autoconfigure` fills in), and the model's profile. A window
+from the profile is capped at 8192 tokens, since small judges get worse well before
+their trained limit.
+
+## Thinking models
+
+Many small models think before they answer. That helps on hard criteria and costs a
+lot of tokens on easy ones, and a model that runs out of tokens mid thought gives no
+verdict at all. Tessera strips think blocks from replies, gives thinking models a
+bigger reply budget, and retries with more room when a reply was cut off. For yes or
+no criteria, turning thinking off is usually the better trade, and `tune` does that
+for models where it is optional. See [Models](models.md).
+
+## Caching
+
+While you tune a rubric you grade the same responses again and again. `CachedJudge`
+keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache
+for sampled calls.
+
+```python
+from tessera.cache import CachedJudge
+
+judge = CachedJudge(Ollama("qwen3:4b"), "judge-cache.sqlite")
+```
+
+On the command line, `--cache judge-cache.sqlite` does the same.

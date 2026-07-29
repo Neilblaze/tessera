@@ -97,7 +97,8 @@ class StepGrader:
 
     ``targets`` picks which roles get a label, assistant turns by default since
     those are the agent's decisions. ``overlap`` steps from the previous window are
-    repeated so the judge sees what led up to the next step.
+    repeated so the judge sees what led up to the next step, but each step is only
+    labelled once.
     """
 
     def __init__(
@@ -140,19 +141,23 @@ class StepGrader:
             for i in shown
         }
         out: list[tuple[list[int], list[int]]] = []
+        # steps already labelled come back in the next window as context only
+        done: set[int] = set()
         start = 0
         while start < len(shown):
             used, end, picked = 0, start, 0
             while end < len(shown):
                 i = shown[end]
-                over = used + cost[i] > room or (i in targets and picked == self.max_targets)
+                fresh = i in targets and i not in done
+                over = used + cost[i] > room or (fresh and picked == self.max_targets)
                 if end > start and over:
                     break
                 used += cost[i]
-                picked += i in targets
+                picked += fresh
                 end += 1
             window = shown[start:end]
-            labelled = [i for i in window if i in targets]
+            labelled = [i for i in window if i in targets and i not in done]
+            done.update(labelled)
             if labelled:
                 out.append((window, labelled))
             if end >= len(shown):

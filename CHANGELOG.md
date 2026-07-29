@@ -35,6 +35,9 @@ Notable changes per release. Dates are when the tag went up.
   same as functions.
 - A docs site built with MkDocs Material, with an API reference and pages on judges
   and models. The model tables are generated from `profiles.yaml`.
+- `StepGrader` labelled steps in the overlap between two windows twice, so a bad step
+  near a window edge was counted twice in `score` and `errors`. Overlap steps are now
+  shown for context only.
 
 ## 0.2.0 (2026-06-21)
 

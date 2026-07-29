@@ -79,3 +79,28 @@ def test_parse_steps_formats():
         5: (False, "wrong flight"),
         7: (True, ""),
     }
+
+
+async def test_overlap_steps_are_labelled_once():
+    judge, calls = labeller()
+    steps = [Step(role="user", content="Cheapest flight to Lisbon please.")]
+    steps += [Step(role="assistant", content=f"step {i} " * 40) for i in range(10)]
+    grader = StepGrader(PerCriterion(judge, context_window=1200), max_targets=3, overlap=2)
+    plan = grader.plan(Trajectory(steps=steps))
+    assert len(plan) > 1
+    labelled = [i for _, targets in plan for i in targets]
+    assert sorted(labelled) == list(range(2, 12))
+    # the overlap is still shown, just not asked about again
+    assert any(set(shown) - set(targets) - {1} for shown, targets in plan[1:])
+    report = await grader.grade(Trajectory(steps=steps))
+    assert [v.step for v in report.verdicts] == list(range(2, 12))
+    assert len(calls) == len(plan)
+
+
+async def test_failed_step_in_overlap_counts_once():
+    judge, _ = labeller()
+    grader = StepGrader(PerCriterion(judge, context_window=1500), max_targets=4, overlap=3)
+    report = await grader.grade(run(filler=12))
+    assert [v.step for v in report.errors] == [17]
+    steps = [v.step for v in report.verdicts]
+    assert len(steps) == len(set(steps))

@@ -32,6 +32,7 @@ nav:
   - Home: index.md
   - Guide:
       - Rubrics: rubrics.md
+      - Writing criteria: writing-criteria.md
       - Scoring: scoring.md
       - Graders: graders.md
       - Judges: judges.md

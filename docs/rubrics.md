@@ -2,7 +2,7 @@
 
 A rubric is a list of criteria, each with a weight. Positive weights are things you
 want to see, negative weights are mistakes. Write each criterion so a judge can answer
-it with yes or no from the response alone.
+it with yes or no from the response alone, see [Writing criteria](writing-criteria.md).
 
 ```python
 from tessera import Criterion, Rubric

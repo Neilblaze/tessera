@@ -126,3 +126,43 @@ def test_repeated_judge_makes_a_jury():
     grader = make_grader(args)
     assert isinstance(grader, Jury)
     assert len(grader.jurors) == 3
+
+
+def test_results_are_written_as_they_land(tmp_path):
+    from tessera.cli import Progress
+    from tessera.runner import SampleResult
+
+    path = tmp_path / "out.jsonl"
+    err = io.StringIO()
+    progress = Progress(3, path, err)
+    progress(SampleResult(id="b", score=0.5))
+    # a crash now would still leave the first result on disk
+    assert json.loads(path.read_text())["id"] == "b"
+    progress(SampleResult(id="a", score=None, error="judge down"))
+    progress.close()
+    assert len(path.read_text().splitlines()) == 2
+    assert progress.scores == [0.5]
+    assert err.getvalue() == ""
+
+
+def test_output_file_ends_in_input_order(rubric_file, fake_judge, tmp_path):
+    data = tmp_path / "in.jsonl"
+    data.write_text(
+        "".join(json.dumps({"id": f"s{i}", "response": "Paris"}) + "\n" for i in range(8))
+    )
+    out_file = tmp_path / "out.jsonl"
+    code, _ = run(
+        "grade",
+        str(rubric_file),
+        "-i",
+        str(data),
+        "-j",
+        "fake:m",
+        "-o",
+        str(out_file),
+        "--parallel",
+        "3",
+    )
+    assert code == 0
+    ids = [json.loads(line)["id"] for line in out_file.read_text().splitlines()]
+    assert ids == [f"s{i}" for i in range(8)]

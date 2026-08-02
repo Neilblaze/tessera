@@ -1,11 +1,14 @@
+import asyncio
 import json
 import math
+import re
+from contextlib import aclosing
 
 import pytest
 
-from tessera import Criterion, FunctionJudge, PerCriterion, Rubric
-from tessera.errors import GradingError
-from tessera.runner import Report, Sample, evaluate, load_samples
+from tessera import Completion, Criterion, FunctionJudge, PerCriterion, Rubric
+from tessera.errors import GradingError, TesseraError
+from tessera.runner import Report, Sample, evaluate, load_samples, stream
 
 
 def judge_says_yes_when(word: str) -> FunctionJudge:
@@ -18,6 +21,7 @@ def judge_says_yes_when(word: str) -> FunctionJudge:
 
 
 RUBRIC = Rubric([Criterion("Mentions tea", weight=3), Criterion("Mentions cake", weight=1)])
+RUBRIC_ONE = Rubric(["Says something"])
 
 
 async def test_evaluate_shared_rubric():
@@ -94,3 +98,78 @@ def test_bad_jsonl_line(tmp_path):
     path.write_text('{"response": "ok"}\nnot json\n')
     with pytest.raises(ValueError, match="line 2"):
         load_samples(path)
+
+
+class SlowJudge:
+    """Answers YES after a delay read from the response, and records what is in flight."""
+
+    name = "slow"
+
+    def __init__(self):
+        self.live = 0
+        self.peak = 0
+        self.started = []
+
+    async def complete(self, messages, **options):
+        content = messages[-1]["content"]
+        delay = float(re.search(r"wait (\d+\.?\d*)", content).group(1))
+        self.started.append(delay)
+        self.live += 1
+        self.peak = max(self.peak, self.live)
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            self.live -= 1
+        return Completion(text="verdict: YES", model="slow")
+
+
+def slow_samples(*delays):
+    return [{"id": f"s{i}", "response": f"wait {d}"} for i, d in enumerate(delays)]
+
+
+async def test_stream_yields_in_finishing_order():
+    judge = SlowJudge()
+    grader = PerCriterion(judge, concurrency=1)
+    found = [
+        r.id
+        async for r in stream(slow_samples(0.05, 0.0, 0.02), grader, rubric=RUBRIC_ONE, parallel=3)
+    ]
+    assert found == ["s1", "s2", "s0"]
+
+
+async def test_evaluate_keeps_input_order_and_bounds_parallel():
+    judge = SlowJudge()
+    seen = []
+    report = await evaluate(
+        slow_samples(0.03, 0.0, 0.02, 0.0, 0.01),
+        PerCriterion(judge, concurrency=1),
+        rubric=RUBRIC_ONE,
+        parallel=2,
+        on_result=lambda r: seen.append(r.id),
+    )
+    assert [s.id for s in report.samples] == ["s0", "s1", "s2", "s3", "s4"]
+    assert seen != [s.id for s in report.samples]
+    assert judge.peak == 2
+
+
+async def test_closing_the_stream_cancels_the_rest():
+    judge = SlowJudge()
+    grader = PerCriterion(judge, concurrency=1)
+    async with aclosing(
+        stream(slow_samples(0.0, 5, 5, 5), grader, rubric=RUBRIC_ONE, parallel=2)
+    ) as results:
+        first = await anext(results)
+    assert first.id == "s0"
+    await asyncio.sleep(0)
+    assert judge.live == 0
+    assert len(judge.started) == 2
+
+
+async def test_fail_fast_stops_the_stream():
+    grader = PerCriterion(FunctionJudge(lambda m: "nonsense"), retries=0, on_error="raise")
+    with pytest.raises(TesseraError):
+        async for _ in stream(
+            [{"id": "a", "response": "x"}], grader, rubric=RUBRIC_ONE, fail_fast=True
+        ):
+            pass
+    assert [r async for r in stream([], grader, rubric=RUBRIC_ONE)] == []

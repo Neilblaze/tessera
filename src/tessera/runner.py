@@ -6,7 +6,8 @@ import asyncio
 import json
 import math
 import statistics
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +160,88 @@ def sample_from_row(
     )
 
 
+def _prepare(
+    samples: Iterable[Sample | Mapping[str, Any]], rubric: Rubric | None, parallel: int
+) -> list[Sample]:
+    if parallel < 1:
+        raise ValueError("parallel must be at least 1")
+    items = [
+        s if isinstance(s, Sample) else sample_from_row(s, n) for n, s in enumerate(samples, 1)
+    ]
+    for s in items:
+        if s.rubric is None and rubric is None:
+            raise ValueError(f"sample {s.id!r} has no rubric and no run wide rubric was given")
+    return items
+
+
+async def _grade_one(
+    sample: Sample, grader: Grader, rubric: Rubric | None, fail_fast: bool
+) -> SampleResult:
+    used = sample.rubric or rubric
+    assert used is not None
+    try:
+        result = await grader.grade(used, sample.response, query=sample.query)
+    except TesseraError as exc:
+        if fail_fast:
+            raise
+        return SampleResult(id=sample.id, score=None, error=str(exc), metadata=sample.metadata)
+    return SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
+
+
+async def _finished(
+    items: list[Sample], grader: Grader, rubric: Rubric | None, parallel: int, fail_fast: bool
+) -> AsyncGenerator[tuple[int, SampleResult], None]:
+    # a fixed pool of workers, so a big file doesn't turn into a big pile of waiting tasks
+    queue: asyncio.Queue[tuple[int, SampleResult] | BaseException | None] = asyncio.Queue()
+    order = iter(enumerate(items))
+
+    async def worker() -> None:
+        try:
+            for n, sample in order:
+                await queue.put((n, await _grade_one(sample, grader, rubric, fail_fast)))
+        except Exception as exc:
+            await queue.put(exc)
+        finally:
+            await queue.put(None)
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(parallel, len(items)))]
+    running = len(workers)
+    try:
+        while running:
+            item = await queue.get()
+            if item is None:
+                running -= 1
+            elif isinstance(item, BaseException):
+                raise item
+            else:
+                yield item
+    finally:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+
+async def stream(
+    samples: Iterable[Sample | Mapping[str, Any]],
+    grader: Grader,
+    *,
+    rubric: Rubric | None = None,
+    parallel: int = 4,
+    fail_fast: bool = False,
+) -> AsyncGenerator[SampleResult, None]:
+    """Grade samples and yield each result as soon as it is done.
+
+    Results come in the order they finish, not the order they went in. Close the
+    stream early, with ``contextlib.aclosing`` for example, and the samples still in
+    flight are cancelled.
+    """
+    items = _prepare(samples, rubric, parallel)
+    # close the inner generator here, not whenever it gets collected
+    async with aclosing(_finished(items, grader, rubric, parallel, fail_fast)) as found:
+        async for _, result in found:
+            yield result
+
+
 async def evaluate(
     samples: Iterable[Sample | Mapping[str, Any]],
     grader: Grader,
@@ -173,37 +256,14 @@ async def evaluate(
     ``parallel`` caps how many samples are in flight. Each of them can still make up
     to ``grader.concurrency`` judge calls at once, so keep the product reasonable for
     a local server. A sample that fails to grade is recorded with its error unless
-    ``fail_fast`` is set.
+    ``fail_fast`` is set. ``on_result`` sees each result as it finishes, the report
+    keeps the input order.
     """
-    if parallel < 1:
-        raise ValueError("parallel must be at least 1")
-    items = [
-        s if isinstance(s, Sample) else sample_from_row(s, n) for n, s in enumerate(samples, 1)
-    ]
-    for s in items:
-        if s.rubric is None and rubric is None:
-            raise ValueError(f"sample {s.id!r} has no rubric and no run wide rubric was given")
-    gate = asyncio.Semaphore(parallel)
-
-    async def one(sample: Sample) -> SampleResult:
-        used = sample.rubric or rubric
-        assert used is not None
-        async with gate:
-            try:
-                result = await grader.grade(used, sample.response, query=sample.query)
-            except TesseraError as exc:
-                if fail_fast:
-                    raise
-                out = SampleResult(
-                    id=sample.id, score=None, error=str(exc), metadata=sample.metadata
-                )
-            else:
-                out = SampleResult(
-                    id=sample.id, score=result.score, result=result, metadata=sample.metadata
-                )
-        if on_result is not None:
-            on_result(out)
-        return out
-
-    results = await asyncio.gather(*(one(s) for s in items))
-    return Report(samples=list(results))
+    items = _prepare(samples, rubric, parallel)
+    results: list[SampleResult | None] = [None] * len(items)
+    async with aclosing(_finished(items, grader, rubric, parallel, fail_fast)) as found:
+        async for n, result in found:
+            results[n] = result
+            if on_result is not None:
+                on_result(result)
+    return Report(samples=[r for r in results if r is not None])

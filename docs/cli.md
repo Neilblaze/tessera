@@ -20,6 +20,19 @@ tessera presets rag-answer > my-rag.yaml
 tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
 ```
 
+With `-o`, each result is written as soon as its sample is graded, so a run you stop
+halfway keeps what it had. When the run ends the file is rewritten in input order. In
+a terminal, a progress line with the running mean goes to stderr.
+
+From Python, `stream` gives you the same results as they finish.
+
+```python
+from tessera.runner import load_samples, stream
+
+async for result in stream(load_samples("evals.jsonl"), grader, rubric=rubric):
+    print(result.id, result.score)
+```
+
 To see whether a change helped, grade the same file before and after and compare.
 
 ```bash

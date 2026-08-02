@@ -17,7 +17,7 @@ from tessera.graders import Batched, Grader, Holistic, Jury, PerCriterion
 from tessera.judges import FunctionJudge, Judge, from_spec
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.runner import evaluate, load_samples
+from tessera.runner import SampleResult, evaluate, load_samples
 from tessera.runs import compare_runs, delta, load_report
 
 GRADERS: dict[str, type[Grader]] = {
@@ -116,6 +116,35 @@ def print_result(result: GradeResult, out: TextIO) -> None:
     print(line, file=out)
 
 
+class Progress:
+    """Writes each result as it lands, so a crash halfway keeps what was graded."""
+
+    def __init__(self, total: int, path: Path | None, err: TextIO | None = None) -> None:
+        self.total = total
+        self.done = 0
+        self.scores: list[float] = []
+        self.err = err or sys.stderr
+        self.handle = path.open("w", encoding="utf-8") if path else None
+        self.live = self.err.isatty()
+
+    def __call__(self, result: SampleResult) -> None:
+        self.done += 1
+        if result.score is not None:
+            self.scores.append(result.score)
+        if self.handle is not None:
+            self.handle.write(result.model_dump_json(exclude_none=True) + "\n")
+            self.handle.flush()
+        if self.live:
+            mean = sum(self.scores) / len(self.scores) if self.scores else 0.0
+            print(f"\rgraded {self.done}/{self.total}, mean {mean:.3f}", end="", file=self.err)
+
+    def close(self) -> None:
+        if self.handle is not None:
+            self.handle.close()
+        if self.live and self.done:
+            print(file=self.err)
+
+
 async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     rubric = Rubric.load(args.rubric)
     needs_judge = any(c.check is None for c in rubric.criteria)
@@ -124,8 +153,15 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
         samples = load_samples(args.input)
-        report = await evaluate(samples, grader, rubric=rubric, parallel=args.parallel)
+        progress = Progress(len(samples), args.output)
+        try:
+            report = await evaluate(
+                samples, grader, rubric=rubric, parallel=args.parallel, on_result=progress
+            )
+        finally:
+            progress.close()
         if args.output:
+            # rewrite in input order now that everything is in
             report.to_jsonl(args.output)
         print(json.dumps(report.summary(), indent=2), file=out)
         return _below(report.mean if report.scored else 0.0, args.min_score)

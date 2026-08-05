@@ -37,6 +37,11 @@ Notable changes per release. Dates are when the tag went up.
   and models. The model tables are generated from `profiles.yaml`.
 - `stream` yields graded samples as they finish. `tessera grade -i -o` writes each
   result as it lands and shows progress in a terminal.
+- `tessera lint` and `tessera.lint` point out compound, vague and double negative
+  criteria, unlabelled scales, duplicates and rubrics where most criteria are critical.
+- Three preset criteria were reworded to pass the linter, which changes their ids.
+  `agent-run` has "Acts on what tool results say", `support-reply` has "Stays polite",
+  and `refusal` asks for two or three sentences instead of "short".
 - `StepGrader` labelled steps in the overlap between two windows twice, so a bad step
   near a window edge was counted twice in `score` and `errors`. Overlap steps are now
   shown for context only.

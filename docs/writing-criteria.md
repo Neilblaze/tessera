@@ -79,3 +79,22 @@ requirement to one plain sentence.
 Write the rubric, grade twenty responses you have labelled yourself, and look at the
 criteria where the judge disagrees with you. Those are almost always the ones to
 rewrite. [More than one judge](panels.md) has the agreement measures.
+
+## Letting tessera check
+
+`tessera lint` looks for the problems above with plain text rules. It is quick and
+it misses things, but it catches the common ones before you spend judge time.
+
+```console
+$ tessera lint rubric.yaml
+warning compound is-accurate-and-concise: asks for two things at once, split it into two criteria
+warning vague is-helpful: 'helpful' means different things to different judges, say what it looks like in the response
+note size is-accurate-and-concise: how concise is concise? Give a number or use a length check
+note size keeps-it-short: how short is short? Give a number or use a length check
+2 warnings, 2 notes
+```
+
+It exits with status 1 when there are warnings, or notes too with `--strict`, so it
+can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the
+same issues.
+

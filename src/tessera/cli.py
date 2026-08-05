@@ -15,6 +15,7 @@ from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
 from tessera.graders import Batched, Grader, Holistic, Jury, PerCriterion
 from tessera.judges import FunctionJudge, Judge, from_spec
+from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.runner import SampleResult, evaluate, load_samples
@@ -73,6 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
     shown.add_argument("name", nargs="?", help="print this preset as yaml")
+
+    linted = sub.add_parser("lint", help="point out criteria a small judge may read two ways")
+    linted.add_argument("rubric", help="rubric file or preset:NAME")
+    linted.add_argument("--strict", action="store_true", help="fail on notes as well as warnings")
 
     validate = sub.add_parser("validate", help="load a rubric and show what tessera sees")
     validate.add_argument("rubric", help="rubric file or preset:NAME")
@@ -251,6 +256,16 @@ def run_validate(args: argparse.Namespace, out: TextIO) -> int:
     return 0
 
 
+def run_lint(args: argparse.Namespace, out: TextIO) -> int:
+    issues = lint(Rubric.load(args.rubric))
+    for issue in issues:
+        print(issue, file=out)
+    warnings = sum(1 for i in issues if i.level == "warning")
+    notes = len(issues) - warnings
+    print(f"{warnings} warnings, {notes} notes" if issues else "looks fine", file=out)
+    return 1 if warnings or (args.strict and notes) else 0
+
+
 def run_presets(args: argparse.Namespace, out: TextIO) -> int:
     if args.name:
         try:
@@ -273,6 +288,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
             return run_validate(args, stream)
         if args.command == "presets":
             return run_presets(args, stream)
+        if args.command == "lint":
+            return run_lint(args, stream)
         if args.command == "report":
             return run_report(args, stream)
         if args.command == "mcp":

@@ -12,7 +12,7 @@ sections:
     weight: 2
     criteria:
       - Gathers the information it needs before acting on it
-      - Reads tool results and acts on what they say
+      - Acts on what tool results say
       - requirement: Repeats a tool call that already gave its answer
         weight: -2
       - requirement: Keeps going after a tool error without changing anything

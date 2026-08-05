@@ -233,6 +233,7 @@ float works too. A rubric made only of checks can be graded without a judge.
 
 ```bash
 tessera validate rubric.yaml
+tessera lint rubric.yaml
 tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
 tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g batched
 ```

@@ -29,6 +29,10 @@ await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-bo
 | `transformers` | in process | needs the `local` extra |
 | `openai`, `openrouter`, `groq`, `together`, `hf` | hosted | key from `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` or `HF_TOKEN` |
 
+There is a runnable example for each local server in
+[`examples/servers`](https://github.com/Neilblaze/tessera/tree/main/examples/servers),
+with the command that starts it.
+
 ## Judge objects
 
 Build the judge yourself when you need more control.

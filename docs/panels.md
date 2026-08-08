@@ -112,6 +112,20 @@ more often than people do, the usual failing of small judges. For scores there a
 `spearman`, `kendall_tau` and `weighted_kappa`, and `krippendorff_alpha` handles any
 number of raters with missing labels.
 
+To compare several judges on the same labels, `benchmarks/agreement.py` in the repo
+grades a labelled jsonl file with each judge and writes a markdown report with
+accuracy and its interval, kappa, how often each judge says yes, per criterion
+numbers, calibration when the grader reads token probabilities, and how much the
+judges agree with each other.
+
+```bash
+python benchmarks/agreement.py -j ollama:qwen3:4b -j ollama:gemma3:4b -j ollama:granite4:tiny-h
+```
+
+Each line of the file needs a `response`, an optional `query`, and `labels` mapping
+criterion text to whether a person said it was met. A small hand labelled set of
+support replies comes with it, enough to see the script run.
+
 ## Can the confidence be trusted
 
 A cascade only works if a confidence of 0.8 means right four times in five. Small

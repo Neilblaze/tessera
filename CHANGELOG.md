@@ -44,6 +44,8 @@ Notable changes per release. Dates are when the tag went up.
   and `refusal` asks for two or three sentences instead of "short".
 - Examples for Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm and in process
   judges under `examples/servers`.
+- `benchmarks/agreement.py` compares judges against hand labels and each other, with a
+  small labelled sample set.
 - `StepGrader` labelled steps in the overlap between two windows twice, so a bad step
   near a window edge was counted twice in `score` and `errors`. Overlap steps are now
   shown for context only.

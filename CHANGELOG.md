@@ -2,50 +2,74 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.3.0 (2026-08-12)
+
+Tools around the grading. Checking rubrics before they run, comparing runs after,
+grading from an agent or an editor, and a docs site.
+
+### Rubrics
 
 - Weighted sections. Each section is scored on its own and the rubric takes their
   weighted mean. Sections in rubric files used to be tags only, so rubrics that had
   them will score a little differently. They still carry the section name as a tag.
+- Preset rubrics for RAG answers, summaries, support replies, agent runs, refusals,
+  instruction following and code answers. `tessera presets` lists them and
+  `preset:NAME` works wherever a rubric path goes.
+- `tessera lint` and `tessera.lint` point out compound, vague and double negative
+  criteria, unlabelled scales, duplicates and rubrics where most criteria are critical.
+- Three preset criteria were reworded to pass the linter, which changes their ids.
+  `agent-run` has "Acts on what tool results say", `support-reply` has "Stays polite",
+  and `refusal` asks for two or three sentences instead of "short".
+
+### Graders and checks
+
 - `tessera.mqm`, a judge lists errors with a category and a severity, scored with
   the MQM weights. Spans the judge quotes but that aren't in the text are dropped.
-- Preset rubrics, `tessera presets` to list them and `preset:NAME` wherever a rubric
-  path goes.
 - `tessera.grounding` checks each sentence of a response against source documents,
   with the prompt Bespoke-MiniCheck expects or a generic one for any chat model.
 - `Guardian`, Granite Guardian as a grader. Each criterion is a risk, a built in one
-  by id or your own definition in plain words.
-- Nested `extra_body` options are merged with the judge's own instead of replacing
-  them, so a per call `chat_template_kwargs` keeps what `tune()` set.
+  by id or your own definition in plain words. Speaks both the 3.x config and the
+  4.1 format with the criteria in a final user turn.
+
+### Judges and models
+
 - `Transformers`, a judge that runs in process with Hugging Face transformers, behind
   the `local` extra. Spec `transformers:<model id>`.
 - Profiles for Qwen3.5, Gemma 4, Granite 4.1, Nemotron 3 Nano 4B, LFM2.5 350M and
   1.2B Thinking, MiniCPM5 1B, the Ministral 3 reasoning models and Granite Guardian
   4.1, about ninety in all.
 - Mistral's `[THINK]` blocks are split off like `<think>` ones.
-- `Guardian` speaks the Granite Guardian 4.1 format, criteria in a final user turn.
-- `tessera mcp`, an MCP server with grade, compare, check_grounding and list_presets
-  tools, behind the `mcp` extra.
+- Nested `extra_body` options are merged with the judge's own instead of replacing
+  them, so a per call `chat_template_kwargs` keeps what `tune()` set.
+
+### Agents
+
 - `RubricTool`, a rubric an agent can call on its own draft, with tool schemas for
   chat completions and the Responses API, a smolagents tool, and a cap on checks.
 - `swarm_stats`, `summarize` and `share_of_work` for how a team of agents split the
   work, talked, repeated tool calls and left agents idle.
-- `tessera report`, a markdown report comparing graded runs with paired intervals,
-  per criterion pass rates and the samples that moved most. `tessera.runs` has the
-  same as functions.
-- A docs site built with MkDocs Material, with an API reference and pages on judges
-  and models. The model tables are generated from `profiles.yaml`.
+
+### Running and reporting
+
 - `stream` yields graded samples as they finish. `tessera grade -i -o` writes each
   result as it lands and shows progress in a terminal.
-- `tessera lint` and `tessera.lint` point out compound, vague and double negative
-  criteria, unlabelled scales, duplicates and rubrics where most criteria are critical.
-- Three preset criteria were reworded to pass the linter, which changes their ids.
-  `agent-run` has "Acts on what tool results say", `support-reply` has "Stays polite",
-  and `refusal` asks for two or three sentences instead of "short".
-- Examples for Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm and in process
-  judges under `examples/servers`.
+- `tessera report`, a markdown report comparing graded runs with paired intervals,
+  per criterion pass rates and the samples that moved most. `--fail-if-worse` for CI.
+- `tessera mcp`, an MCP server with grade, compare, check_grounding and list_presets
+  tools, behind the `mcp` extra.
 - `benchmarks/agreement.py` compares judges against hand labels and each other, with a
   small labelled sample set.
+
+### Docs and examples
+
+- A docs site built with MkDocs Material, with an API reference, a page on writing
+  criteria, and pages on judges and models. The model tables are generated from
+  `profiles.yaml`.
+- Examples for Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm and in process
+  judges under `examples/servers`.
+
+### Fixes
+
 - `StepGrader` labelled steps in the overlap between two windows twice, so a bad step
   near a window edge was counted twice in `score` and `errors`. Overlap steps are now
   shown for context only.

@@ -7,7 +7,7 @@ from tessera.pairwise import Pairwise, PairwiseResult, compare
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric, Section
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Batched",

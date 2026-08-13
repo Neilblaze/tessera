@@ -2,6 +2,10 @@
 
 Notable changes per release. Dates are when the tag went up.
 
+## Unreleased
+
+Nothing yet.
+
 ## 0.3.0 (2026-08-12)
 
 Tools around the grading. Checking rubrics before they run, comparing runs after,

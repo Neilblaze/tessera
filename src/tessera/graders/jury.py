@@ -21,7 +21,7 @@ from typing import Any, Literal, TypeVar
 
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader, assemble
-from tessera.graders.per_criterion import PerCriterion
+from tessera.graders.decision import grader_for
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -115,6 +115,8 @@ class Jury(Grader):
     majority votes, and mix model families.
     """
 
+    takes_decision_models = True
+
     def __init__(
         self,
         jurors: Sequence[Grader | Judge | str],
@@ -128,9 +130,7 @@ class Jury(Grader):
             raise ValueError("a jury needs at least two jurors")
         if method not in ("majority", "mean", "unanimous"):
             raise ValueError(f"unknown method {method!r}")
-        self.jurors = [
-            j if isinstance(j, Grader) else PerCriterion(j, concurrency=concurrency) for j in jurors
-        ]
+        self.jurors = [grader_for(j, concurrency=concurrency) for j in jurors]
         if weights is not None:
             if len(weights) != len(self.jurors):
                 raise ValueError("give one weight per juror")

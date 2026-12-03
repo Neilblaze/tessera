@@ -12,8 +12,9 @@ string like `ollama:qwen3:4b`.
 | `Jury` | one per criterion per juror | a few small judges from different families that vote |
 | `Cascade` | small first, bigger only when unsure | most criteria are easy, save the big judge for the rest |
 | `Debate` | one per criterion per debater per round | judges that split, and one of them can say why |
+| `Decision` | one per response, up to 64 criteria each | [decision models](decision-models.md) like Jev, Clef and Laya |
 
-All of them retry replies they can't read with a short repair prompt, give thinking
+All of the chat graders retry replies they can't read with a short repair prompt, give thinking
 models more room when they run out mid thought, and cut long responses down the middle
 so the prompt fits the judge's context window.
 

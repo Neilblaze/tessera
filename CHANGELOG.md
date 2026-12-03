@@ -4,7 +4,25 @@ Notable changes per release. Dates are when the tag went up.
 
 ## Unreleased
 
-Nothing yet.
+### Decision models
+
+- `Decision` grades a whole rubric in one request to a decision model that speaks the
+  System One API, and `SystemOne` is the client underneath. Yes or no criteria become
+  `noul` questions, N/A criteria a `choice` and scaled criteria a `score`, and each
+  criterion gets the model's probability as its value.
+- Specs `jev:` for TypeSafe's Jev, `cloudflare:` for Clef and Clef-flash on Workers
+  AI, `laya:` for `laya-serve`, and `systemone:` for any other server, the open Clef
+  weights on SGLang among them. `rubric.grade(judge=...)`, `tessera grade -j` and the
+  MCP server pick the grader by themselves.
+- `Cascade` and `Jury` take decision models as stages and jurors. The chat graders
+  refuse them with a clear error instead of failing on every criterion.
+
+### Fixed
+
+- HTTP judges retry a 529, which TypeSafe sends when it is overloaded, and read its
+  `max_tokens_exceeded` as a context overflow.
+- Wilson intervals are exactly 0 at no successes and exactly 1 at all of them.
+  Rounding left them a hair off on some platforms.
 
 ## 0.3.0 (2026-08-12)
 

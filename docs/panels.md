@@ -50,9 +50,11 @@ first token of the reply.
 
 Unsure means a confidence below the threshold, so the early stages should be ones
 that report a confidence. `Logprob` does, from $p(\text{yes})$, and so does a jury,
-where a split vote is low confidence. A stage without a confidence only escalates the
-criteria it failed on. `cascade.decided` counts how many criteria each stage settled,
-which tells you whether the big judge is earning its keep.
+where a split vote is low confidence. So does `Decision`, which makes a
+[decision model](decision-models.md) a cheap first stage. A stage without a
+confidence only escalates the criteria it failed on. `cascade.decided` counts how
+many criteria each stage settled, which tells you whether the big judge is earning
+its keep.
 
 ## Debate
 

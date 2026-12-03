@@ -18,6 +18,7 @@ from typing import Any
 from tessera.judges.base import Judge
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
+from tessera.judges.systemone import DECISION_PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,11 @@ def parse_spec(spec: str) -> tuple[str, str, str | None]:
 def from_spec(spec: str, **options: Any) -> Judge:
     """Make a judge from ``spec``. Extra keyword arguments go to the judge class."""
     provider, model, url = parse_spec(spec)
+    if provider in DECISION_PROVIDERS:
+        raise ValueError(
+            f"{spec!r} is a decision model, it answers with probabilities and writes no "
+            f"text, grade with tessera.Decision({spec!r})"
+        )
     if provider == "transformers":
         from tessera.judges.local import Transformers
 

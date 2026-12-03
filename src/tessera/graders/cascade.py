@@ -17,7 +17,7 @@ from typing import TypeVar
 
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader, assemble, run_check
-from tessera.graders.per_criterion import PerCriterion
+from tessera.graders.decision import grader_for
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -35,6 +35,8 @@ class Cascade(Grader):
     ``decided`` counts how many criteria each stage settled.
     """
 
+    takes_decision_models = True
+
     def __init__(
         self,
         stages: Sequence[Grader | Judge | str],
@@ -45,9 +47,7 @@ class Cascade(Grader):
     ) -> None:
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
-        self.stages = [
-            s if isinstance(s, Grader) else PerCriterion(s, concurrency=concurrency) for s in stages
-        ]
+        self.stages = [grader_for(s, concurrency=concurrency) for s in stages]
         if isinstance(threshold, (int, float)):
             thresholds = [float(threshold)] * (len(self.stages) - 1)
         else:
@@ -115,8 +115,9 @@ class Cascade(Grader):
             )
             found = await stage.judge_criteria(pending, text, query=asked)
             if cut:
-                truncated = True
                 found = [r.model_copy(update={"truncated": True}) for r in found]
+            # decision models can report a cut made on the server
+            truncated = truncated or any(r.truncated for r in found)
             unsure = []
             for criterion, result in zip(pending, found, strict=True):
                 history[criterion.id].append(result)

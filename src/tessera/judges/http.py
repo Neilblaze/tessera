@@ -15,7 +15,8 @@ import httpx
 from tessera.errors import ContextLengthError, JudgeError, RetryableJudgeError
 from tessera.judges.base import Message, shape_messages
 
-_RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+# 529 is how TypeSafe says it is overloaded
+_RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 
 
 class HTTPJudge:
@@ -130,9 +131,11 @@ def _retry_after(response: httpx.Response) -> float | None:
     return min(60.0, max(0.0, when - time.time()))
 
 
-# how servers say the prompt was too long, llama-server, vllm and sglang, ollama and lm studio
+# how servers say the prompt was too long, llama-server, vllm and sglang, ollama and lm studio,
+# and TypeSafe
 _OVERFLOW = re.compile(
-    r"exceed_context_size_error|maximum context length is (\d+)|context length of (\d+)|"
+    r"exceed_context_size_error|max_tokens_exceeded|"
+    r"maximum context length is (\d+)|context length of (\d+)|"
     r"exceeds the context|context window|n_ctx\D{0,20}(\d+)|too many tokens|prompt is too long",
     re.IGNORECASE,
 )

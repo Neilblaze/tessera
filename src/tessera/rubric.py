@@ -244,6 +244,8 @@ class Rubric(BaseModel):
     ) -> GradeResult:
         """Grade ``response`` with ``grader``, or with a per criterion grader around ``judge``.
 
+        A decision model spec such as ``"jev:jev-latest"`` gets the Decision grader.
+
         Pass a :class:`~tessera.agents.Trajectory` to grade a whole agent run, and a
         list of judges to have them vote as a :class:`~tessera.graders.Jury`.
         """
@@ -269,9 +271,10 @@ class Rubric(BaseModel):
 
                     return grade_checks(self, response)
                 raise ValueError("pass either a judge or a grader")
-            from tessera.graders import PerCriterion
+            from tessera.graders.decision import grader_for
 
-            grader = PerCriterion(judge)
+            # a chat judge gets PerCriterion, a decision model the Decision grader
+            grader = grader_for(judge)
         return await grader.grade(self, response, query=query)
 
     def grade_sync(

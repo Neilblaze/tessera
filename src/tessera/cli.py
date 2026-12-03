@@ -13,8 +13,8 @@ from typing import TextIO
 from tessera import presets
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
-from tessera.graders import Batched, Grader, Holistic, Jury, PerCriterion
-from tessera.judges import FunctionJudge, Judge, from_spec
+from tessera.graders import Batched, Decision, Grader, Holistic, Jury, PerCriterion
+from tessera.judges import FunctionJudge, Judge, decision_model, from_spec, is_decision_spec
 from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -44,7 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
         "-j",
         "--judge",
         action="append",
-        help="judge spec, like ollama:qwen3:4b, repeat it to have several judges vote",
+        help="judge spec, like ollama:qwen3:4b or jev:jev-latest, repeat it to have several "
+        "judges vote",
     )
     grade.add_argument("-g", "--grader", choices=sorted(GRADERS), default="per-criterion")
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
@@ -89,17 +90,25 @@ def _no_judge(messages: object) -> str:
 
 
 def make_grader(args: argparse.Namespace) -> Grader:
-    # a rubric made only of checks never calls the judge, so a stub is enough
-    judges: list[Judge] = [from_spec(j) for j in args.judge or []] or [
-        FunctionJudge(_no_judge, "none")
-    ]
-    if args.cache:
-        cache = Cache(args.cache)
-        judges = [CachedJudge(j, cache) for j in judges]
+    cache = Cache(args.cache) if args.cache else None
     cls = GRADERS[args.grader]
-    graders = [
-        cls(j, concurrency=args.concurrency, context_window=args.context_window) for j in judges
-    ]
+    graders: list[Grader] = []
+    for spec in args.judge or []:
+        # decision models get their own grader whatever --grader says
+        if is_decision_spec(spec):
+            model = decision_model(spec, cache=cache)
+            graders.append(
+                Decision(model, concurrency=args.concurrency, context_window=args.context_window)
+            )
+            continue
+        judge: Judge = from_spec(spec)
+        if cache is not None:
+            judge = CachedJudge(judge, cache)
+        graders.append(cls(judge, concurrency=args.concurrency, context_window=args.context_window))
+    if not graders:
+        # a rubric made only of checks never calls the judge, so a stub is enough
+        stub = FunctionJudge(_no_judge, "none")
+        graders.append(cls(stub, concurrency=args.concurrency, context_window=args.context_window))
     return graders[0] if len(graders) == 1 else Jury(graders, concurrency=args.concurrency)
 
 

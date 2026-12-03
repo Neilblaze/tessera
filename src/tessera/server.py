@@ -17,7 +17,7 @@ import yaml
 
 from tessera import presets
 from tessera.grounding import GroundingChecker
-from tessera.judges import Judge, resolve
+from tessera.judges import Judge, decision_model, is_decision_spec, resolve
 from tessera.pairwise import Pairwise
 from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
@@ -58,6 +58,9 @@ def pick_judge(judge: Judge | str | None) -> Judge:
         judge = os.environ.get("TESSERA_JUDGE")
         if not judge:
             raise ValueError("no judge given, pass judge or set TESSERA_JUDGE")
+    if isinstance(judge, str) and is_decision_spec(judge):
+        # grade picks the Decision grader for these, compare and grounding refuse them
+        return decision_model(judge)
     return tune(resolve(judge))
 
 

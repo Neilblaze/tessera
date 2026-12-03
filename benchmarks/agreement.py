@@ -6,6 +6,9 @@ Every judge grades every labelled criterion and the script prints a markdown rep
 
     python benchmarks/agreement.py -j ollama:qwen3:4b -j ollama:gemma3:4b
     python benchmarks/agreement.py -j vllm:Qwen/Qwen3-4B-Instruct-2507 -g logprob -o report.md
+    python benchmarks/agreement.py -j laya:auto -j jev:jev-latest
+
+Decision models always use the Decision grader, ``-g`` picks the grader for the rest.
 
 The sample data is a handful of support replies labelled by hand. It is enough to
 see the script work and to spot a judge that says yes to everything, not enough to
@@ -24,9 +27,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tessera import Batched, Criterion, GradeResult, Logprob, PerCriterion, Rubric, Verdict
+from tessera import (
+    Batched,
+    Criterion,
+    Decision,
+    GradeResult,
+    Logprob,
+    PerCriterion,
+    Rubric,
+    Verdict,
+)
 from tessera.graders import Grader
-from tessera.judges import from_spec
+from tessera.judges import from_spec, is_decision_spec
 from tessera.metrics import (
     Agreement,
     agreement_by_criterion,
@@ -100,8 +112,11 @@ async def run_judge(
     spec: str, rows: Sequence[Row], criteria: Mapping[str, Criterion], args: argparse.Namespace
 ) -> Run:
     by_id = {c.id: c for c in criteria.values()}
-    judge = tune(from_spec(spec))
-    grader = GRADERS[args.grader](judge, concurrency=args.concurrency)
+    grader: Grader
+    if is_decision_spec(spec):
+        grader = Decision(spec, concurrency=args.concurrency)
+    else:
+        grader = GRADERS[args.grader](tune(from_spec(spec)), concurrency=args.concurrency)
     samples = [
         Sample(
             id=row.id,

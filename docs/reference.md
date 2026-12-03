@@ -35,7 +35,13 @@ heading.
 
 ::: tessera.Debate
 
+::: tessera.Decision
+
 ::: tessera.graders.Guardian
+
+## Decision models
+
+::: tessera.SystemOne
 
 ## Comparing
 

@@ -13,9 +13,11 @@ from tessera.judges.local import Transformers
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
 from tessera.judges.spec import PROVIDERS, from_spec, parse_spec, resolve
+from tessera.judges.systemone import Answers, SystemOne, decision_model, is_decision_spec
 
 __all__ = [
     "PROVIDERS",
+    "Answers",
     "Completion",
     "FunctionJudge",
     "HTTPJudge",
@@ -25,10 +27,13 @@ __all__ = [
     "OpenAICompatible",
     "Role",
     "ServerInfo",
+    "SystemOne",
     "Transformers",
     "autoconfigure",
+    "decision_model",
     "detect",
     "from_spec",
+    "is_decision_spec",
     "parse_spec",
     "resolve",
 ]

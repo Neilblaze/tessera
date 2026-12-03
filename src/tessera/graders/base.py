@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from typing import Literal, TypeVar
+from typing import ClassVar, Literal, TypeVar
 
 from tessera import prompts
 from tessera._sync import run_sync
 from tessera.criterion import Criterion
 from tessera.errors import ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message, resolve
+from tessera.judges.systemone import SystemOne
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
 from tessera.profiles import for_judge
 from tessera.results import CriterionResult, GradeResult, Verdict
@@ -38,6 +39,10 @@ class Grader(ABC):
     ``on_error`` decides what a criterion that still failed does to the score.
     """
 
+    # decision models answer typed questions and write no text, only graders built
+    # for them, or that hand the work to other graders, can take one
+    takes_decision_models: ClassVar[bool] = False
+
     def __init__(
         self,
         judge: Judge | str,
@@ -55,6 +60,11 @@ class Grader(ABC):
         if retries < 0:
             raise ValueError("retries can't be negative")
         self.judge = resolve(judge)
+        if isinstance(self.judge, SystemOne) and not self.takes_decision_models:
+            raise TypeError(
+                f"{self.judge.name} is a decision model and writes no text, grade with "
+                f"Decision instead of {type(self).__name__}"
+            )
         self.profile = for_judge(self.judge)
         self.concurrency = concurrency
         self.temperature = temperature

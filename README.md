@@ -83,6 +83,8 @@ notebook too.
   OpenAI style APIs and in process transformers, plus Granite Guardian with your own
   criteria. Notes on about ninety small models, so thinking gets switched off and
   context windows are set right without you looking it up.
+- **Decision models** such as Jev, Clef and Laya, which grade a whole rubric in one
+  request and put a probability on every criterion.
 - **Agent runs** from chat messages, the Responses API, smolagents or OpenTelemetry
   spans. Rubrics over the whole run, step by step labels, handoff graphs and loops
   for multi agent runs, the MAST failure modes, blame for the step that broke a run,

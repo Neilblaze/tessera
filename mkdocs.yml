@@ -36,6 +36,7 @@ nav:
       - Scoring: scoring.md
       - Graders: graders.md
       - Judges: judges.md
+      - Decision models: decision-models.md
       - Models: models.md
       - Command line: cli.md
   - Agents:

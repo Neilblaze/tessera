@@ -85,7 +85,10 @@ def wilson(successes: int, n: int, *, level: float = 0.95) -> Interval:
     p = successes / n
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return Interval(p, max(0.0, centre - half), min(1.0, centre + half), level)
+    # the bounds at the ends are exactly 0 and 1, rounding can leave them a hair off
+    low = 0.0 if successes == 0 else max(0.0, centre - half)
+    high = 1.0 if successes == n else min(1.0, centre + half)
+    return Interval(p, low, high, level)
 
 
 @dataclass(frozen=True)

@@ -23,16 +23,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v9
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --group docs
       - run: uv run mkdocs build --strict
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request' && vars.DEPLOY_DOCS == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/
 
+  # turn Pages on with GitHub Actions as the source, then set the repo variable
+  # DEPLOY_DOCS to true
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.DEPLOY_DOCS == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -33,7 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["transformers>=4.51", "torch>=2.2", "accelerate>=1.0"]
-mcp = ["mcp>=1.26,<2"]
+mcp = ["mcp>=1.26,<3"]
 
 [project.urls]
 Homepage = "https://github.com/Neilblaze/tessera"
@@ -59,7 +59,7 @@ docs = [
     "mkdocs-material>=9.7",
     "mkdocstrings-python>=2.0",
     # the mkdocstrings that still runs on 3.10 breaks on the pymdown 12 highlighter
-    "pymdown-extensions>=10.2,<12",
+    "pymdown-extensions>=10.2,<13",
 ]
 
 [tool.hatch.version]

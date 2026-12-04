@@ -1,5 +1,3 @@
-"""MkDocs hook that fills in the model tables on the models page from profiles.yaml."""
-
 from __future__ import annotations
 
 from typing import Any

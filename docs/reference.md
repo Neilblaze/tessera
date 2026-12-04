@@ -1,7 +1,6 @@
 # Reference
 
-The main classes. Everything here is importable from the package named in the
-heading.
+The main classes. Everything here is importable from the package named in the heading.
 
 ## Rubrics
 

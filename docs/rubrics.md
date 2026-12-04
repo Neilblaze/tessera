@@ -1,8 +1,6 @@
 # Rubrics
 
-A rubric is a list of criteria, each with a weight. Positive weights are things you
-want to see, negative weights are mistakes. Write each criterion so a judge can answer
-it with yes or no from the response alone, see [Writing criteria](writing-criteria.md).
+A rubric is a list of criteria, each with a weight. Positive weights are things you want to see, negative weights are mistakes. Write each criterion so a judge can answer it with yes or no from the response alone, see [Writing criteria](writing-criteria.md).
 
 ```python
 from tessera import Criterion, Rubric
@@ -18,8 +16,7 @@ rubric = Rubric(
 
 ## Files
 
-Rubrics load from YAML, JSON or TOML. A few common field names from other rubric dumps
-(`criterion`, `points`) are understood too.
+Rubrics load from YAML, JSON or TOML. A few common field names from other rubric dumps (`criterion`, `points`) are understood too.
 
 ```yaml
 name: refund answers
@@ -48,9 +45,7 @@ criteria:
 rubric = Rubric.load("refunds.yaml")
 ```
 
-Longer rubrics can be split into sections, each with its own weight. Every section is
-scored on its own and the rubric score is the weighted mean of the sections, so ten
-style criteria can't outvote two about correctness.
+Longer rubrics can be split into sections, each with its own weight. Every section is scored on its own and the rubric score is the weighted mean of the sections, so ten style criteria can't outvote two about correctness.
 
 ```yaml
 name: support reply
@@ -69,8 +64,7 @@ sections:
 
 ## Checks
 
-Some criteria don't need a model at all. Give them a `check` and they are decided in
-Python, on the full response, before the judge sees anything.
+Some criteria don't need a model at all. Give them a `check` and they are decided in Python, on the full response, before the judge sees anything.
 
 ```python
 from tessera.checks import Contains, Json, Length, Regex
@@ -85,15 +79,11 @@ rubric = Rubric(
 )
 ```
 
-Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`,
-`bullets` and `case`. A plain function that takes the response and returns a bool or a
-float works too. A rubric made only of checks can be graded without a judge.
+Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`, `bullets` and `case`. A plain function that takes the response and returns a bool or a float works too. A rubric made only of checks can be graded without a judge.
 
 ## Presets
 
-A few rubrics ship with tessera as starting points. Load one with
-`Rubric.load("preset:rag-answer")`, or print it with `tessera presets rag-answer` and
-edit the copy.
+A few rubrics ship with tessera as starting points. Load one with `Rubric.load("preset:rag-answer")`, or print it with `tessera presets rag-answer` and edit the copy.
 
 | Preset | For |
 | --- | --- |

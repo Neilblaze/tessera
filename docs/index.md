@@ -1,12 +1,8 @@
 # tessera
 
-Grade model outputs against weighted rubrics, with small local models doing the
-judging.
+Grade model outputs against weighted rubrics, with small local models doing the judging.
 
-Most LLM-as-a-judge setups assume a large hosted model. Tessera goes the other way. It
-expects a 1B to 8B model running on your own machine through Ollama, llama.cpp or
-vLLM, and keeps every prompt small enough for that to work. Larger and hosted models
-work too, through any OpenAI style endpoint.
+Most LLM-as-a-judge setups assume a large hosted model. Tessera goes the other way. It expects a 1B to 8B model running on your own machine through Ollama, llama.cpp or vLLM, and keeps every prompt small enough for that to work. Larger and hosted models work too, through any OpenAI style endpoint.
 
 ## Install
 
@@ -16,8 +12,7 @@ Not on PyPI yet.
 pip install "tessera-evals @ git+https://github.com/Neilblaze/tessera"
 ```
 
-Extras are `local` for judges that run inside Python with transformers and `mcp` for
-the MCP server.
+Extras are `local` for judges that run inside Python with transformers and `mcp` for the MCP server.
 
 ## A first rubric
 
@@ -50,16 +45,12 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Not in async code? `rubric.grade_sync(...)` takes the same arguments and also works
-inside a Jupyter notebook, where a loop is already running.
+Not in async code? `rubric.grade_sync(...)` takes the same arguments and also works inside a Jupyter notebook, where a loop is already running.
 
 ## Where next
 
-- [Rubrics](rubrics.md) covers files, sections, checks and the presets that ship
-  with tessera.
+- [Rubrics](rubrics.md) covers files, sections, checks and the presets that ship with tessera.
 - [Scoring](scoring.md) has the formulas.
 - [Graders](graders.md) are the different ways of asking the judge.
-- [Grading agent runs](agents.md) and [multi agent runs](multi-agent.md) for
-  trajectories, handoffs and blame.
-- [More than one judge](panels.md) for juries, cascades, debates and checking the
-  judges against people.
+- [Grading agent runs](agents.md) and [multi agent runs](multi-agent.md) for trajectories, handoffs and blame.
+- [More than one judge](panels.md) for juries, cascades, debates and checking the judges against people.

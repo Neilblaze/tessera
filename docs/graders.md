@@ -1,7 +1,6 @@
 # Graders
 
-A grader decides how the judge is asked. All of them take a judge object or a spec
-string like `ollama:qwen3:4b`.
+A grader decides how the judge is asked. All of them take a judge object or a spec string like `ollama:qwen3:4b`.
 
 | Grader | Judge calls | When to use it |
 | --- | --- | --- |
@@ -14,9 +13,7 @@ string like `ollama:qwen3:4b`.
 | `Debate` | one per criterion per debater per round | judges that split, and one of them can say why |
 | `Decision` | one per response, up to 64 criteria each | [decision models](decision-models.md) like Jev, Clef and Laya |
 
-All of the chat graders retry replies they can't read with a short repair prompt, give thinking
-models more room when they run out mid thought, and cut long responses down the middle
-so the prompt fits the judge's context window.
+All of the chat graders retry replies they can't read with a short repair prompt, give thinking models more room when they run out mid thought, and cut long responses down the middle so the prompt fits the judge's context window.
 
 Pick one with `grader=`.
 
@@ -35,5 +32,4 @@ result = await compare(old_answer, new_answer, "ollama:qwen3:4b", rubric=rubric)
 print(result.winner, result.preference, result.consistency)
 ```
 
-Every question is asked twice with the order swapped. Small judges tend to favour
-one position, and an answer that flips with the order is counted as a tie.
+Every question is asked twice with the order swapped. Small judges tend to favour one position, and an answer that flips with the order is counted as a tie.

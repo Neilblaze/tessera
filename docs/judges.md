@@ -1,14 +1,10 @@
 # Judges
 
-A judge is whatever answers the grading prompts. Tessera talks to it through one
-method, `complete(messages, **options)`, so anything that speaks the OpenAI chat
-format works, and so does a plain Python function.
+A judge is whatever answers the grading prompts. Tessera talks to it through one method, `complete(messages, **options)`, so anything that speaks the OpenAI chat format works, and so does a plain Python function.
 
 ## Spec strings
 
-Everywhere a judge is taken, a short string works too. The part before the first
-colon picks the backend, the rest is the model, and an `@url` on the end points at a
-server somewhere other than the default port.
+Everywhere a judge is taken, a short string works too. The part before the first colon picks the backend, the rest is the model, and an `@url` on the end points at a server somewhere other than the default port.
 
 ```python
 await rubric.grade(answer, judge="ollama:qwen3:4b")
@@ -29,13 +25,9 @@ await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-bo
 | `transformers` | in process | needs the `local` extra |
 | `openai`, `openrouter`, `groq`, `together`, `hf` | hosted | key from `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` or `HF_TOKEN` |
 
-Decision models such as Jev, Clef and Laya have specs of their own, `jev:`,
-`cloudflare:`, `laya:` and `systemone:`, and a grader of their own. See
-[Decision models](decision-models.md).
+Decision models such as Jev, Clef and Laya have specs of their own, `jev:`, `cloudflare:`, `laya:` and `systemone:`, and a grader of their own. See [Decision models](decision-models.md).
 
-There is a runnable example for each local server in
-[`examples/servers`](https://github.com/Neilblaze/tessera/tree/main/examples/servers),
-with the command that starts it.
+There is a runnable example for each local server in [`examples/servers`](https://github.com/Neilblaze/tessera/tree/main/examples/servers), with the command that starts it.
 
 ## Judge objects
 
@@ -52,8 +44,7 @@ judge = OpenAICompatible(
 )
 ```
 
-`FunctionJudge` wraps a function that takes the messages and returns text. It is
-handy in tests, and for models behind an API tessera doesn't know.
+`FunctionJudge` wraps a function that takes the messages and returns text. It is handy in tests, and for models behind an API tessera doesn't know.
 
 ```python
 from tessera import FunctionJudge
@@ -63,10 +54,7 @@ judge = FunctionJudge(lambda messages: "reason: fine\nverdict: YES")
 
 ## Finding out what is running
 
-Servers differ in small ways that matter for grading. Ollama cuts prompts past its
-`num_ctx` without a word, llama-server splits its context between parallel slots, LM
-Studio rejects some response formats. `detect` asks the server what it is and
-`autoconfigure` also sets the real context window on the judge.
+Servers differ in small ways that matter for grading. Ollama cuts prompts past its `num_ctx` without a word, llama-server splits its context between parallel slots, LM Studio rejects some response formats. `detect` asks the server what it is and `autoconfigure` also sets the real context window on the judge.
 
 ```python
 from tessera.judges import autoconfigure
@@ -77,9 +65,7 @@ print(info.kind, info.context, info.notes)
 
 ## In process
 
-`transformers:<model id>` loads the model with Hugging Face transformers inside the
-Python process. No server to start, which suits notebooks and CI jobs on a GPU box,
-but it runs one request at a time, so keep the grader's concurrency low.
+`transformers:<model id>` loads the model with Hugging Face transformers inside the Python process. No server to start, which suits notebooks and CI jobs on a GPU box, but it runs one request at a time, so keep the grader's concurrency low.
 
 ```bash
 pip install "tessera-evals[local] @ git+https://github.com/Neilblaze/tessera"
@@ -95,27 +81,15 @@ It returns token probabilities too, so the `Logprob` grader works with it.
 
 ## Context windows
 
-Every grader trims the response to fit the judge's context window, cutting from the
-middle and leaving a note in the text where it did. The window is the first of these
-that is set. What you pass to the grader as `context_window`, the judge's own
-`context_window` (which `autoconfigure` fills in), and the model's profile. A window
-from the profile is capped at 8192 tokens, since small judges get worse well before
-their trained limit.
+Every grader trims the response to fit the judge's context window, cutting from the middle and leaving a note in the text where it did. The window is the first of these that is set. What you pass to the grader as `context_window`, the judge's own `context_window` (which `autoconfigure` fills in), and the model's profile. A window from the profile is capped at 8192 tokens, since small judges get worse well before their trained limit.
 
 ## Thinking models
 
-Many small models think before they answer. That helps on hard criteria and costs a
-lot of tokens on easy ones, and a model that runs out of tokens mid thought gives no
-verdict at all. Tessera strips think blocks from replies, gives thinking models a
-bigger reply budget, and retries with more room when a reply was cut off. For yes or
-no criteria, turning thinking off is usually the better trade, and `tune` does that
-for models where it is optional. See [Models](models.md).
+Many small models think before they answer. That helps on hard criteria and costs a lot of tokens on easy ones, and a model that runs out of tokens mid thought gives no verdict at all. Tessera strips think blocks from replies, gives thinking models a bigger reply budget, and retries with more room when a reply was cut off. For yes or no criteria, turning thinking off is usually the better trade, and `tune` does that for models where it is optional. See [Models](models.md).
 
 ## Caching
 
-While you tune a rubric you grade the same responses again and again. `CachedJudge`
-keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache
-for sampled calls.
+While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls.
 
 ```python
 from tessera.cache import CachedJudge

@@ -1,14 +1,10 @@
 # Models
 
-Tessera keeps notes on the small models people use as judges in
-[`profiles.yaml`](https://github.com/Neilblaze/tessera/blob/main/src/tessera/data/profiles.yaml).
-Each entry has the trained context, whether the model thinks before it answers and
-how to turn that off, the Ollama tag, and template quirks worth knowing.
+Tessera keeps notes on the small models people use as judges in [`profiles.yaml`](https://github.com/Neilblaze/tessera/blob/main/src/tessera/data/profiles.yaml). Each entry has the trained context, whether the model thinks before it answers and how to turn that off, the Ollama tag, and template quirks worth knowing.
 
 ## Using the profiles
 
-Graders look the judge's model up on their own, to pick a context window and a reply
-budget. `tune` goes further and applies the profile to the judge.
+Graders look the judge's model up on their own, to pick a context window and a reply budget. `tune` goes further and applies the profile to the judge.
 
 ```python
 from tessera import Ollama
@@ -54,15 +50,10 @@ A few things hold across most of the models below.
 
 ## Models trained to be judges
 
-These take their own prompt formats. Tessera reads their replies, `[RESULT] 4`,
-`<score>3</score>` and `**Result:** 4`, but most work best with criteria written the
-way their model card shows. The Granite Guardian models have their own grader,
-`Guardian`.
+These take their own prompt formats. Tessera reads their replies, `[RESULT] 4`, `<score>3</score>` and `**Result:** 4`, but most work best with criteria written the way their model card shows. The Granite Guardian models have their own grader, `Guardian`.
 
 <!-- judge models -->
 
 ## Adding a model
 
-Copy a line from the same family in `profiles.yaml` and check each field against the
-model card and its `config.json`. The fields match `tessera.profiles.Profile`. Pull
-requests for new models are welcome.
+Copy a line from the same family in `profiles.yaml` and check each field against the model card and its `config.json`. The fields match `tessera.profiles.Profile`. Pull requests for new models are welcome.

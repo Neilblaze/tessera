@@ -1,8 +1,6 @@
 # One example per local server
 
-Each script grades the same answer with the same rubric from `shared.py`, so the only
-thing that changes is how the judge is reached. Start the server, then run the script
-from the repo root.
+Each script grades the same answer with the same rubric from `shared.py`, so the only thing that changes is how the judge is reached. Start the server, then run the script from the repo root.
 
 | Server | Start it with | Script |
 | --- | --- | --- |
@@ -14,5 +12,4 @@ from the repo root.
 | mlx-lm | `mlx_lm.server --model mlx-community/Qwen3-4B-Instruct-2507-4bit --port 8080` | `mlx.py` |
 | none | `pip install "tessera-evals[local] @ git+https://github.com/Neilblaze/tessera"` | `in_process.py` |
 
-The answer asks for a receipt the policy doesn't need and never says how to start
-the return, so a working judge should land somewhere around 0.2.
+The answer asks for a receipt the policy doesn't need and never says how to start the return, so a working judge should land somewhere around 0.2.

@@ -1,8 +1,6 @@
 # Grading agent runs
 
-A rubric can grade a whole agent run, not just the final answer. The run goes in as a
-`Trajectory`, a list of steps where each step is a user message, an assistant turn
-(with any tool calls it made) or a tool result.
+A rubric can grade a whole agent run, not just the final answer. The run goes in as a `Trajectory`, a list of steps where each step is a user message, an assistant turn (with any tool calls it made) or a tool result.
 
 ```python
 from tessera import Rubric
@@ -26,9 +24,7 @@ Most frameworks already log something tessera can read.
 | OpenTelemetry GenAI spans, OTLP JSON | `from_otel`, `load_otel` |
 | Any of the above, or a saved trajectory | `from_any`, `load_trajectory` |
 
-Tool arguments that arrive as JSON strings are parsed. Ones that don't parse are kept
-as text, so a malformed call still shows up in the transcript and can be graded as
-malformed. Tool outputs that come as a list of content parts are joined into text.
+Tool arguments that arrive as JSON strings are parsed. Ones that don't parse are kept as text, so a malformed call still shows up in the transcript and can be graded as malformed. Tool outputs that come as a list of content parts are joined into text.
 
 The task is taken from the first user message unless you set `run.task`.
 
@@ -43,14 +39,11 @@ Each step is rendered on one line or a few, with its number:
 [3] tool transfer_to_billing: transferred
 ```
 
-Long steps are cut in the middle to `max_step_tokens` (300 by default) so one huge tool
-result can't push everything else out of a small context window.
+Long steps are cut in the middle to `max_step_tokens` (300 by default) so one huge tool result can't push everything else out of a small context window.
 
 ## Runs that don't fit
 
-A 4b judge with an 8k window can't read a 60 step run in one go. `TrajectoryGrader`
-splits it into windows of whole steps that fit, with a step or two of overlap so that
-nothing falls between two windows, and asks about each criterion once per window.
+A 4b judge with an 8k window can't read a 60 step run in one go. `TrajectoryGrader` splits it into windows of whole steps that fit, with a step or two of overlap so that nothing falls between two windows, and asks about each criterion once per window.
 
 How the per window answers are combined depends on the criterion's tags.
 
@@ -60,9 +53,7 @@ How the per window answers are combined depends on the criterion's tags.
 | `throughout` | every window holds it | "Never asks for the full card number" |
 | `final` | judged on the final answer only | "Tells the customer how long the refund takes" |
 
-Scaled criteria take the mean level over the windows, or the lowest one when tagged
-`throughout`. Every result carries the `span` of steps its deciding verdict came from,
-which makes a failure easy to find in a long run.
+Scaled criteria take the mean level over the windows, or the lowest one when tagged `throughout`. Every result carries the `span` of steps its deciding verdict came from, which makes a failure easy to find in a long run.
 
 ```python
 from tessera.agents import TrajectoryGrader
@@ -73,8 +64,7 @@ result = await grader.grade(rubric, run)
 
 ## Checking tool calls without a judge
 
-When you know which calls a run should make, compare them directly. It is exact, free
-and doesn't depend on a model's mood.
+When you know which calls a run should make, compare them directly. It is exact, free and doesn't depend on a model's mood.
 
 ```python
 from tessera.agents import match_calls
@@ -87,15 +77,11 @@ found = match_calls(
 found.passed, found.f1, found.missing, found.extra
 ```
 
-`mode` is one of `strict` (same calls, same order, nothing else), `ordered` (expected
-calls appear in order, extras allowed), `unordered` (same calls, any order), `subset`
-and `superset`. Arguments match when the expected ones are a subset of the actual
-ones by default. Pass `args="exact"` or your own function for anything else.
+`mode` is one of `strict` (same calls, same order, nothing else), `ordered` (expected calls appear in order, extras allowed), `unordered` (same calls, any order), `subset` and `superset`. Arguments match when the expected ones are a subset of the actual ones by default. Pass `args="exact"` or your own function for anything else.
 
 ## Grading every step
 
-`StepGrader` labels each assistant step GOOD or BAD instead of grading the run as a
-whole. It is a process score, and the useful part is usually `first_error`.
+`StepGrader` labels each assistant step GOOD or BAD instead of grading the run as a whole. It is a process score, and the useful part is usually `first_error`.
 
 ```python
 from tessera.agents import StepGrader
@@ -106,14 +92,11 @@ report.score, report.first_error
 
 ## Runs that sometimes work
 
-Agents are not deterministic. When each task is run several times, two numbers tell
-different stories.
+Agents are not deterministic. When each task is run several times, two numbers tell different stories.
 
 $$\text{pass@}k = 1 - \frac{\binom{n-c}{k}}{\binom{n}{k}} \qquad \text{pass}^k = \frac{\binom{c}{k}}{\binom{n}{k}}$$
 
-with $n$ tries of which $c$ passed. pass@k is the chance that at least one of $k$
-tries works (Chen et al. 2021). pass^k is the chance that all $k$ do (Yao et al. 2024,
-tau-bench), which is what matters when a user runs the agent and expects it to work.
+with $n$ tries of which $c$ passed. pass@k is the chance that at least one of $k$ tries works (Chen et al. 2021). pass^k is the chance that all $k$ do (Yao et al. 2024, tau-bench), which is what matters when a user runs the agent and expects it to work.
 
 ```python
 report = await evaluate(samples, grader, rubric=rubric)
@@ -122,8 +105,7 @@ report.reliability(key="task", threshold=1.0)
 
 ## Letting the agent check itself
 
-`RubricTool` wraps a rubric as a function tool. The agent sends its draft, gets back
-a score and the criteria it missed, and can fix them before it answers.
+`RubricTool` wraps a rubric as a function tool. The agent sends its draft, gets back a score and the criteria it missed, and can fix them before it answers.
 
 ```python
 from tessera.agents import RubricTool
@@ -134,8 +116,5 @@ tools = [check.chat_schema()]  # or responses_schema(), or to_smolagents()
 reply = await check.run(tool_call.function.arguments)
 ```
 
-Small agents will call a check like this over and over, so each run gets
-`max_calls` checks, three by default, and after that the tool tells the agent to
-answer. Call `check.reset()` between runs. The agent sees the criteria it failed,
-which is the point, so grade the final answer with more than the same rubric.
+Small agents will call a check like this over and over, so each run gets `max_calls` checks, three by default, and after that the tool tells the agent to answer. Call `check.reset()` between runs. The agent sees the criteria it failed, which is the point, so grade the final answer with more than the same rubric.
 

@@ -18,7 +18,6 @@ venv/
 coverage.xml
 htmlcov/
 
-# library, so resolve fresh instead of pinning
 uv.lock
 
 .DS_Store

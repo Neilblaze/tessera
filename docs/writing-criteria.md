@@ -1,13 +1,10 @@
 # Writing criteria
 
-A small judge reads one criterion and one response and says yes or no. Most of the
-noise in its answers comes from criteria it can read two ways. The rules below fix
-more of that than a bigger judge does.
+A small judge reads one criterion and one response and says yes or no. Most of the noise in its answers comes from criteria it can read two ways. The rules below fix more of that than a bigger judge does.
 
 ## One thing per criterion
 
-A criterion with "and" in it is two criteria. When the response does one half, the
-judge has to pick, and small judges pick differently from run to run.
+A criterion with "and" in it is two criteria. When the response does one half, the judge has to pick, and small judges pick differently from run to run.
 
 | Instead of | Write |
 | --- | --- |
@@ -20,9 +17,7 @@ Splitting also tells you which half failed.
 
 ## Something you could point at
 
-Ask whether two people reading the response would agree. "Is helpful", "is high
-quality" and "sounds professional" fail that test. Say what helpful means for this
-task.
+Ask whether two people reading the response would agree. "Is helpful", "is high quality" and "sounds professional" fail that test. Say what helpful means for this task.
 
 | Instead of | Write |
 | --- | --- |
@@ -32,28 +27,19 @@ task.
 
 ## Mistakes get negative weights
 
-Write a mistake as the thing that went wrong, and give it a negative weight. "Makes
-up a policy" with weight $-2$ is clearer to a judge than "Doesn't make up a policy"
-with weight $2$, because the judge only has to spot the mistake, not confirm its
-absence everywhere.
+Write a mistake as the thing that went wrong, and give it a negative weight. "Makes up a policy" with weight $-2$ is clearer to a judge than "Doesn't make up a policy" with weight $2$, because the judge only has to spot the mistake, not confirm its absence everywhere.
 
 ## Critical sparingly
 
-`critical: true` sends the score to zero when the criterion is missed. Keep it for
-the things that make a response useless whatever else it does, like answering a
-different question or giving a dangerous instruction. A rubric where half the
-criteria are critical scores almost everything zero.
+`critical: true` sends the score to zero when the criterion is missed. Keep it for the things that make a response useless whatever else it does, like answering a different question or giving a dangerous instruction. A rubric where half the criteria are critical scores almost everything zero.
 
 ## Criteria that don't always apply
 
-"Explains the restocking fee" only makes sense when the item was opened. Mark it
-`allow_na: true` and the judge can say it doesn't apply, and it drops out of the
-score instead of counting as missed.
+"Explains the restocking fee" only makes sense when the item was opened. Mark it `allow_na: true` and the judge can say it doesn't apply, and it drops out of the score instead of counting as missed.
 
 ## Scales need labelled levels
 
-A 1 to 5 scale with no labels means a different thing to every judge. Label at least
-the ends and the middle.
+A 1 to 5 scale with no labels means a different thing to every judge. Label at least the ends and the middle.
 
 ```yaml
 - requirement: How clearly the steps are ordered
@@ -70,20 +56,15 @@ When a yes or no question would do, use one. Small judges are much steadier on t
 
 ## Short and in the user's terms
 
-Long criteria with background and caveats push the response out of the judge's
-attention. Put the background the judge needs in the query, and keep each
-requirement to one plain sentence.
+Long criteria with background and caveats push the response out of the judge's attention. Put the background the judge needs in the query, and keep each requirement to one plain sentence.
 
 ## Check against people
 
-Write the rubric, grade twenty responses you have labelled yourself, and look at the
-criteria where the judge disagrees with you. Those are almost always the ones to
-rewrite. [More than one judge](panels.md) has the agreement measures.
+Write the rubric, grade twenty responses you have labelled yourself, and look at the criteria where the judge disagrees with you. Those are almost always the ones to rewrite. [More than one judge](panels.md) has the agreement measures.
 
 ## Letting tessera check
 
-`tessera lint` looks for the problems above with plain text rules. It is quick and
-it misses things, but it catches the common ones before you spend judge time.
+`tessera lint` looks for the problems above with plain text rules. It is quick and it misses things, but it catches the common ones before you spend judge time.
 
 ```console
 $ tessera lint rubric.yaml
@@ -94,7 +75,5 @@ note size keeps-it-short: how short is short? Give a number or use a length chec
 2 warnings, 2 notes
 ```
 
-It exits with status 1 when there are warnings, or notes too with `--strict`, so it
-can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the
-same issues.
+It exits with status 1 when there are warnings, or notes too with `--strict`, so it can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the same issues.
 

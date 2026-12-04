@@ -81,11 +81,11 @@ A scale from $\ell_{low}$ to $\ell_{high}$ is sent as an ordered list of its lev
 descriptions, and the answer lands on the expected level
 
 $$
-\ell = \ell_{low} + \sum_{i} i \, p_i
+\ell = \ell_{low} + \sum_{i} i \cdot p_i
 $$
 
-where $p_i$ is the probability of the $i$th level. Levels without a description go
-out as "3 on a scale of 1 to 5".
+where $p_i$ is the probability of the level $i$ steps above $\ell_{low}$. Levels
+without a description go out as "3 on a scale of 1 to 5".
 
 Since the values are probabilities, a criterion the model is unsure of counts for
 about half its weight, the same as with the `Logprob` grader. `confidence` is

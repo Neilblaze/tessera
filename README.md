@@ -95,7 +95,7 @@ mistakes. Over the criteria that were graded,
 and critical criteria multiply in on top,
 
 ```math
-s = \operatorname{clip}_{[0,\,1]}\big(\hat{s}\big) \prod_{i \in \mathcal{C}^{+}} v_i \prod_{i \in \mathcal{C}^{-}} \big(1 - v_i\big)
+s = \mathrm{clip}_{[0,\,1]}\big(\hat{s}\big) \prod_{i \in \mathcal{C}^{+}} v_i \prod_{i \in \mathcal{C}^{-}} \big(1 - v_i\big)
 ```
 
 where $\mathcal{C}^{+}$ holds the critical criteria and $\mathcal{C}^{-}$ the critical
@@ -199,7 +199,7 @@ reply that holds an answer, skipping whitespace and markdown before it, and adds
 every spelling of each label, so " Yes", "YES" and "yes" all count towards yes.
 
 ```math
-P(\lambda) = \sum_{t \in T,\ \operatorname{label}(t) = \lambda} e^{\log p(t)}
+P(\lambda) = \sum_{t \in T,\ \mathrm{label}(t) = \lambda} e^{\log p(t)}
 \qquad
 v = \frac{P(\text{yes})}{P(\text{yes}) + P(\text{no})}
 \qquad
@@ -227,7 +227,7 @@ so. Among the rest, with $\Omega$ their total weight and $Y$ the ones that said 
 ```math
 v =
 \begin{cases}
-\dfrac{1}{2} + \dfrac{1}{2} \operatorname{sgn}\Big(2 \sum_{j \in Y} \omega_j - \Omega\Big) & \texttt{majority} \\[2.5ex]
+\dfrac{1}{2} + \dfrac{1}{2} \, \mathrm{sgn}\Big(2 \sum_{j \in Y} \omega_j - \Omega\Big) & \texttt{majority} \\[2.5ex]
 \dfrac{1}{\Omega} \sum_j \omega_j \, v_j & \texttt{mean} \\[2.5ex]
 \min_j \, v_j & \texttt{unanimous}
 \end{cases}
@@ -362,7 +362,7 @@ with `strategy="quantile"`.
 `PlattScaler` maps a probability through a stretch $a$ and a shift $b$ on the logit,
 
 ```math
-\tilde{p} = \sigma\big(a \operatorname{logit}(p) + b\big)
+\tilde{p} = \sigma\big(a \, \mathrm{logit}(p) + b\big)
 ```
 
 fitted by Newton's method on the log loss. It uses Platt's smoothed targets, with
@@ -441,7 +441,7 @@ so one minor error in a hundred words costs a point.
 
 ```math
 \begin{gathered}
-Q = \max\left(0,\ 1 - \frac{\sum_e w_{\operatorname{sev}(e)}}{\max(1,\ \text{words})}\right)
+Q = \max\left(0,\ 1 - \frac{\sum_e w_{\mathrm{sev}(e)}}{\max(1,\ \text{words})}\right)
 \\[2ex]
 w_{\text{minor}} = 1
 \quad

@@ -33,6 +33,22 @@ uv run mypy
 uv run pytest
 ```
 
+The tests for the MCP server and the smolagents bridge skip unless those are installed.
+To run them as well, `uv sync --extra mcp --group integrations`.
+
+`tests/test_snapshots.py` pins what the graders, the scoring, the parsers and the CLI
+produce today, against a scripted judge. When you change behaviour on purpose, it
+fails and names the cases that moved. Regenerate the files and read the diff before
+you commit it.
+
+```bash
+TESSERA_SNAPSHOT_UPDATE=1 uv run pytest tests/test_snapshots.py
+git diff tests/snapshots
+```
+
+`uv.lock` is committed and CI installs with `--locked`. If you change a dependency in
+`pyproject.toml`, run `uv lock` and commit the lock with it.
+
 Tests never call a real model. Use `FunctionJudge` with a small fake, or
 `httpx.MockTransport` when you are testing an HTTP client. Look at
 `tests/test_graders.py` and `tests/test_ollama.py` for the pattern.

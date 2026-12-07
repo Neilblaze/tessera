@@ -8,6 +8,8 @@ repos:
       - id: trailing-whitespace
       - id: check-merge-conflict
       - id: check-added-large-files
+        # the lock covers torch and its cuda wheels, so it runs to about a megabyte
+        exclude: ^uv\.lock$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.6

@@ -53,6 +53,8 @@ dev = [
     "tomli>=2.0",
     "types-pyyaml",
 ]
+# optional integrations, the tests for them skip when these are missing
+integrations = ["smolagents>=1.20"]
 docs = [
     # mkdocs 2 drops the plugin system that material and mkdocstrings need
     "mkdocs>=1.6,<2",

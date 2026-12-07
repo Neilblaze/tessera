@@ -58,11 +58,14 @@ def test_unshared_and_repeated_ids(monkeypatch):
         ]
     )
     run = Report(samples=[SampleResult(id="a", score=0.5), SampleResult(id="c", score=0.0)])
-    with pytest.warns(FutureWarning, match="ids repeat"):
+    # only the first try of a has a partner, so no id repeats among the pairs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         found = delta(base, run, "run")
     assert (found.paired, found.only_here, found.only_baseline) == (1, 1, 2)
     assert found.comparison is None
-    text = compare_runs({"base": base, "run": run})
+    with pytest.warns(FutureWarning, match="ids repeat"):
+        text = compare_runs({"base": base, "run": run})
     assert "too few shared samples" in text
     assert "Left out 1 only in run, 2 only in base." in text
 
@@ -155,6 +158,13 @@ def test_report_ci_by_group():
     assert report.summary()["ci95"] == [plain.low, plain.high]
     unique = run_of([0.2, 0.5, 0.9, 0.4])
     assert unique.ci(cluster="id") == unique.ci()
+    for sample in samples:
+        sample.metadata["dataset"] = "faq"
+    with pytest.raises(ValueError, match="one group"):
+        report.ci(cluster="dataset")
+    # one graded sample is what it is without groups
+    alone = Report(samples=[SampleResult(id="a", score=0.5), SampleResult(id="b", error="down")])
+    assert alone.ci(cluster="id") == alone.ci()
     missing = Report(
         samples=[
             SampleResult(id="a", score=0.5, metadata={"task": 1}),
@@ -192,6 +202,12 @@ def test_one_group_says_too_little():
     assert "of 2 shared samples in 1 group." in text
     # and no interval from a single group
     assert "| **base** | 2 | 0 | 0.550 |  |" in text
+    # every run in one group of many samples, by id and by a metadata key
+    for sample in [*base.samples, *run.samples]:
+        sample.metadata["doc"] = 1
+    for key in ("id", "doc"):
+        assert delta(base, run, cluster=key).comparison is None
+        assert "too few shared groups to say" in compare_runs({"b": base, "r": run}, cluster=key)
 
 
 def test_grouping_only_adds_lines():
@@ -285,6 +301,35 @@ def test_repeated_ids_warn_once(monkeypatch):
         compare_runs({"a": unique, "b": unique})
         delta(unique, unique)
     assert not runs._warned
+
+
+def test_delta_warns_only_when_paired_ids_repeat(monkeypatch):
+    monkeypatch.setattr(runs, "_warned", False)
+    ids = [f"s{i}" for i in range(12)]
+    base = Report(samples=[SampleResult(id=i, score=0.5 + 0.03 * n) for n, i in enumerate(ids)])
+    # the run tried every sample twice and the baseline once, so the pairs are unique
+    run = Report(
+        samples=[
+            SampleResult(id=i, score=0.4 + 0.05 * ((n * 7 + t) % 9))
+            for n, i in enumerate(ids)
+            for t in range(2)
+        ]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = delta(base, run)
+    assert not runs._warned
+    grouped = delta(base, run, cluster="id")
+    assert found.comparison.difference == grouped.comparison.difference
+    assert found.comparison.p_better == grouped.comparison.p_better
+    assert (found.paired, found.only_here, grouped.clusters) == (12, 12, 12)
+    # the run's own interval does change, so compare_runs still warns
+    with pytest.warns(FutureWarning, match="ids repeat"):
+        compare_runs({"base": base, "run": run})
+    # tried more than once in both, the pairs repeat
+    monkeypatch.setattr(runs, "_warned", False)
+    with pytest.warns(FutureWarning, match="grouped by id"):
+        delta(run, run)
 
 
 def write_run(path, report):

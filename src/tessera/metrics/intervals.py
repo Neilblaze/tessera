@@ -68,7 +68,8 @@ def bootstrap_ci(
     ``clusters`` gives each value its group, like the task a repeated try belongs
     to. Each resample then draws whole groups, as many as there are, so values that
     move together don't count as separate evidence. Groups of one value give the
-    same interval as no groups.
+    same interval as no groups. Several values all in one group raise ValueError,
+    since one group leaves nothing to resample and the interval would have no width.
     """
     _level(level)
     if not values:
@@ -109,6 +110,13 @@ def _cluster_ci(
     g = len(groups)
     estimate = stat(values)
     if g == 1:
+        if len(values) > 1:
+            # a zero width interval would read as certain
+            raise ValueError(
+                f"all {len(values)} values are in one group, so there is nothing to "
+                "resample. Pass more than one group, or no clusters"
+            )
+        # one value, as without clusters
         return Interval(estimate, estimate, estimate, level)
     # as many groups as there are, drawn with replacement, every value of each kept
     draws = sorted(
@@ -180,7 +188,8 @@ def paired_bootstrap(
     Resampling pairs keeps the difficulty of each sample, which makes this much
     tighter than comparing two separate intervals. ``clusters`` gives each pair its
     group and resamples whole groups, as :func:`bootstrap_ci` does, for pairs that
-    come in groups like repeated tries of one task.
+    come in groups like repeated tries of one task. Several pairs all in one group
+    raise ValueError, as there.
     """
     if len(a) != len(b):
         raise ValueError(f"got {len(a)} and {len(b)} scores, they should line up")

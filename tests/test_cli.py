@@ -291,6 +291,13 @@ def test_report_notes_runs_graded_with_other_prompts(tmp_path, capsys):
     manifest.write(manifest.sidecar(new), {"prompts": manifest.prompts_fingerprint()})
     assert main(["report", str(old), str(new)]) == 0
     assert "other prompts" not in capsys.readouterr().err
+    # 0.4.1 wrote another value for the same prompts
+    v041 = "1b55f17125400cb7596fa588e7ba81959cf3ed82683976268a2d002b398e1d71"
+    manifest.write(manifest.sidecar(old), {"prompts": v041})
+    assert main(["report", str(old), str(new)]) == 0
+    assert "other prompts" not in capsys.readouterr().err
+    assert main(["report", str(new), str(old)]) == 0
+    assert "other prompts" not in capsys.readouterr().err
     manifest.write(manifest.sidecar(new), {"prompts": manifest.prompts_fingerprint(fence="nonce")})
     assert main(["report", str(old), str(new), "--fail-if-worse"]) == 0
     err = capsys.readouterr().err

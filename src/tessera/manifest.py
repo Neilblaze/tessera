@@ -47,6 +47,14 @@ _TEMPLATES = (
 )
 # the text a fence adds, counted only when the fence is on so plain runs keep their value
 _FENCE_TEMPLATES = ("tessera.fence",)
+# older prompts fingerprints whose graders send the same prompts as a newer one, when
+# only text no grader sends changed. each maps to the one it is the same as
+_SAME_PROMPTS = {
+    # 0.4.1 plain. after it only blame gained WINDOW_USER
+    "1b55f17125400cb7596fa588e7ba81959cf3ed82683976268a2d002b398e1d71": (
+        "479a4a03f0959b5f7ab65983c20168c36a3f1c94fd5e7b6ecb78db9f4e195c8c"
+    ),
+}
 
 
 def now() -> str:
@@ -79,6 +87,25 @@ def prompts_fingerprint(*, fence: Fence = "plain") -> str:
             elif isinstance(value, (tuple, dict)):
                 found.append((f"{name}.{key}", repr(value)))
     return _sha(json.dumps(sorted(found), ensure_ascii=False).encode("utf-8"))
+
+
+def _newest(fingerprint: str) -> str:
+    # follows the table along, so an entry can point at one that later got its own
+    for _ in range(len(_SAME_PROMPTS)):
+        fingerprint = _SAME_PROMPTS.get(fingerprint, fingerprint)
+    return fingerprint
+
+
+def same_prompts(a: str, b: str) -> bool:
+    """True when two prompts fingerprints stand for the same prompts sent to judges.
+
+    Equal ones do, and so do the fingerprints of releases that changed only text no
+    grader sends, like 0.4.1's plain one and the current plain one.
+    """
+    if not (isinstance(a, str) and isinstance(b, str)):
+        # a manifest edited by hand can hold anything there
+        return a == b
+    return _newest(a) == _newest(b)
 
 
 def file_fingerprint(path: str | Path) -> str:

@@ -177,6 +177,19 @@ def test_prompts_fingerprint_is_pinned():
     assert manifest.prompts_fingerprint(fence="nonce") != plain
 
 
+def test_prompts_from_041_count_as_the_same():
+    # 0.4.1 sent the same prompts, only blame gained WINDOW_USER after it
+    old = "1b55f17125400cb7596fa588e7ba81959cf3ed82683976268a2d002b398e1d71"
+    now = manifest.prompts_fingerprint()
+    assert old != now
+    assert manifest.same_prompts(old, now) and manifest.same_prompts(now, old)
+    assert manifest.same_prompts(old, old) and manifest.same_prompts(now, now)
+    assert not manifest.same_prompts(old, manifest.prompts_fingerprint(fence="nonce"))
+    assert not manifest.same_prompts(old, "0" * 64)
+    assert not manifest.same_prompts("0" * 64, now)
+    assert not manifest.same_prompts(old, ["x"])
+
+
 def test_manifest_says_the_fence_only_when_on(monkeypatch):
     monkeypatch.delenv("TESSERA_FENCE", raising=False)
     plain = manifest.build(grader=PerCriterion(FunctionJudge(yes, name="a")), rubric=RUBRIC)

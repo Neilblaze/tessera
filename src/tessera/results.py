@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import inspect
 from enum import Enum
+from typing import Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from tessera.checks import Outcome
 from tessera.criterion import Criterion
+
+# pydantic 2.12 and later can leave a field out by its value, in rust, so a dump stays
+# as fast as before stage existed. older ones get a wrap serializer, which runs in python
+_EXCLUDE_IF = "exclude_if" in inspect.signature(Field).parameters
+
+
+def _unset(value: Any) -> bool:
+    return value is None
 
 
 class Verdict(str, Enum):
@@ -41,17 +51,19 @@ class CriterionResult(BaseModel):
     raw: str | None = None
     section: str | None = None
     # for a cascade, the 0 based index of the stage whose answer was kept. Only set when
-    # the cascade uses escalate_unscored, abstain or calibrate
-    stage: int | None = None
+    # the cascade uses escalate_unscored, abstain or calibrate. an unset stage is left
+    # out of every dump, so results read exactly as before it existed
+    stage: int | None = Field(default=None, exclude_if=_unset) if _EXCLUDE_IF else None
 
-    @model_serializer(mode="wrap")
-    def _leave_out_unset_stage(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
-        # an unset stage is left out of every dump, so results read exactly as before it
-        # existed. no return type, so json schemas still list the fields
-        data = handler(self)
-        if self.stage is None and isinstance(data, dict):
-            data.pop("stage", None)
-        return data
+    if not _EXCLUDE_IF:
+
+        @model_serializer(mode="wrap")
+        def _leave_out_unset_stage(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+            # no return type, so json schemas still list the fields
+            data = handler(self)
+            if self.stage is None and isinstance(data, dict):
+                data.pop("stage", None)
+            return data
 
     @classmethod
     def from_verdict(

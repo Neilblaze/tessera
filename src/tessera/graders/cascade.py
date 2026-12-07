@@ -55,7 +55,7 @@ class CascadeCalibration:
     escalate_unscored=True)``. A threshold of ``math.inf`` means the stage found none,
     so every answer moves on from it. ``stages`` holds what the test found for each
     stage it covered, and ``skipped`` counts the labelled criteria left out, scaled
-    ones and checks.
+    ones and the ones no stage spent a judge call on, like checks.
     """
 
     thresholds: tuple[float, ...]
@@ -125,6 +125,12 @@ class Cascade(Grader):
             raise ValueError(
                 "thresholds are confidences, between 0 and 1, or math.inf for a stage whose "
                 "answers never stand on their own"
+            )
+        if isinstance(abstain, bool):
+            # True would read as a cutoff of 1 and abstain on nearly everything
+            raise TypeError(
+                "abstain is the confidence the last stage needs, like 0.8. To have one "
+                "picked from hand labels, use calibrate(..., abstain=True)"
             )
         if abstain is not None and not _confidence_or_inf(float(abstain)):
             raise ValueError("abstain is a confidence, between 0 and 1, or math.inf")
@@ -346,7 +352,10 @@ class Cascade(Grader):
         own, from ``evaluate(samples, cascade.stages[i], rubric=rubric)`` say.
         ``labels`` maps a sample id to ``{criterion id: met}`` as people saw it, with
         None for N/A. Without ``abstain`` the last stage's grades can be left out.
-        Only yes or no criteria count. Scaled ones and checks are skipped and counted.
+        Only yes or no criteria count. Scaled ones, and ones no stage spent a judge
+        call on, like checks, are skipped and counted. A criterion that one stage
+        failed on without a call, like a jury whose jurors all timed out, still counts
+        when another stage spent one on it, and moves on from the stage that failed.
 
         The stages are tested in order. Each one sees the labelled criteria that the
         stages before it would have passed on, and its threshold is what
@@ -371,7 +380,10 @@ class Cascade(Grader):
         disagree with people at most ``alpha`` of the time, and so do all of them
         together. With ``abstain=True`` that covers every criterion the cascade
         grades, the ones it leaves ungraded aside. Without it, the last stage's answers
-        have no bound, only those settled before it do.
+        have no bound, only those settled before it do. Nor does an earlier answer
+        kept because the last stage failed. It was below its own stage's threshold,
+        yet ``stage`` names that stage and ``decided`` counts it there. With
+        ``abstain=True`` such a criterion is left ungraded instead.
 
         Two limits, the same as in the paper. The split of ``delta`` is a union bound
         over the stages. It is exact for the first stage, while a later one is tested
@@ -410,12 +422,14 @@ class Cascade(Grader):
         skipped = 0
         for sample, marks in labels.items():
             for criterion, met in marks.items():
-                first = lookup(0, sample, criterion)
+                lookup(0, sample, criterion)
                 # a scaled criterion that failed has no level, another stage may show one
                 answers = [found.get(sample, {}).get(criterion) for found in index]
                 scaled = any(r is not None and r.level is not None for r in answers)
-                # checks and criteria never sent to the judge took no calls
-                if first.attempts == 0 or scaled:
+                # checks take no calls at any stage. a jury whose jurors all timed out
+                # took none either, but a later stage may still answer it
+                unasked = all(r is None or r.attempts == 0 for r in answers)
+                if scaled or unasked:
                     skipped += 1
                     continue
                 items.append((sample, criterion, None if met is None else bool(met)))

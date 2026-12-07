@@ -62,8 +62,19 @@ def test_grouped_interval_edges():
         bootstrap_ci([0.1, 0.2], clusters=["a"])
     with pytest.raises(ValueError, match="line up"):
         paired_bootstrap([0.1, 0.2], [0.2, 0.1], clusters=["a", "b", "c"])
-    one = bootstrap_ci([0.1, 0.5, 0.9], clusters=["a", "a", "a"])
-    assert one.width == 0 and one.estimate == pytest.approx(0.5)
+    # one group leaves nothing to resample, a zero width interval would read as certain
+    with pytest.raises(ValueError, match="one group"):
+        bootstrap_ci([0.1, 0.5, 0.9], clusters=["a", "a", "a"])
+    with pytest.raises(ValueError, match="one group"):
+        paired_bootstrap([0.5, 0.6], [0.4, 0.4], clusters=["a", "a"])
+    # one value in its own group is what it is without groups
+    assert bootstrap_ci([0.4], clusters=["a"]) == bootstrap_ci([0.4])
+    single, plain = paired_bootstrap([0.5], [0.4], clusters=["a"]), paired_bootstrap([0.5], [0.4])
+    assert (single.difference, single.p_better, single.n) == (
+        plain.difference,
+        plain.p_better,
+        plain.n,
+    )
     found = paired_bootstrap([0.5, 0.6, 0.7, 0.8], [0.4, 0.5, 0.6, 0.7], clusters=[1, 1, 2, 2])
     assert found.clusters == 2 and found.n == 4
     assert found.difference.estimate == pytest.approx(0.1)

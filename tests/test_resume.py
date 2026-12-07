@@ -279,7 +279,13 @@ def test_resume_notes_changed_prompts(rubric_file, judge, tmp_path, monkeypatch)
     with contextlib.redirect_stderr(err):
         assert run(*args, "--resume")[0] == 0
     assert "prompt templates changed" not in err.getvalue()
-    # as if an older tessera wrote it
+    # 0.4.1 wrote another value for the same prompts
+    v041 = "1b55f17125400cb7596fa588e7ba81959cf3ed82683976268a2d002b398e1d71"
+    kept.write_text(json.dumps({**found, "prompts": v041}))
+    with contextlib.redirect_stderr(err):
+        assert run(*args, "--resume")[0] == 0
+    assert "prompt templates changed" not in err.getvalue()
+    # as if a tessera with other templates wrote it
     kept.write_text(json.dumps({**found, "prompts": "0" * 64}))
     with contextlib.redirect_stderr(err):
         assert run(*args, "--resume")[0] == 0

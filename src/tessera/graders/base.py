@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import numbers
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
@@ -498,20 +499,26 @@ def calibrated(result: CriterionResult, calibrator: Calibrator | None) -> Criter
     Only a met or unmet answer that carries a probability is mapped, one with a value
     and no level. The verdict, value and confidence then follow from the mapped
     probability $q$, met when $q \\ge 0.5$ and with confidence $\\max(q, 1 - q)$. N/A,
-    failed and scaled answers come back as they are. A calibrator that gives anything
-    but a number from 0 to 1 raises ValueError.
+    failed and scaled answers come back as they are. The calibrator can give any real
+    number from 0 to 1, a numpy float32 or a ``Fraction`` say, and it is kept as a
+    float. Anything else, a bool, NaN or a ``Decimal`` among them, raises ValueError.
     """
     if calibrator is None or result.verdict not in (Verdict.MET, Verdict.UNMET):
         return result
     if result.value is None or result.level is not None:
         return result
-    q = calibrator(result.value)
+    found = calibrator(result.value)
+    q: float | None = None
+    if isinstance(found, numbers.Real) and not isinstance(found, bool):
+        try:
+            q = float(found)
+        except (OverflowError, TypeError, ValueError):
+            q = None
     # model_copy skips validation, so check by hand, and nan fails this too
-    if isinstance(q, bool) or not isinstance(q, (int, float)) or not 0.0 <= q <= 1.0:
+    if q is None or not 0.0 <= q <= 1.0:
         raise ValueError(
-            f"the calibrator turned {result.value!r} into {q!r}, which is not a probability"
+            f"the calibrator turned {result.value!r} into {found!r}, which is not a probability"
         )
-    q = float(q)
     verdict = Verdict.MET if q >= 0.5 else Verdict.UNMET
     return result.model_copy(update={"value": q, "verdict": verdict, "confidence": max(q, 1 - q)})
 

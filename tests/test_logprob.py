@@ -1,4 +1,6 @@
 import math
+from decimal import Decimal
+from fractions import Fraction
 
 import httpx
 import pytest
@@ -191,13 +193,36 @@ async def test_na_and_text_verdicts_are_not_calibrated():
     assert seen == []
 
 
-@pytest.mark.parametrize("bad", [1.5, -0.1, float("nan"), "0.5"])
+@pytest.mark.parametrize(
+    "bad",
+    [1.5, -0.1, float("nan"), "0.5", True, Decimal("0.3"), Fraction(3, 2), Fraction(10**400)],
+)
 async def test_a_calibrator_that_gives_no_probability_raises(bad):
     judge = fixed(lp(("YES", 0.6), ("NO", 0.4)))
     with pytest.raises(ValueError, match="not a probability"):
         await Logprob(judge, calibrator=lambda p: bad).grade(Rubric(["x"]), "y")
     with pytest.raises(TypeError, match="calibrator"):
         Logprob(judge, calibrator=0.5)
+
+
+@pytest.mark.parametrize(("given", "q"), [(Fraction(1, 3), 1 / 3), (1, 1.0), (0, 0.0)])
+async def test_a_calibrator_can_give_any_real_number(given, q):
+    judge = fixed(lp(("YES", 0.6), ("NO", 0.4)))
+    found = (await Logprob(judge, calibrator=lambda p: given).grade(Rubric(["x"]), "y")).criteria
+    assert type(found[0].value) is float and found[0].value == q
+    assert found[0].verdict is (Verdict.MET if q >= 0.5 else Verdict.UNMET)
+    assert found[0].confidence == max(q, 1 - q)
+
+
+async def test_a_calibrator_can_give_a_numpy_float():
+    np = pytest.importorskip("numpy")
+    judge = fixed(lp(("YES", 0.6), ("NO", 0.4)))
+    for given in (np.float32(0.7), np.float16(0.25), np.float64(0.6)):
+        grader = Logprob(judge, calibrator=lambda p, given=given: given)
+        found = (await grader.grade(Rubric(["x"]), "y")).criteria[0]
+        assert type(found.value) is float and found.value == float(given)
+    with pytest.raises(ValueError, match="not a probability"):
+        await Logprob(judge, calibrator=lambda p: np.float32("nan")).grade(Rubric(["x"]), "y")
 
 
 async def test_a_calibrator_sends_the_same_prompts():

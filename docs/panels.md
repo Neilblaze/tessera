@@ -199,9 +199,9 @@ found = cascade.calibrate(graded, labels, alpha=0.1, abstain=True)
 found.thresholds, found.abstain
 ```
 
-`labels` maps a sample id to `{criterion id: met}`, with None where people said N/A. Only yes or no criteria count, scaled ones and checks are skipped. The stages are tested in order, each on the labelled criteria the stages before it would have passed on. Going down from 0.95 in steps of 0.05, a stage's threshold is the last point where its answers at or above it are still shown, by an exact binomial bound, to be wrong at most `alpha` of the time. With `abstain=True` the last stage is tested too and its threshold becomes `abstain`.
+`labels` maps a sample id to `{criterion id: met}`, with None where people said N/A. Only yes or no criteria count. Scaled ones, and ones no stage spent a judge call on, like checks, are skipped. A criterion one stage failed on without a call, like a jury whose jurors all timed out, still counts when a later stage answered it. The stages are tested in order, each on the labelled criteria the stages before it would have passed on. Going down from 0.95 in steps of 0.05, a stage's threshold is the last point where its answers at or above it are still shown, by an exact binomial bound, to be wrong at most `alpha` of the time. With `abstain=True` the last stage is tested too and its threshold becomes `abstain`.
 
-What you get: if the labelled criteria are independent draws like the ones the cascade will grade, then with probability at least `1 - delta`, 0.9 by default, the answers the cascade lets stand disagree with people at most `alpha` of the time. With `abstain=True` that covers every criterion it grades. Without it, only the answers settled before the last stage are covered.
+What you get: if the labelled criteria are independent draws like the ones the cascade will grade, then with probability at least `1 - delta`, 0.9 by default, the answers the cascade lets stand disagree with people at most `alpha` of the time. With `abstain=True` that covers every criterion it grades. Without it, only the answers settled before the last stage are covered, and not even all of those: when the last stage fails, the most confident earlier answer is kept, though it was below its own stage's threshold. Its `stage` still names that earlier stage and `decided` counts it there, so it looks like an answer the bound covers. `abstain=True` leaves such a criterion ungraded instead.
 
 `calibrate` changes the cascade in place. It sets the thresholds, `abstain`, and `escalate_unscored=True`, since the bound counts an answer with no confidence as one that moves on. Keep the numbers and rebuild the cascade later without the labels.
 
@@ -258,9 +258,9 @@ found.comparison.difference, found.clusters
 compare_runs({"old": old, "new": new}, cluster="task")
 ```
 
-`bootstrap_ci` and `paired_bootstrap` take `clusters=`, one group per value. The estimate is the same either way, only the interval changes, and groups of one sample give exactly the interval you'd get without them. With fewer than about 10 groups the grouped interval still runs a little narrow, so treat it as rough.
+`bootstrap_ci` and `paired_bootstrap` take `clusters=`, one group per value. The estimate is the same either way, only the interval changes, and groups of one sample give exactly the interval you'd get without them. Several samples all in one group raise a `ValueError`, here and in `Report.ci`, since one group leaves nothing to resample. `delta` and `compare_runs` leave that interval out instead. With fewer than about 10 groups the grouped interval still runs a little narrow, so treat it as rough.
 
-When ids repeat and no `cluster` was given, `delta` and `compare_runs` give a `FutureWarning`, because from 0.5 they group by id. `cluster=False` keeps each try separate, as now, without the warning.
+When ids repeat and no `cluster` was given, `compare_runs` gives a `FutureWarning`, because from 0.5 it groups by id. `delta` gives it only when an id repeats among the samples it pairs up, since the nth try pairs with the nth and grouping by id changes nothing otherwise. `cluster=False` keeps each try separate, as now, without the warning.
 
 ### No worse than
 

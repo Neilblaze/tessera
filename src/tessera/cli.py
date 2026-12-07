@@ -696,7 +696,9 @@ def _resuming(
                 "a new file, or drop --resume to start over"
             )
         prompts = found.get("prompts")
-        if prompts and prompts != manifest.prompts_fingerprint(fence=grader.fence):
+        if prompts and not manifest.same_prompts(
+            prompts, manifest.prompts_fingerprint(fence=grader.fence)
+        ):
             print(
                 f"tessera: the prompt templates changed since {args.output} was graded, says "
                 f"{kept}, so the samples graded now are asked a little differently",
@@ -1146,7 +1148,11 @@ def _note_prompts(paths: dict[str, Path], baseline: str) -> None:
             found[name] = prompts
     if baseline not in found:
         return
-    other = [name for name, prompts in found.items() if prompts != found[baseline]]
+    other = [
+        name
+        for name, prompts in found.items()
+        if not manifest.same_prompts(prompts, found[baseline])
+    ]
     if other:
         print(
             f"tessera: {', '.join(other)} graded with other prompts than {baseline}, say their "

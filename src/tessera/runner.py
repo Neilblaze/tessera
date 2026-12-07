@@ -174,7 +174,8 @@ class Report(BaseModel):
         ``cluster`` resamples whole groups of samples, for samples that come in
         groups like repeated tries of a task or several questions on one document.
         ``"id"`` groups the samples that share an id, and any other key groups them
-        by ``metadata[key]``.
+        by ``metadata[key]``. Several graded samples all in one group raise
+        ValueError, since one group leaves nothing to resample.
         """
         if not self.scored:
             raise ValueError("no graded samples")

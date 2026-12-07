@@ -19,7 +19,7 @@ import math
 import statistics
 import warnings
 from collections import Counter
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -82,9 +82,9 @@ def _repeats(report: Report) -> bool:
     return len(set(ids)) < len(ids)
 
 
-def _warn_repeats(reports: Iterable[Report]) -> None:
+def _warn_repeats(repeated: bool) -> None:
     global _warned
-    if _warned or not any(_repeats(r) for r in reports):
+    if _warned or not repeated:
         return
     _warned = True
     warnings.warn(
@@ -109,18 +109,21 @@ def delta(
 
     ``cluster`` resamples whole groups of shared samples for the interval, ``"id"``
     for repeated tries of a sample and any other key for ``metadata[key]``, read
-    from the baseline. The estimate stays the same. Without it, repeated ids give a
-    ``FutureWarning``, since they will be grouped by id from 0.5, and
-    ``cluster=False`` keeps each try separate without one.
+    from the baseline. The estimate stays the same. Without it, an id that repeats
+    among the shared samples gives a ``FutureWarning``, since they will be grouped by
+    id from 0.5, and ``cluster=False`` keeps each try separate without one.
     """
-    if cluster is None:
-        _warn_repeats([baseline, run])
     base, here = _keyed(baseline), _keyed(run)
     pairs: list[tuple[tuple[str, int], float, float]] = []
     for k, old in base.items():
         new = here.get(k)
         if new is not None and old.score is not None and new.score is not None:
             pairs.append((k, old.score, new.score))
+    if cluster is None:
+        # the nth try pairs with the nth, so grouping by id only changes the numbers
+        # when an id repeats among the pairs
+        ids = [k[0] for k, _, _ in pairs]
+        _warn_repeats(len(set(ids)) < len(ids))
     a = [new for _, _, new in pairs]
     b = [old for _, old, _ in pairs]
     groups = None
@@ -259,7 +262,7 @@ def compare_runs(
     Holm's method.
     """
     if cluster is None:
-        _warn_repeats(runs.values())
+        _warn_repeats(any(_repeats(r) for r in runs.values()))
     key = cluster if isinstance(cluster, str) else None
     text, _ = _compare(
         runs, baseline=baseline, title=title, movers=movers, cluster=key, margin=margin, holm=holm

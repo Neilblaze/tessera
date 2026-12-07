@@ -143,6 +143,12 @@ def test_bad_cascades():
         Cascade([judge, judge], threshold=math.nan)
     with pytest.raises(ValueError, match="abstain"):
         Cascade([judge, judge], abstain=1.5)
+    # calibrate takes abstain=True, the cascade takes a confidence
+    for flag in (True, False):
+        with pytest.raises(TypeError, match=r"calibrate\(\.\.\., abstain=True\)"):
+            Cascade([judge, judge], abstain=flag)
+    assert Cascade([judge, judge], abstain=1).abstain == 1.0
+    assert Cascade([judge, judge], abstain=0).abstain == 0.0
     # math.inf is a stage whose answers never stand on their own
     assert Cascade([judge, judge], threshold=math.inf, abstain=math.inf).abstain == math.inf
 
@@ -222,6 +228,81 @@ def test_an_unset_stage_is_left_out_of_every_dump():
     for mode in ("validation", "serialization"):
         found = GradeResult.model_json_schema(mode=mode)["$defs"]["CriterionResult"]
         assert {"stage", "verdict", "confidence"} <= set(found["properties"])
+
+
+def _results_for_old_pydantic(monkeypatch):
+    # a second copy of tessera.results, built as pydantic without exclude_if builds it
+    import importlib.util
+    import sys
+
+    import pydantic
+
+    import tessera.results
+
+    real = pydantic.Field
+
+    def field(default=..., **options):
+        return real(default, **options)
+
+    monkeypatch.setattr(pydantic, "Field", field)
+    spec = importlib.util.spec_from_file_location("_old_results", tessera.results.__file__)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    assert module._EXCLUDE_IF is False
+    return module
+
+
+def test_an_unset_stage_dumps_the_same_on_old_and_new_pydantic(monkeypatch):
+    from pydantic import BaseModel
+
+    import tessera.results
+
+    old = _results_for_old_pydantic(monkeypatch)
+
+    class New(BaseModel):
+        result: GradeResult
+
+    class Old(BaseModel):
+        result: old.GradeResult
+
+    criterion = Criterion("x", id="x", section="s")
+
+    def made_with(results):
+        unset = results.CriterionResult.from_verdict(criterion, Verdict.MET, reason="fine")
+        failed = results.CriterionResult.failure(criterion, "boom", raw="?")
+        kept = unset.model_copy(update={"stage": 1, "confidence": 0.9})
+        criteria = [unset, kept, failed]
+        return results.GradeResult(
+            score=1.0, raw_score=2.0, max_score=2.0, coverage=2 / 3, criteria=criteria
+        )
+
+    new = New(result=made_with(tessera.results))
+    was = Old(result=made_with(old))
+    options = [
+        {},
+        {"exclude_none": True},
+        {"exclude_defaults": True},
+        {"exclude_unset": True},
+        {"include": {"result": {"criteria": {"__all__": {"id", "stage"}}}}},
+        {"include": {"result": {"criteria": {0: {"stage"}, 1: {"stage"}}}}},
+        {"exclude": {"result": {"criteria": {"__all__": {"stage"}}}}},
+        {"exclude": {"result": {"criteria": {"__all__": {"id"}}}}},
+    ]
+    for kw in options:
+        assert was.model_dump(**kw) == new.model_dump(**kw)
+        assert was.model_dump(mode="json", **kw) == new.model_dump(mode="json", **kw)
+        assert was.model_dump_json(**kw) == new.model_dump_json(**kw)
+    assert "stage" not in new.model_dump()["result"]["criteria"][0]
+    assert new.model_dump()["result"]["criteria"][1]["stage"] == 1
+    for result, twin in zip(new.result.criteria, was.result.criteria, strict=True):
+        for kw in ({}, {"include": {"stage"}}, {"exclude": {"id"}}, {"exclude_unset": True}):
+            assert twin.model_dump(**kw) == result.model_dump(**kw)
+            assert twin.model_dump_json(**kw) == result.model_dump_json(**kw)
+    for mode in ("validation", "serialization"):
+        assert old.GradeResult.model_json_schema(mode=mode) == GradeResult.model_json_schema(
+            mode=mode
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -479,6 +560,57 @@ def test_calibrate_tests_each_stage_on_what_the_one_before_left():
     assert found.stages[0].bound == pytest.approx(1 - 0.1 ** (1 / 29), abs=1e-9)
     # and the last stage's grades can be left out
     assert stubs().calibrate([first], labels, alpha=0.1).thresholds == found.thresholds
+
+
+async def test_calibrate_keeps_a_jury_failure_a_later_stage_answered():
+    import asyncio
+
+    def juror(split):
+        async def fn(messages, **options):
+            content = messages[-1]["content"]
+            if "slow" in content:
+                # longer than the jury gives it
+                await asyncio.sleep(1)
+            return split if "split" in content else "verdict: YES"
+
+        return fn
+
+    def big(messages, **options):
+        # sure every time, right on split responses and wrong on slow ones
+        p = 0.03 if "slow" in messages[-1]["content"] else 0.97
+        return Completion(
+            text="YES", top_logprobs=[[("YES", math.log(p)), ("NO", math.log(1 - p))]]
+        )
+
+    jurors = [FunctionJudge(juror("verdict: YES"), "a"), FunctionJudge(juror("verdict: NO"), "b")]
+    cascade = Cascade([Jury(jurors, timeout=0.02), Logprob(FunctionJudge(big))])
+    rubric = Rubric([Criterion("Is correct", id="ok")])
+    samples = [Sample(id=f"easy{i}", response=f"easy {i}") for i in range(30)]
+    samples += [Sample(id=f"split{i}", response=f"split {i}") for i in range(30)]
+    samples += [Sample(id=f"slow{i}", response=f"slow {i}") for i in range(10)]
+    labels = {s.id: {"ok": True} for s in samples}
+    graded = []
+    for stage in cascade.stages:
+        report = await evaluate(samples, stage, rubric=rubric)
+        graded.append({s.id: s.result for s in report.samples})
+    slow = graded[0]["slow0"].criteria[0]
+    # the jury failed on the slow ones and counted no calls, the second stage answered
+    assert (slow.verdict, slow.attempts) == (Verdict.ERROR, 0)
+    assert graded[1]["slow0"].criteria[0].attempts == 1
+
+    found = cascade.calibrate(graded, labels, alpha=0.2, abstain=True)
+    assert found.skipped == 0
+    one, two = found.stages
+    assert (one.accepted, one.errors, one.total) == (30, 0, 70)
+    # the second stage is tested on everything that reaches it, its wrong answers too
+    assert (two.accepted, two.errors, two.total) == (40, 10, 40)
+    assert two.threshold is None and found.abstain == math.inf
+    kept = (await cascade.grade(rubric, "slow one")).criteria[0]
+    assert kept.verdict is Verdict.ERROR and kept.error.startswith(ABSTAINED)
+    # a criterion no stage spent a call on is still left out
+    for found_by_stage in graded:
+        found_by_stage["slow0"] = assemble([answer("ok", Verdict.ERROR, attempts=0)])
+    assert stubs().calibrate(graded, labels, alpha=0.2, abstain=True).skipped == 1
 
 
 def test_calibrate_needs_a_result_for_every_criterion_still_pending():

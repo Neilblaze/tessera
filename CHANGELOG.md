@@ -2,7 +2,11 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.4.0 (2026-12-07)
+
+Decision models, and a pass over the places where a judge that failed, a reply in an
+odd shape or a caller you don't control could make a run look better than it was.
+Rubrics, result files, cache files, CLI flags and judge specs from 0.3 all still work.
 
 ### Decision models
 
@@ -17,12 +21,104 @@ Notable changes per release. Dates are when the tag went up.
 - `Cascade` and `Jury` take decision models as stages and jurors. The chat graders
   refuse them with a clear error instead of failing on every criterion.
 
+### Security
+
+- The MCP server only uses judges you set up. Every call uses `TESSERA_JUDGE` unless
+  its `judge` names a spec in `TESSERA_MCP_JUDGES`. A `*` there allows any spec but
+  `transformers:` ones and ones with an `@url`, which also need
+  `TESSERA_MCP_ALLOW_URLS=1`. A spec a call picked through `*` never gets a key
+  from the environment sent anywhere but that provider's own host.
+- MCP calls are capped at 50 criteria, 100000 characters and 200 grounding
+  sentences, set with `TESSERA_MCP_MAX_CRITERIA`, `TESSERA_MCP_MAX_CHARS` and
+  `TESSERA_MCP_MAX_CLAIMS`, 0 for no cap. Errors come back as a short kind like
+  `judge failed`, and `TESSERA_MCP_VERBOSE_ERRORS=1` returns the full text.
+- A hosted provider's key from the environment, like `OPENAI_API_KEY`, only goes to
+  another host when an `@url` points there with `forward_keys=True` or
+  `TESSERA_FORWARD_KEYS=1`. Until 0.5 it still goes with a `FutureWarning`, and
+  `TESSERA_FORWARD_KEYS=0` stops it now. Such a spec no longer demands the key when
+  it isn't set. Jev and Cloudflare specs work the same way. Keys for laya and
+  systemone servers, which you run yourself, follow their `@url` as before.
+- A `cloudflare:` model name has to look like one, `clef-flash` say, since it goes
+  into the request path.
+- Error text from HTTP judges has API keys and bearer tokens blanked out.
+- `presets.text` only reads the presets that ship with tessera.
+- New cache files are readable by their owner only.
+- CI pins every action to a commit, runs with read only tokens and installs from the
+  committed `uv.lock`.
+
+### Scores that read too high
+
+- A rubric where none of the positively weighted criteria could be graded scored 1.
+  It scores 0 now, with `Score.scorable` false, and a section with nothing graded
+  drops out of the sectioned mean instead of counting as perfect.
+- A grounding check where the judge answered for none of the sentences scored 1. It
+  scores 0 now, and `GroundingResult` has `coverage` and the `unchecked` sentences.
+- Binary search blame pointed at a step even when none of the judge's replies could
+  be read. It returns no step and says so now.
+- A built in check that raises on a response, like `json` on one nested deeper than
+  Python follows, counts as failed, or as hit for a penalty, instead of leaving the
+  criterion ungraded. Your own check functions still leave it ungraded.
+- `tessera grade` notes on stderr how many samples were not graded or were scored
+  with criteria missing, and JSON output has `null` where it had `NaN`.
+
 ### Fixed
 
+- When a judge writes more than one answer, the last one counts, whether it is JSON
+  or a `verdict:` or `score:` line. Before, any JSON object beat an answer line
+  wherever it stood. `TESSERA_PARSER=legacy` brings that back.
+- A cached reply came back without its token probabilities, so a logprob grader
+  read a second run differently from the first. The cache keeps them now.
+- Judge settings that change the answer when they aren't at their default, such as
+  an `@url` other than the provider's usual address, thinking or `extra_body`, are
+  part of the cache key, so two servers that both call their model `any` no longer
+  share replies. Judges at their defaults keep the keys they had, and
+  `CachedJudge(..., key_version=1)` keeps the old keys for every judge.
+- Several runs can share one cache file, and its reads and writes no longer block
+  the event loop. A file that can't be opened warns and the run carries on with an
+  empty cache in memory, and a read only one still answers from what it holds.
+- An error the grader didn't expect, or a reply in a shape the API doesn't promise,
+  costs that sample instead of the whole run. `fail_fast=True` still stops the run.
+  `tessera grade` still exits with status 2 when a sample hits an unexpected error,
+  after grading and writing the rest.
+- `Report.to_jsonl` swaps a plain file for the new one in one step, so a failed
+  write leaves the old file as it was. Links, pipes and `/dev/stdout` are written
+  through as before.
+- `tessera` exits with status 2 and a one line message on an unexpected error, and
+  `--traceback` prints the whole thing.
+- JSON nested too deep to read is unreadable rather than a crash, in replies, in the
+  `json` check and in jsonl input. A jsonl line that isn't an object is reported with
+  its line number.
+- Counting sentences for `length` and list items for `bullets` took quadratic time
+  on long runs of punctuation or blank lines. It's linear now, with the same counts.
 - HTTP judges retry a 529, which TypeSafe sends when it is overloaded, and read its
   `max_tokens_exceeded` as a context overflow.
 - Wilson intervals are exactly 0 at no successes and exactly 1 at all of them.
   Rounding left them a hair off on some platforms.
+
+### Added
+
+- `--min-coverage` on `tessera grade` and `tessera report`, and `min_coverage` on
+  `evaluate` and `stream`. Samples graded below that share of the rubric's weight
+  count as not graded, and `grade` exits with status 1, as it does when a sample
+  couldn't be graded at all. The summary has
+  `incomplete`, `mean_coverage` and `critical_unknown`, and `Report` has
+  `incomplete`, `mean_coverage` and `require_coverage`. A sample that failed
+  outright counts as coverage 0 in `mean_coverage`.
+- `--on-error` on `tessera grade`, and a `fail-critical` error policy that counts
+  only critical criteria the judge failed on as failed.
+- `GradeResult.critical_unknown`, true when a critical criterion went ungraded.
+- `tessera report --min-paired` exits with status 1 when a run shares too few graded
+  samples with the baseline.
+- `tessera grade --row-rubrics allow|ignore|error` decides what happens to jsonl rows
+  that carry their own rubric. They are graded with it as before, with a note on
+  stderr unless you pass `allow`.
+- MCP `grade` results have `truncated` and `critical_unknown`, and
+  `check_grounding` has `unchecked` and `coverage`.
+
+### Coming in 0.5
+
+- Keys from the environment stop going to hosts other than their provider's unless
+  you pass `forward_keys=True` or set `TESSERA_FORWARD_KEYS=1`.
 
 ## 0.3.0 (2026-08-12)
 

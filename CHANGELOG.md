@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.4.1 (2026-12-08)
 
 New features here are off until you ask for them. The few changes to what already
 happens are bug fixes, and each says what it used to do. Rubrics, result files, cache

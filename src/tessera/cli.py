@@ -57,7 +57,7 @@ from tessera.runner import (
     load_samples,
     stream,
 )
-from tessera.runs import compare_runs, delta, load_report
+from tessera.runs import _compare, _repeats, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
 GRADERS: dict[str, type[Grader]] = {
@@ -255,6 +255,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-paired",
         type=int,
         help="exit with status 1 when a run shares fewer graded samples with the baseline",
+    )
+    grouping = report.add_mutually_exclusive_group()
+    grouping.add_argument(
+        "--cluster",
+        metavar="KEY",
+        help="resample whole groups of samples that share metadata KEY, or the same id with "
+        "id, for repeated tries or several questions on one document",
+    )
+    grouping.add_argument(
+        "--no-cluster",
+        action="store_true",
+        help="count repeated tries of a sample as separate samples, as 0.4 does, without a note",
+    )
+    report.add_argument(
+        "--no-worse-than",
+        type=float,
+        metavar="M",
+        help="exit with status 1 unless each run is shown to be at most M worse than the baseline",
+    )
+    report.add_argument(
+        "--holm",
+        action="store_true",
+        help="mark the criteria whose change holds up on the shared samples, corrected for "
+        "the number of criteria. It never changes the exit status",
     )
 
     shown = sub.add_parser(
@@ -928,33 +952,54 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
         if not 0 <= min_coverage <= 1:
             raise ValueError("--min-coverage is a share of the criteria weight, between 0 and 1")
         runs = {name: report.require_coverage(min_coverage) for name, report in runs.items()}
+    margin = getattr(args, "no_worse_than", None)
+    if margin is not None and not margin >= 0:
+        raise ValueError("--no-worse-than is how much worse a run may be, 0 or more")
+    cluster = getattr(args, "cluster", None)
+    if cluster is None and not getattr(args, "no_cluster", False):
+        _note_repeats(runs)
     baseline = args.baseline or next(iter(runs))
-    text = compare_runs(runs, baseline=baseline, title=args.title)
+    text, deltas = _compare(
+        runs,
+        baseline=baseline,
+        title=args.title,
+        cluster=cluster,
+        margin=margin,
+        holm=getattr(args, "holm", False),
+    )
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:
         out.write(text)
     code = 0
     min_paired = getattr(args, "min_paired", None)
-    worse, unpaired, few = [], [], []
-    for name, report in runs.items():
-        if name == baseline:
-            continue
-        found = delta(runs[baseline], report, name)
+    worse, unpaired, few, loose = [], [], [], []
+    # the same deltas as the markdown, so the exit status can't disagree with it
+    for found in deltas:
+        name = found.name
         if found.comparison is None:
             unpaired.append(name)
         elif found.comparison.significant and found.comparison.difference.estimate < 0:
             worse.append(name)
         if min_paired is not None and found.paired < min_paired:
             few.append(f"{name} ({found.paired})")
-    if args.fail_if_worse and unpaired:
+        if margin is not None and not (found.comparison and found.comparison.no_worse_than(margin)):
+            loose.append(name)
+    if (args.fail_if_worse or margin is not None) and unpaired:
+        shared = "graded samples" if cluster is None else "groups of graded samples"
         print(
-            f"tessera: too few shared graded samples to compare {', '.join(unpaired)} "
-            f"with {baseline}",
+            f"tessera: too few shared {shared} to compare {', '.join(unpaired)} with {baseline}",
             file=sys.stderr,
         )
     if args.fail_if_worse and worse:
         print(f"tessera: worse than {baseline}, {', '.join(worse)}", file=sys.stderr)
+        code = 1
+    if loose:
+        print(
+            f"tessera: not shown to be at most {margin:g} worse than {baseline}, "
+            f"{', '.join(loose)}",
+            file=sys.stderr,
+        )
         code = 1
     if few:
         print(
@@ -964,6 +1009,18 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
         )
         code = 1
     return code
+
+
+def _note_repeats(runs: dict[str, Report]) -> None:
+    # one note in place of the FutureWarning compare_runs would give
+    repeated = [name for name, report in runs.items() if _repeats(report)]
+    if repeated:
+        print(
+            f"tessera: sample ids repeat in {', '.join(repeated)}, so each try counts as a "
+            "separate sample and intervals may come out too narrow. From 0.5 report groups "
+            "tries by id, add --cluster id for that now, or --no-cluster to keep this",
+            file=sys.stderr,
+        )
 
 
 def _below(score: float, threshold: float | None) -> int:

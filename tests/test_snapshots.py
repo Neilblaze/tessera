@@ -851,6 +851,26 @@ def test_cli_snapshot(tmp_path, monkeypatch):
         "report", f"a={run_a}", f"down={run_down}", "--fail-if-worse", "--min-coverage", "0.5"
     )
     out["report/min_paired"] = run("report", f"a={run_a}", f"b={run_b}", "--min-paired", "5")
+    out["report/cluster"] = run("report", f"a={run_a}", f"b={run_b}", "--cluster", "id")
+    out["report/holm"] = run("report", f"a={run_a}", f"b={run_b}", "--holm")
+    out["report/no_worse_than"] = run(
+        "report", f"a={run_a}", f"b={run_b}", "--no-worse-than", "0.3"
+    )
+    out["report/no_worse_than/fail"] = run(
+        "report", f"a={run_a}", f"b={run_b}", "--no-worse-than", "0.1"
+    )
+    unpaired = ("--no-worse-than", "0.1", "--min-coverage", "0.5")
+    out["report/no_worse_than/unpaired"] = run(
+        "report", f"a={run_a}", f"down={run_down}", *unpaired
+    )
+    # every sample tried twice
+    tries_a, tries_b = tmp_path / "tries_a.jsonl", tmp_path / "tries_b.jsonl"
+    tries_a.write_text(run_a.read_text() * 2)
+    tries_b.write_text(run_b.read_text() * 2)
+    out["report/repeated"] = run("report", f"a={tries_a}", f"b={tries_b}")
+    out["report/repeated/cluster"] = run(
+        "report", f"a={tries_a}", f"b={tries_b}", "--cluster", "id"
+    )
     out["validate"] = run("validate", str(rubric))
     out["lint"] = run("lint", str(rubric))
     out["presets"] = run("presets")

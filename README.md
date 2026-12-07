@@ -432,6 +432,52 @@ p_{\text{better}} = \frac{1}{B} \sum_{r=1}^{B} \mathbf{1}\Big[\sum_{i=1}^{n} d^{
 
 The difference is significant when its interval leaves out 0.
 
+When samples come in groups, like several tries of each task, tries of one task move
+together and resampling them one by one makes the interval too narrow. With
+`cluster`, each resample draws whole groups instead, as many as there are, with
+replacement, and takes the mean over every sample in the groups drawn. Of the $G$
+groups, resample $r$ draws $g^{(r)}_1$ to $g^{(r)}_G$.
+
+```math
+\bar{x}^{(r)} = \frac{\sum_{j=1}^{G} \sum_{i \in g^{(r)}_j} x_i}{\sum_{j=1}^{G} \lvert g^{(r)}_j \rvert}
+```
+
+A run is shown to be at most $\delta$ worse than the baseline when the low end $L$ of
+the interval for the gap stays above the margin, $L \gt -\delta$. With the 95%
+interval that is a one sided test at 2.5%.
+
+Changes in a criterion are tested with an exact
+[sign test](https://en.wikipedia.org/wiki/Sign_test) on the samples both runs graded:
+it went from not ok to ok on $u$ of them and back on $v$, with $m = u + v$. With
+groups, each group's mean change counts once. The p-values of the $k$ criteria are
+then corrected by [Holm's method](https://en.wikipedia.org/wiki/Holm%E2%80%93Bonferroni_method),
+where $p_{(1)}$ is the smallest, and a change is marked when its corrected value is
+below 0.05.
+
+```math
+p = \min\Big(1,\ 2^{1-m} \sum_{i=0}^{\min(u,\,v)} \binom{m}{i}\Big)
+\qquad
+\tilde{p}_{(j)} = \min\Big(1,\ \max_{i \le j}\, (k - i + 1)\, p_{(i)}\Big)
+```
+
+`ppi_mean` gives an interval for what people would say rather than what the judge
+says, by [PPI++](https://arxiv.org/abs/2311.01453), which
+[Boyeau et al.](https://arxiv.org/abs/2403.07008) applied to evals. People scored $n$
+random samples where the judge gave $f$ and people gave $y$, and the judge alone scored
+$N$ more, $\tilde{f}$. The weight $\lambda$ grows with how closely the judge follows
+people, using the judge's variance over all $n + N$ samples, and the interval is
+$\hat{\theta} \pm z \hat{\sigma}$.
+
+```math
+\hat{\theta} = \frac{1}{n} \sum_{i=1}^{n} \big(y_i - \lambda f_i\big) + \frac{\lambda}{N} \sum_{j=1}^{N} \tilde{f}_j
+\qquad
+\lambda = \min\Big(1,\ \max\Big(0,\ \frac{\widehat{\mathrm{Cov}}(f, y)}{(1 + n/N) \, \widehat{\mathrm{Var}}(f)}\Big)\Big)
+```
+
+```math
+\hat{\sigma}^2 = \frac{\lambda^2 \, \widehat{\mathrm{Var}}(\tilde{f})}{N} + \frac{\widehat{\mathrm{Var}}(y - \lambda f)}{n}
+```
+
 ### Agent runs
 
 For a task tried $n$ times with $c$ successes, the unbiased estimates of the chance

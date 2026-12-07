@@ -8,21 +8,33 @@ the new one, save both with ``Report.to_jsonl``, then
 Samples are lined up by id, so the gap between runs is measured on the same
 samples with a paired bootstrap. Samples that only one run has are counted and
 left out of the paired numbers.
+
+When samples come in groups, like repeated tries of one task or several questions
+on one document, pass ``cluster`` so the intervals resample whole groups.
 """
 
 from __future__ import annotations
 
 import math
+import statistics
+import warnings
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from tessera.metrics.intervals import Comparison, paired_bootstrap
-from tessera.runner import Report, SampleResult
+from tessera.metrics.intervals import Comparison, Interval, paired_bootstrap, sign_test
+from tessera.metrics.intervals import holm as holm_adjusted
+from tessera.results import Verdict
+from tessera.runner import Report, SampleResult, _groups_of
 
 # a criterion rate has to move this much to get flagged
 NOTABLE = 0.05
+# a criterion change is marked when its holm adjusted p-value is below this
+SIGNIFICANT = 0.05
+
+_warned = False
 
 
 def load_report(path: str | Path) -> Report:
@@ -61,11 +73,48 @@ class Delta:
     worse: int
     comparison: Comparison | None
     moved: list[tuple[str, float, float]]
+    # how many groups the shared samples came in, when grouped with cluster
+    clusters: int | None = None
+
+
+def _repeats(report: Report) -> bool:
+    ids = [s.id for s in report.samples]
+    return len(set(ids)) < len(ids)
+
+
+def _warn_repeats(reports: Iterable[Report]) -> None:
+    global _warned
+    if _warned or not any(_repeats(r) for r in reports):
+        return
+    _warned = True
+    warnings.warn(
+        "sample ids repeat, and each try counts as a separate sample as in 0.4, which "
+        "makes intervals too narrow when tries of a sample go together. From 0.5 they are "
+        "grouped by id, pass cluster='id' for that now, or cluster=False to keep this",
+        FutureWarning,
+        stacklevel=3,
+    )
 
 
 def delta(
-    baseline: Report, run: Report, name: str = "run", *, movers: int = 5, seed: int | None = 0
+    baseline: Report,
+    run: Report,
+    name: str = "run",
+    *,
+    movers: int = 5,
+    seed: int | None = 0,
+    cluster: str | Literal[False] | None = None,
 ) -> Delta:
+    """One run against the baseline on the samples both graded.
+
+    ``cluster`` resamples whole groups of shared samples for the interval, ``"id"``
+    for repeated tries of a sample and any other key for ``metadata[key]``, read
+    from the baseline. The estimate stays the same. Without it, repeated ids give a
+    ``FutureWarning``, since they will be grouped by id from 0.5, and
+    ``cluster=False`` keeps each try separate without one.
+    """
+    if cluster is None:
+        _warn_repeats([baseline, run])
     base, here = _keyed(baseline), _keyed(run)
     pairs: list[tuple[tuple[str, int], float, float]] = []
     for k, old in base.items():
@@ -74,7 +123,15 @@ def delta(
             pairs.append((k, old.score, new.score))
     a = [new for _, _, new in pairs]
     b = [old for _, old, _ in pairs]
-    comparison = paired_bootstrap(a, b, seed=seed) if len(pairs) > 1 else None
+    groups = None
+    if isinstance(cluster, str):
+        groups = _groups_of((base[k] for k, _, _ in pairs), cluster)
+    if groups is None:
+        comparison = paired_bootstrap(a, b, seed=seed) if len(pairs) > 1 else None
+    else:
+        # one group says no more than one sample does
+        many = len(set(groups)) > 1
+        comparison = paired_bootstrap(a, b, seed=seed, clusters=groups) if many else None
     moved = sorted(
         ((k[0], old, new) for k, old, new in pairs if old != new),
         key=lambda m: (abs(m[2] - m[1]), m[0]),
@@ -89,6 +146,7 @@ def delta(
         worse=sum(1 for x, y in zip(a, b, strict=True) if x < y),
         comparison=comparison,
         moved=moved[:movers],
+        clusters=len(set(groups)) if groups is not None else None,
     )
 
 
@@ -116,6 +174,8 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]], right: int = 1)
 def _verdict(d: Delta) -> str:
     c = d.comparison
     if c is None:
+        if d.clusters is not None and d.paired > 1:
+            return "too few shared groups to say"
         return "too few shared samples to say"
     gap = c.difference
     span = f"{_signed(gap.estimate)} (95% CI {_signed(gap.low)} to {_signed(gap.high)})"
@@ -124,16 +184,104 @@ def _verdict(d: Delta) -> str:
     return f"{span}, {'better' if gap.estimate > 0 else 'worse'}"
 
 
+def _margin(c: Comparison, margin: float, baseline: str) -> str:
+    gap = f"{margin:.3f} worse than {baseline}"
+    if c.no_worse_than(margin):
+        return f", at most {gap}"
+    if c.difference.high < -margin:
+        return f", more than {gap}"
+    return f", may be more than {gap}"
+
+
+def _interval(report: Report, cluster: str | None) -> Interval | None:
+    if cluster is None:
+        return report.ci() if len(report.scored) > 1 else None
+    graded = [s for s in report.samples if s.score is not None]
+    # a single group has nothing to resample
+    return report.ci(cluster=cluster) if len(set(_groups_of(graded, cluster))) > 1 else None
+
+
+def _graded_ok(sample: SampleResult) -> dict[str, bool]:
+    if sample.result is None:
+        return {}
+    skip = (Verdict.NA, Verdict.ERROR)
+    return {r.id: r.ok for r in sample.result.criteria if r.verdict not in skip}
+
+
+def _held_up(
+    baseline: Report, run: Report, criteria: Sequence[str], cluster: str | None
+) -> set[str]:
+    """Criteria whose change holds up on the shared samples, by sign test and Holm."""
+    base, here = _keyed(baseline), _keyed(run)
+    shared = [(base[k], here[k]) for k in base if k in here]
+    shared = [
+        (old, new) for old, new in shared if old.result is not None and new.result is not None
+    ]
+    groups: list[Hashable] = list(range(len(shared)))
+    if cluster is not None:
+        groups = list(_groups_of((old for old, _ in shared), cluster))
+    oks = [(_graded_ok(old), _graded_ok(new)) for old, new in shared]
+    tested, pvalues = [], []
+    for cid in criteria:
+        changes: dict[Hashable, list[float]] = {}
+        for group, (old, new) in zip(groups, oks, strict=True):
+            if cid in old and cid in new:
+                changes.setdefault(group, []).append(float(new[cid]) - float(old[cid]))
+        if changes:
+            tested.append(cid)
+            # each group's mean change is one vote
+            pvalues.append(sign_test([statistics.fmean(c) for c in changes.values()]))
+    adjusted = holm_adjusted(pvalues)
+    return {cid for cid, p in zip(tested, adjusted, strict=True) if p < SIGNIFICANT}
+
+
 def compare_runs(
     runs: Mapping[str, Report],
     *,
     baseline: str | None = None,
     title: str = "Eval report",
     movers: int = 5,
+    cluster: str | Literal[False] | None = None,
+    margin: float | None = None,
+    holm: bool = False,
 ) -> str:
-    """Markdown comparing runs, each against the baseline, the first run by default."""
+    """Markdown comparing runs, each against the baseline, the first run by default.
+
+    ``cluster`` resamples whole groups of samples in every interval, ``"id"`` for
+    repeated tries of a sample and any other key for ``metadata[key]``, and says how
+    many groups the shared samples came in. Without it, repeated ids give a
+    ``FutureWarning``, since they will be grouped by id from 0.5, and
+    ``cluster=False`` keeps each try separate without one.
+
+    ``margin`` says for each run whether it is shown to be at most that much worse
+    than the baseline. ``holm`` marks the criteria whose change holds up on the
+    shared samples, by an exact sign test corrected for the number of criteria with
+    Holm's method.
+    """
+    if cluster is None:
+        _warn_repeats(runs.values())
+    key = cluster if isinstance(cluster, str) else None
+    text, _ = _compare(
+        runs, baseline=baseline, title=title, movers=movers, cluster=key, margin=margin, holm=holm
+    )
+    return text
+
+
+def _compare(
+    runs: Mapping[str, Report],
+    *,
+    baseline: str | None,
+    title: str,
+    movers: int = 5,
+    cluster: str | None = None,
+    margin: float | None = None,
+    holm: bool = False,
+) -> tuple[str, list[Delta]]:
+    """The markdown and the deltas behind it, so an exit code can't disagree with it."""
     if not runs:
         raise ValueError("no runs to compare")
+    if margin is not None and not margin >= 0:
+        raise ValueError(f"margin is how much worse is acceptable, 0 or more, got {margin}")
     names = list(runs)
     baseline = baseline or names[0]
     if baseline not in runs:
@@ -143,7 +291,7 @@ def compare_runs(
 
     rows = []
     for name, report in runs.items():
-        interval = report.ci() if len(report.scored) > 1 else None
+        interval = _interval(report, cluster)
         rows.append(
             [
                 f"**{name}**" if name == baseline else name,
@@ -154,14 +302,22 @@ def compare_runs(
             ]
         )
     out += _table(["run", "samples", "not graded", "mean", "95% CI"], rows)
+    if cluster is not None:
+        out += ["", f"Intervals resample whole groups of samples by `{cluster}`."]
 
     others = [n for n in names if n != baseline]
-    deltas = [delta(base, runs[n], n, movers=movers) for n in others]
+    grouping: str | Literal[False] = cluster if cluster is not None else False
+    deltas = [delta(base, runs[n], n, movers=movers, cluster=grouping) for n in others]
     if deltas:
         out += ["", f"## Against {baseline}", ""]
         for d in deltas:
-            line = f"- **{d.name}** {_verdict(d)}. Better on {d.better}, worse on {d.worse}"
-            line += f" of {d.paired} shared samples."
+            line = f"- **{d.name}** {_verdict(d)}"
+            if margin is not None and d.comparison is not None:
+                line += _margin(d.comparison, margin, baseline)
+            line += f". Better on {d.better}, worse on {d.worse} of {d.paired} shared samples"
+            if d.clusters is not None:
+                line += f" in {d.clusters} group{'' if d.clusters == 1 else 's'}"
+            line += "."
             missing = []
             if d.only_here:
                 missing.append(f"{d.only_here} only in {d.name}")
@@ -175,6 +331,7 @@ def compare_runs(
     criteria = list(dict.fromkeys(cid for r in rates.values() for cid in r))
     if criteria:
         out += ["", "## Criteria", "", "Share of samples where the criterion came out ok.", ""]
+        marked = {n: _held_up(base, runs[n], criteria, cluster) for n in others} if holm else {}
         rows = []
         for cid in criteria:
             row = [cid]
@@ -185,9 +342,20 @@ def compare_runs(
                 if name != baseline and rate is not None and old is not None:
                     if abs(rate - old) >= NOTABLE:
                         text += f" ({rate - old:+.2f})"
+                if cid in marked.get(name, ()):
+                    text += " *"
                 row.append(text)
             rows.append(row)
         out += _table(["criterion", *names], rows)
+        if marked:
+            counted = f", counting each group by `{cluster}` once" if cluster is not None else ""
+            out += [
+                "",
+                f"A * marks a change from {baseline} that holds up on the samples both runs "
+                f"graded{counted}, by an exact sign test with Holm's correction over the "
+                "criteria at 0.05. The rates come from all of each run's samples, so a mark "
+                "and the change shown can disagree.",
+            ]
 
     shown = [d for d in deltas if d.moved]
     if shown:
@@ -198,4 +366,4 @@ def compare_runs(
             rows = [[sid, _num(old), _num(new), _signed(new - old)] for sid, old, new in d.moved]
             out += _table(["sample", baseline, d.name, "change"], rows)
             out.append("")
-    return "\n".join(out).rstrip() + "\n"
+    return "\n".join(out).rstrip() + "\n", deltas

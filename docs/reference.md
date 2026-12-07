@@ -74,6 +74,22 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.runs.compare_runs
 
+::: tessera.runs.delta
+
+## How sure
+
+::: tessera.metrics.bootstrap_ci
+
+::: tessera.metrics.paired_bootstrap
+
+::: tessera.metrics.Comparison
+
+::: tessera.metrics.sign_test
+
+::: tessera.metrics.holm
+
+::: tessera.metrics.ppi_mean
+
 ## Agents
 
 ::: tessera.agents.Trajectory

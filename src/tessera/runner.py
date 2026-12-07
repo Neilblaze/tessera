@@ -168,10 +168,19 @@ class Report(BaseModel):
         """
         return observe.summarise(s.usage for s in self.samples)
 
-    def ci(self, level: float = 0.95) -> Interval:
-        """Bootstrap interval for the mean score."""
+    def ci(self, level: float = 0.95, *, cluster: str | None = None) -> Interval:
+        """Bootstrap interval for the mean score.
+
+        ``cluster`` resamples whole groups of samples, for samples that come in
+        groups like repeated tries of a task or several questions on one document.
+        ``"id"`` groups the samples that share an id, and any other key groups them
+        by ``metadata[key]``.
+        """
         if not self.scored:
             raise ValueError("no graded samples")
+        if cluster is not None:
+            graded = [s for s in self.samples if s.score is not None]
+            return bootstrap_ci(self.scored, level=level, clusters=_groups_of(graded, cluster))
         return bootstrap_ci(self.scored, level=level)
 
     def summary(self) -> dict[str, Any]:
@@ -216,6 +225,19 @@ class Report(BaseModel):
             os.replace(temp, target)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def _groups_of(samples: Iterable[SampleResult], key: str) -> list[str]:
+    """The group of each sample, its id for ``"id"`` and ``metadata[key]`` otherwise."""
+    out = []
+    for sample in samples:
+        if key == "id":
+            out.append(sample.id)
+        elif key in sample.metadata:
+            out.append(str(sample.metadata[key]))
+        else:
+            raise ValueError(f"sample {sample.id!r} has no {key!r} in its metadata")
+    return out
 
 
 def _replaceable(target: Path) -> bool:

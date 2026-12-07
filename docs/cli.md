@@ -54,12 +54,22 @@ tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
 
 `report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs.
 
+Samples that come in groups, like several tries of each task or several questions about one document, aren't independent, and counting them as if they were makes every interval too narrow. `--cluster KEY` resamples whole groups instead. `--cluster id` groups the tries that share a sample id, and any other key groups samples by that key in their metadata. The report then says how many groups the shared samples came in, and `--fail-if-worse` and `--no-worse-than` go by the grouped interval. With fewer than about 10 groups the interval is still a little narrow. When ids repeat and no grouping was asked for, `report` prints a note, since grouping by id becomes the default in 0.5. `--no-cluster` keeps each try separate, as now, without the note.
+
+`--fail-if-worse` fails only a run that is shown to be worse. `--no-worse-than 0.02` asks the stricter question: it exits with status 1 unless each run is shown to be at most 0.02 worse than the baseline, meaning the low end of the 95% interval for the gap stays above -0.02. A run with too few shared samples shows nothing, so it fails this gate, and stderr says which runs and why. The markdown says for each run whether it is within the margin. `--min-paired` applies alongside either gate.
+
+`--holm` marks with `*` the criteria whose pass rate changed in a way that holds up on the samples both runs graded, by an exact sign test corrected for the number of criteria with Holm's method. With `--cluster` each group counts once. The marks are for reading and never change the exit status.
+
+```bash
+tessera report old.jsonl new.jsonl --cluster task --no-worse-than 0.02 --holm
+```
+
 ## Exit status
 
 | Status | When |
 | --- | --- |
 | `0` | it ran and every gate you asked for passed |
-| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse` or `--min-paired`, or `lint` found warnings, or notes with `--strict` |
+| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than` or `--min-paired`, or `lint` found warnings, or notes with `--strict` |
 | `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
 
 Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.

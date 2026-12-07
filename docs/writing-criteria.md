@@ -76,4 +76,3 @@ note size keeps-it-short: how short is short? Give a number or use a length chec
 ```
 
 It exits with status 1 when there are warnings, or notes too with `--strict`, so it can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the same issues.
-

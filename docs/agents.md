@@ -117,4 +117,3 @@ reply = await check.run(tool_call.function.arguments)
 ```
 
 Small agents will call a check like this over and over, so each run gets `max_calls` checks, three by default, and after that the tool tells the agent to answer. Call `check.reset()` between runs. The agent sees the criteria it failed, which is the point, so grade the final answer with more than the same rubric.
-

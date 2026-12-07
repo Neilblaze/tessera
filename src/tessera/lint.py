@@ -223,7 +223,14 @@ def lint_ids(rubric: RubricSource, *, against: RubricSource | None = None) -> li
                 said = f"the id {meant!r} is given twice"
                 why = "Give each criterion its own id"
             else:
-                said = f"it is given the id {meant!r}, which criterion {holder} gets from its text"
+                # the holder's id came from its text, or from a collision of its own
+                from_text = (
+                    holder is not None
+                    and given[holder - 1] is None
+                    and slugify(criteria[holder - 1].requirement) == meant
+                )
+                got = "gets from its text" if from_text else "already has"
+                said = f"it is given the id {meant!r}, which criterion {holder} {got}"
                 why = "Give it an id no other criterion has"
             message = f"{said}, so it is {c.id!r} only because it comes later. {why}"
             issues.append(Issue(c.id, "warning", "id-collision", message))

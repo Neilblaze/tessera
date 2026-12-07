@@ -6,8 +6,10 @@ import sys
 import types
 
 import pytest
+import yaml
 
-from tessera import FunctionJudge
+import tessera.server
+from tessera import FunctionJudge, PerCriterion, presets
 from tessera.server import (
     TOOL_HINTS,
     build_server,
@@ -146,6 +148,72 @@ async def test_a_refused_call_says_why(monkeypatch):
     assert said == REFUSED
 
 
+# refusals that 0.4.1 raised as a KeyError, a yaml error and a TypeError
+
+BAD_YAML = "- a\n- b: ["
+DOCUMENTS = {"response": "The sky is green.", "documents": ["The sky is blue."]}
+
+
+@pytest.fixture
+def decision_judge(monkeypatch):
+    monkeypatch.delenv("TESSERA_MCP_JUDGES", raising=False)
+    monkeypatch.setenv("TESSERA_JUDGE", "laya:auto")
+
+
+def refused_calls():
+    """Each refused call as (tool, arguments, text), the text from where it starts."""
+    with pytest.raises(KeyError) as missing:
+        presets.text("preset:nosuch")
+    with pytest.raises(yaml.YAMLError) as broken:
+        yaml.safe_load(BAD_YAML)
+    with pytest.raises(TypeError) as chat_only:
+        PerCriterion(pick_judge(None))
+    return [
+        ("grade", {"rubric": "preset:nosuch", "response": "hi"}, str(missing.value)),
+        ("compare", {"a": "x", "b": "y", "rubric": "preset:nosuch"}, str(missing.value)),
+        ("grade", {"rubric": BAD_YAML, "response": "hi"}, str(broken.value)),
+        ("compare", {"a": "x", "b": "y"}, str(chat_only.value)),
+        ("check_grounding", DOCUMENTS, str(chat_only.value)),
+    ]
+
+
+async def test_refusals_keep_their_type_and_text(decision_judge):
+    _, (_, _, no_preset), (_, _, bad_yaml), (_, _, no_text), _ = refused_calls()
+    assert no_preset.startswith("\"no preset called 'nosuch'")
+    assert no_text == (
+        "auto is a decision model and writes no text, grade with Decision instead of PerCriterion"
+    )
+    for kind in (ValueError, KeyError):
+        with pytest.raises(kind) as raised:
+            load_rubric("preset:nosuch")
+        assert str(raised.value) == no_preset
+    for kind in (ValueError, yaml.YAMLError):
+        with pytest.raises(kind) as raised:
+            load_rubric(BAD_YAML)
+        assert str(raised.value) == bad_yaml
+    for kind in (ValueError, TypeError):
+        with pytest.raises(kind) as raised:
+            await compare("x", "y")
+        assert str(raised.value) == no_text
+        with pytest.raises(kind) as raised:
+            await check_grounding(**DOCUMENTS)
+        assert str(raised.value) == no_text
+
+
+async def test_refusals_say_why_on_the_installed_mcp(decision_judge):
+    pytest.importorskip("mcp")
+    server = build_server()
+    for tool, args, text in refused_calls():
+        try:
+            found = await server.call_tool(tool, args)
+        except Exception as exc:
+            said = str(exc)
+        else:
+            assert getattr(found, "is_error", False) or getattr(found, "isError", False)
+            said = " ".join(c.text for c in found.content)
+        assert said == f"Error executing tool {tool}: {text}"
+
+
 def fake_mcp_2(monkeypatch):
     """Modules shaped like mcp 2, where FastMCP is gone and MCPServer takes its place."""
 
@@ -190,6 +258,24 @@ async def test_server_runs_on_mcp_2(monkeypatch):
     assert (await grade_tool(CHECKS_ONLY, "hi"))["score"] == 1.0
 
 
+async def test_refusals_say_why_on_mcp_2(decision_judge, monkeypatch):
+    found = refused_calls()
+    _, tool_error = fake_mcp_2(monkeypatch)
+    tools = build_server().tools
+    for tool, args, text in found:
+        with pytest.raises(tool_error) as raised:
+            await tools[tool][0](**args)
+        assert str(raised.value) == text
+
+    # anything else the server didn't mean still shows the caller no text
+    async def broken(*args, **kwargs):
+        raise KeyError("internal")
+
+    monkeypatch.setattr(tessera.server, "grade", broken)
+    with pytest.raises(KeyError):
+        await tools["grade"][0](CHECKS_ONLY, "hi")
+
+
 def test_no_mcp_at_all(monkeypatch):
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", None)
     monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
@@ -197,10 +283,13 @@ def test_no_mcp_at_all(monkeypatch):
         build_server()
 
 
-async def test_server_over_stdio():
+async def test_server_over_stdio(decision_judge):
     pytest.importorskip("mcp")
+    calls = refused_calls()
     env = {k: v for k, v in os.environ.items() if not k.startswith("TESSERA_")}
     env["TESSERA_JUDGE"] = "ollama:qwen3:4b"
+    # a call may name this decision model, which compare and grounding refuse
+    env["TESSERA_MCP_JUDGES"] = "laya:auto"
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -243,6 +332,12 @@ async def test_server_over_stdio():
         args = {"rubric": CHECKS_ONLY, "response": "hi"}
         graded = await ask(4, "tools/call", {"name": "grade", "arguments": args})
         assert json.loads(graded["content"][0]["text"])["score"] == 1.0
+        for n, (tool, args, text) in enumerate(calls, start=5):
+            if tool != "grade":
+                args = {**args, "judge": "laya:auto"}
+            refused = await ask(n, "tools/call", {"name": tool, "arguments": args})
+            assert refused["isError"] is True
+            assert refused["content"][0]["text"] == f"Error executing tool {tool}: {text}"
     finally:
         proc.stdin.close()
         try:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import ValidationError
+from pydantic_core import ErrorDetails
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -159,7 +160,12 @@ def _criterion(item: Any, where: str, extra_tags: tuple[str, ...] = ()) -> Crite
         return Criterion(**fields)
     except ValidationError as exc:
         problems = "; ".join(
-            f"{'.'.join(str(p) for p in e['loc']) or 'value'} {e['msg'].lower()}"
-            for e in exc.errors()
+            f"{'.'.join(str(p) for p in e['loc']) or 'value'} {_message(e)}" for e in exc.errors()
         )
         raise RubricFormatError(f"{where} is invalid, {problems}") from exc
+
+
+def _message(error: ErrorDetails) -> str:
+    # pydantic's messages read lower case, as they always have. the one for a plugin
+    # check keeps its case, since it can name an env variable or an exception
+    return error["msg"] if error["type"] == "check_plugin" else error["msg"].lower()

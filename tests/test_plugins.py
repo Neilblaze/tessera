@@ -1,4 +1,6 @@
+import hashlib
 import importlib.metadata
+import json
 import logging
 import sys
 import textwrap
@@ -6,7 +8,7 @@ import warnings
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from tessera import (
     Criterion,
@@ -20,7 +22,7 @@ from tessera import (
     presets,
 )
 from tessera.cache import Cache, CachedJudge
-from tessera.checks import BaseCheck, Check, Contains, Outcome
+from tessera.checks import BaseCheck, Check, Contains, Length, Outcome
 from tessera.cli import build_parser, make_grader
 from tessera.graders.base import grade_checks
 from tessera.judges import Ollama, Provider, decision_model, from_spec
@@ -291,6 +293,108 @@ def test_the_criterion_schema_is_the_one_0_4_1_had():
         new = Criterion.model_json_schema(mode=mode)
         assert new["properties"]["check"] == old["properties"]["check"]
         assert {k: v for k, v in new["$defs"].items() if k != "Scale"} == old["$defs"]
+
+
+# sha256 of each preset's model_dump_json and to_dict, as 0.4.1 gave them
+PRESET_DUMPS = {
+    "agent-run": "39f52f529751ba79e7b921402cc427cf8d3d9134af6257c5108a691263fc4046",
+    "code-answer": "baf936a4c2a4da0e391dfd583c80d0c2fdead93143bc96667e5892b31a2bfcbf",
+    "instruction-following": "581c8a39a93d632d6d91f5b9d20373de10149cb6660f639cd7668f166968f5c1",
+    "rag-answer": "aafff771026ac460abb09d0d50c7b58a20b12539fa8a63e3fd344b2a11d3b261",
+    "refusal": "abe109ff572577e40f7dd59c94a3bfbaefb464205a2c9f85abe84ee8382ee974",
+    "summary": "a62c790aaacc4c5ca5a02bae51a6893bd77b8f966ba1298fb6b89830c04b354c",
+    "support-reply": "a728cdc871ccfd53134d7cebf9d5a25e1056289c2ddeda149354ce6fbe601e24",
+}
+
+
+def test_presets_dump_as_in_0_4_1():
+    found = {}
+    for name in presets.names():
+        rubric = presets.load(name)
+        text = rubric.model_dump_json() + "\n" + json.dumps(rubric.to_dict(), sort_keys=True)
+        found[name] = hashlib.sha256(text.encode()).hexdigest()
+    assert found == PRESET_DUMPS
+
+
+class WordLimit(Length):
+    # a subclass of a built in check with a field of its own, which 0.4.1 left out of dumps
+    note: str = ""
+
+
+DUMP_OPTIONS = [
+    {},
+    {"mode": "json"},
+    {"exclude_none": True},
+    {"exclude_defaults": True},
+    {"exclude_unset": True},
+    {"by_alias": True},
+    {"round_trip": True},
+]
+
+
+def test_a_subclass_of_a_built_in_check_dumps_as_in_0_4_1():
+    mine = Criterion(check=WordLimit(unit="words", max=50, note="house style"))
+    plain = Criterion(check=Length(unit="words", max=50))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for options in DUMP_OPTIONS:
+            assert mine.model_dump(**options) == plain.model_dump(**options)
+        assert mine.model_dump_json() == plain.model_dump_json()
+        assert mine.model_dump(mode="json")["check"] == {
+            "type": "length",
+            "unit": "words",
+            "min": None,
+            "max": 50,
+        }
+        rubric = Rubric([mine, Criterion("Is polite")])
+        assert rubric.fingerprint() == (
+            "1c68573c3479e0ff4359783e10a7d0e0ed0fa0eaed13d0efb3eecea125ea4191"
+        )
+
+
+def test_plugin_checks_dump_their_own_fields(site):
+    class Tally(BaseCheck):
+        type: Literal["tally"] = "tally"
+        words: tuple[str, ...]
+        limit: int | None = None
+        label: str = Field("", alias="tag")
+
+        def run(self, response):
+            return Outcome(1.0)
+
+        def describe(self):
+            return "Counts " + ", ".join(self.words)
+
+    criterion = Criterion(check=Tally(words=("a", "b"), tag="x"))
+    full = {"type": "tally", "words": ("a", "b"), "limit": None, "label": "x"}
+    in_json = {**full, "words": ["a", "b"]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert criterion.model_dump()["check"] == full
+        assert criterion.model_dump(mode="json")["check"] == in_json
+        assert json.loads(criterion.model_dump_json())["check"] == in_json
+        assert criterion.model_dump(exclude_none=True)["check"] == {
+            "type": "tally",
+            "words": ("a", "b"),
+            "label": "x",
+        }
+        assert criterion.model_dump(exclude_defaults=True)["check"] == {
+            "words": ("a", "b"),
+            "label": "x",
+        }
+        assert criterion.model_dump(by_alias=True)["check"] == {
+            "type": "tally",
+            "words": ("a", "b"),
+            "limit": None,
+            "tag": "x",
+        }
+        assert criterion.model_dump(include={"check": {"type"}}) == {"check": {"type": "tally"}}
+        dumped = criterion.model_dump(mode="json", by_alias=True)
+    # and it loads back as it was once the type is a plugin
+    plugins.register(plugins.CHECKS, "tally", Tally)
+    assert Criterion.model_validate(dumped) == criterion
+    other = Criterion(check=Tally(words=("a", "b"), tag="y"))
+    assert Rubric([other]).fingerprint() != Rubric([criterion]).fingerprint()
 
 
 # built in names never reach the plugin machinery
@@ -580,14 +684,17 @@ def test_broken_check_plugins_say_why(site):
     )
     cases = {
         "mislabelled": "its type is 'other', it should be 'mislabelled'",
-        "notacheck": "not a subclass of tessera.checks.basecheck",
-        "shadow": "it is a built in check",
-        "gone": "attributeerror",
+        "notacheck": "not a subclass of tessera.checks.BaseCheck",
+        "shadow": "it is a built in check, Shadow",
+        "gone": "AttributeError: ",
     }
     for kind, reason in cases.items():
         with pytest.raises(RubricFormatError) as found:
             Rubric.from_dict({"criteria": [{"check": {"type": kind}}]})
-        assert f"check type '{kind}' is not available" in str(found.value)
+        # the case is kept, the names in it are class and exception names
+        assert f"criterion 0 is invalid, value check type '{kind}' is not available, " in str(
+            found.value
+        )
         assert reason in str(found.value)
     assert isinstance(Criterion(check={"type": "contains", "text": "x"}).check, Contains)
 
@@ -598,8 +705,13 @@ def test_broken_check_plugins_say_why(site):
 async def test_mcp_rubrics_use_plugin_checks_only_when_listed(site, monkeypatch):
     acme_checks(site, wordlist="acme_checks:WordList")
     text = "criteria:\n  - check: {type: wordlist, words: [thanks]}\n"
-    with pytest.raises(RubricFormatError, match="list it in tessera_mcp_checks"):
+    with pytest.raises(RubricFormatError) as refused:
         load_rubric(text)
+    # the env variable as it has to be set
+    assert str(refused.value) == (
+        "criterion 0 is invalid, value check type 'wordlist' is not available, the plugin "
+        "'wordlist' isn't allowed here, list it in TESSERA_MCP_CHECKS to allow it"
+    )
     assert "acme_checks" not in sys.modules
     # a typo reads as it always did
     with pytest.raises(RubricFormatError, match="does not match any of the expected tags"):

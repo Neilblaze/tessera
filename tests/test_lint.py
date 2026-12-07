@@ -131,6 +131,25 @@ def test_given_ids_that_collide():
     assert "is given twice" in issues[0].message
 
 
+def test_a_given_id_another_criterion_got_from_a_collision():
+    # the second criterion's text gives is-polite, it is is-polite-2 only by coming later
+    rubric = ["Is polite", "Is polite", {"id": "is-polite-2", "requirement": "Uses names"}]
+    issues = [i for i in lint_ids(rubric) if i.criterion == "is-polite-2-2"]
+    assert found(issues) == [("warning", "id-collision", "is-polite-2-2")]
+    assert issues[0].message == (
+        "it is given the id 'is-polite-2', which criterion 2 already has, so it is "
+        "'is-polite-2-2' only because it comes later. Give it an id no other criterion has"
+    )
+    # given ids that collide name no text either
+    rubric = [
+        {"id": "same", "requirement": "a"},
+        {"id": "same", "requirement": "b"},
+        {"id": "same-2", "requirement": "c"},
+    ]
+    issues = [i for i in lint_ids(rubric) if i.criterion == "same-2-2"]
+    assert "which criterion 2 already has" in issues[0].message
+
+
 def test_written_ids_get_no_note():
     assert lint_ids([{"requirement": "Is short", "id": "short"}]) == []
     issues = lint_ids(["Is short"])

@@ -34,7 +34,7 @@ import yaml
 from tessera import plugins, presets
 from tessera.errors import TesseraError
 from tessera.grounding import GroundingChecker, sentences
-from tessera.judges import Judge, decision_model, from_spec, is_decision_spec
+from tessera.judges import Judge, decision_model, from_spec, is_decision_spec, judge_kind
 from tessera.judges.spec import built_in_providers, parse_spec
 from tessera.pairwise import Pairwise
 from tessera.profiles import tune
@@ -112,6 +112,34 @@ def _check_chars(*texts: str | None) -> None:
     _within("TESSERA_MCP_MAX_CHARS", sum(len(t) for t in texts if t), "the text to grade")
 
 
+# refusals that 0.4.1 raised as other errors. each is a ValueError, so mcp 2 shows the
+# caller why, and still the type it was, for code that catches that. the text is the same
+
+
+class _NoPreset(ValueError, KeyError):
+    # the text as given, a KeyError would quote it once more
+    __str__ = Exception.__str__
+
+
+class _BadYAML(ValueError, yaml.YAMLError):
+    pass
+
+
+class _WritesNoText(ValueError, TypeError):
+    pass
+
+
+def _writes_text(judge: Judge) -> Judge:
+    """``judge``, refused if it is a decision model, which compare and grounding can't use."""
+    if judge_kind(judge) == "decision":
+        # what PerCriterion would refuse it with
+        raise _WritesNoText(
+            f"{judge.name} is a decision model and writes no text, grade with "
+            "Decision instead of PerCriterion"
+        )
+    return judge
+
+
 def load_rubric(spec: str) -> Rubric:
     """A rubric from a preset name, a rubric file path, or YAML or JSON text.
 
@@ -126,7 +154,11 @@ def load_rubric(spec: str) -> Rubric:
 def _read_rubric(spec: str) -> Rubric:
     spec = spec.strip()
     if spec.startswith("preset:"):
-        return Rubric.load(spec)
+        try:
+            text = presets.text(spec)
+        except KeyError as exc:
+            raise _NoPreset(str(exc)) from exc
+        return Rubric.from_yaml(text)
     if spec in presets.names():
         return presets.load(spec)
     if "\n" not in spec and Path(spec).suffix.lower() in _SUFFIXES:
@@ -134,7 +166,10 @@ def _read_rubric(spec: str) -> Rubric:
         if not path.is_file():
             raise ValueError(f"no rubric file at {path}")
         return Rubric.load(path)
-    data = yaml.safe_load(spec)
+    try:
+        data = yaml.safe_load(spec)
+    except yaml.YAMLError as exc:
+        raise _BadYAML(str(exc)) from exc
     if isinstance(data, str):
         # one line of text is one criterion
         return Rubric([data])
@@ -261,7 +296,9 @@ async def compare(
     criteria = load_rubric(rubric) if rubric else None
     if criteria is not None:
         _within("TESSERA_MCP_MAX_CRITERIA", len(criteria), "the number of criteria")
-    found = await Pairwise(pick_judge(judge)).compare(a, b, query=query, rubric=criteria)
+    found = await Pairwise(_writes_text(pick_judge(judge))).compare(
+        a, b, query=query, rubric=criteria
+    )
     return {
         "winner": found.winner,
         "preference": round(found.preference, 4),
@@ -275,7 +312,7 @@ async def check_grounding(
 ) -> dict[str, Any]:
     _check_chars(response, *documents)
     _within("TESSERA_MCP_MAX_CLAIMS", len(sentences(response)), "the number of sentences")
-    found = await GroundingChecker(pick_judge(judge)).check(response, documents)
+    found = await GroundingChecker(_writes_text(pick_judge(judge))).check(response, documents)
     return {
         "score": round(found.score, 4),
         "unsupported": found.unsupported,

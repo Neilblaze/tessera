@@ -12,9 +12,11 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializeAsAny,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     TypeAdapter,
     ValidatorFunctionWrapHandler,
+    WrapSerializer,
     WrapValidator,
     field_validator,
     model_validator,
@@ -93,6 +95,27 @@ def _keep_plugin_check(value: Any, handler: ValidatorFunctionWrapHandler) -> Any
     return value if is_plugin_check(value) else handler(value)
 
 
+def _dump_check(value: Any, handler: SerializerFunctionWrapHandler, info: SerializationInfo):  # type: ignore[no-untyped-def]
+    # no return type, so the json schemas stay the check union's.
+    # any check but a plugin's dumps as its declared type, as in 0.4.1, so a subclass
+    # of a built in check dumps as that check
+    if not is_plugin_check(value):
+        return handler(value)
+    # a plugin's check isn't in the union, so it dumps its own fields with the same options
+    return value.model_dump(
+        mode=info.mode,
+        include=info.include,
+        exclude=info.exclude,
+        context=info.context,
+        by_alias=info.by_alias,
+        exclude_unset=info.exclude_unset,
+        exclude_defaults=info.exclude_defaults,
+        exclude_none=info.exclude_none,
+        round_trip=info.round_trip,
+        serialize_as_any=info.serialize_as_any,
+    )
+
+
 class Criterion(BaseModel):
     """One requirement with a weight.
 
@@ -118,7 +141,9 @@ class Criterion(BaseModel):
     scale: Scale | None = None
     critical: bool = False
     allow_na: bool = False
-    check: Annotated[SerializeAsAny[Check] | None, WrapValidator(_keep_plugin_check)] = None
+    check: Annotated[
+        Check | None, WrapValidator(_keep_plugin_check), WrapSerializer(_dump_check)
+    ] = None
     section: str | None = None
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:

@@ -58,6 +58,27 @@ def test_bad_rubrics_say_what_is_wrong(text, message):
         Rubric.from_yaml(text)
 
 
+@pytest.mark.parametrize(
+    ("criterion", "message"),
+    [
+        ({"requirement": "x", "wieght": 2}, "wieght extra inputs are not permitted"),
+        (
+            {"requirement": "x", "weight": "heavy"},
+            "weight input should be a valid number, unable to parse string as a number",
+        ),
+        (
+            {"check": {"type": "length", "max": "ten"}},
+            "length.max input should be a valid integer, unable to parse string as an integer",
+        ),
+    ],
+)
+def test_criterion_errors_read_as_in_0_4_1(criterion, message):
+    # pydantic's messages in lower case, word for word
+    with pytest.raises(RubricFormatError) as found:
+        Rubric.from_dict({"criteria": [criterion]})
+    assert str(found.value) == f"criterion 0 is invalid, {message}"
+
+
 def test_unknown_extension(tmp_path):
     path = tmp_path / "rubric.txt"
     path.write_text("- x")

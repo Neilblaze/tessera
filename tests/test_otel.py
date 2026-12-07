@@ -1,6 +1,12 @@
 import json
+import logging
+import warnings
 
+import pytest
+
+from tessera.agents import otel
 from tessera.agents.otel import from_otel, load_otel, spans_of
+from tessera.agents.swarm import swarm_stats
 
 
 def attr(key, value):
@@ -154,3 +160,364 @@ def test_load_splits_traces(tmp_path):
     single = tmp_path / "one.json"
     single.write_text(json.dumps(TRACE))
     assert load_otel(str(single)).answer == "4C and rain."
+
+
+@pytest.fixture(autouse=True)
+def fresh_warning():
+    otel._warned = False
+    yield
+    otel._warned = False
+
+
+def message(role, text=None, calls=(), answers=()):
+    parts = [{"type": "text", "content": text}] if text is not None else []
+    parts += [{"type": "tool_call", "id": i, "name": n, "arguments": {}} for i, n in calls]
+    parts += [{"type": "tool_call_response", "id": i, "response": r} for i, r in answers]
+    return {"role": role, "parts": parts}
+
+
+def chat(sid, start, inputs, outputs, *, parent=None, agent=None, trace="t1"):
+    attrs = {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": json.dumps(inputs),
+        "gen_ai.output.messages": json.dumps(outputs),
+    }
+    if agent:
+        attrs["gen_ai.agent.name"] = agent
+    return span(sid, parent, "chat m", start, attrs, trace=trace)
+
+
+def tool(sid, start, call_id, name, result, *, parent=None, end=None):
+    out = span(
+        sid,
+        parent,
+        f"execute_tool {name}",
+        start,
+        {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": name,
+            "gen_ai.tool.call.id": call_id,
+            "gen_ai.tool.call.result": result,
+        },
+    )
+    if end:
+        out["endTimeUnixNano"] = str(end)
+    return out
+
+
+def roles(t):
+    return [f"{s.role}:{s.content}" if s.content else s.role for s in t.steps]
+
+
+U1 = message("user", "find flights")
+U2 = message("user", "book the cheapest")
+A1 = message("assistant", calls=[("c1", "search")])
+T1 = message("tool", answers=[("c1", "3 flights")])
+A2 = message("assistant", "found 3")
+A3 = message("assistant", calls=[("c2", "book")])
+T2 = message("tool", answers=[("c2", "booked")])
+
+# the framework keeps only the last three messages of the history
+SLIDING = [
+    chat("1", 10, [U1], [A1]),
+    tool("2", 20, "c1", "search", "3 flights"),
+    chat("3", 30, [U1, A1, T1], [A2]),
+    chat("4", 40, [T1, A2, U2], [A3]),
+    tool("5", 50, "c2", "book", "booked"),
+    chat("6", 60, [U2, A3, T2], [message("assistant", "done")]),
+]
+
+
+def test_suffix_keeps_a_user_turn_a_trimmed_history_hides():
+    t = from_otel(SLIDING, turns="suffix")
+    assert roles(t) == [
+        "user:find flights",
+        "assistant",
+        "tool:3 flights",
+        "assistant:found 3",
+        "user:book the cheapest",
+        "assistant",
+        "tool:booked",
+        "assistant:done",
+    ]
+    assert from_otel(SLIDING, turns="count").question == "find flights"
+    assert "user:book the cheapest" not in roles(from_otel(SLIDING, turns="count"))
+
+
+def test_count_warns_once_when_suffix_would_differ():
+    with pytest.warns(FutureWarning, match="turns='suffix'"):
+        from_otel(SLIDING)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        from_otel(SLIDING)
+        otel._warned = False
+        from_otel(SLIDING, turns="count")
+        # a trace both read the same way says nothing
+        from_otel(TRACE)
+
+
+def test_suffix_reads_tool_results_from_the_next_call():
+    failed = message("tool", answers=[("c1", "Error: timeout")])
+    spans = [chat("1", 10, [U1], [A1]), chat("2", 20, [U1, A1, failed], [A2])]
+    t = from_otel(spans, turns="suffix")
+    assert roles(t) == [
+        "user:find flights",
+        "assistant",
+        "tool:Error: timeout",
+        "assistant:found 3",
+    ]
+    assert t.steps[2].tool_call_id == "c1"
+    assert t.steps[2].name == "search"
+
+
+def test_suffix_follows_each_agent():
+    ask = message("assistant", calls=[("c9", "researcher")])
+    spans = [
+        span("r", None, "invoke_agent planner", 1, {"gen_ai.agent.name": "planner"}),
+        chat("1", 10, [U1], [ask], parent="r"),
+        tool("2", 20, "c9", "researcher", "3 flights found", parent="r", end=90),
+        span("s", "2", "invoke_agent researcher", 21, {"gen_ai.agent.name": "researcher"}),
+        chat("3", 30, [message("user", "search OSL")], [A1], parent="s"),
+        tool("4", 40, "c1", "search", "3 flights", parent="s"),
+        chat("5", 50, [message("user", "search OSL"), A1, T1], [A2], parent="s"),
+        chat("6", 95, [U1, ask, message("tool", answers=[("c9", "found")])], [A2], parent="r"),
+    ]
+    t = from_otel(spans, turns="suffix")
+    assert [(s.role, s.agent) for s in t.steps] == [
+        ("user", None),
+        ("assistant", "planner"),
+        ("user", None),
+        ("assistant", "researcher"),
+        ("tool", "researcher"),
+        ("assistant", "researcher"),
+        # the sub-agent's answer comes back once it's done
+        ("tool", "planner"),
+        ("assistant", "planner"),
+    ]
+    assert t.steps[2].content == "search OSL"
+
+
+def test_suffix_does_not_repeat_a_handed_over_history():
+    handoff = message("assistant", calls=[("h1", "transfer_to_booker")])
+    spans = [
+        chat("1", 10, [U1], [handoff], agent="triage"),
+        tool("2", 20, "h1", "transfer_to_booker", "ok"),
+        chat("3", 30, [U1, handoff, message("tool", answers=[("h1", "ok")])], [A2], agent="booker"),
+    ]
+    t = from_otel(spans, turns="suffix")
+    assert [s.role for s in t.steps] == ["user", "assistant", "tool", "assistant"]
+    assert t.agents() == ["triage", "booker"]
+
+
+def test_suffix_keeps_a_repeated_message():
+    more = message("user", "continue")
+    said = message("assistant", "more")
+    spans = [
+        chat("1", 10, [U1], [A2]),
+        chat("2", 20, [U1, A2, more], [said]),
+        chat("3", 30, [U1, A2, more, said, more], [message("assistant", "the rest")]),
+    ]
+    t = from_otel(spans, turns="suffix")
+    assert [s.content for s in t.steps if s.role == "user"] == ["find flights", "continue"] + [
+        "continue"
+    ]
+
+
+def test_suffix_refuses_several_traces():
+    spans = [chat("1", 10, [U1], [A2]), chat("2", 20, [U2], [A2], trace="t2")]
+    with pytest.raises(ValueError, match="2 traces"):
+        from_otel(spans, turns="suffix")
+    with pytest.raises(ValueError, match="count or suffix"):
+        from_otel(spans, turns="tail")  # type: ignore[arg-type]
+
+
+def test_steps_keep_ids_usage_and_time():
+    timed = span(
+        "b",
+        None,
+        "chat qwen3",
+        1_000_000,
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": "qwen3:4b",
+            "gen_ai.usage.input_tokens": 120,
+            "gen_ai.usage.output_tokens": 30,
+            "gen_ai.input.messages": USER,
+            "gen_ai.output.messages": ANSWER,
+        },
+    )
+    timed["endTimeUnixNano"] = str(251_000_000)
+    t = from_otel([timed])
+    meta = t.steps[1].metadata
+    assert meta == {
+        "span_id": "b",
+        "trace_id": "t1",
+        "latency_ms": 250.0,
+        "model": "qwen3:4b",
+        "input_tokens": 120,
+        "output_tokens": 30,
+    }
+    assert t.steps[0].metadata == {"span_id": "b", "trace_id": "t1"}
+    assert t.metadata["trace_id"] == "t1"
+    assert swarm_stats(t).tokens == 150
+
+
+SDK = """{
+    "name": "chat qwen3",
+    "context": {"trace_id": "0xabc", "span_id": "0x01", "trace_state": "[]"},
+    "kind": "SpanKind.INTERNAL",
+    "parent_id": "0x00",
+    "start_time": "2026-12-07T18:23:11.403810Z",
+    "end_time": "2026-12-07T18:23:11.453810Z",
+    "status": {"status_code": "UNSET"},
+    "attributes": {"gen_ai.operation.name": "chat", "gen_ai.usage.input_tokens": 12},
+    "events": [
+        {"name": "gen_ai.content.prompt", "timestamp": "2026-12-07T18:23:11.403825Z",
+         "attributes": {"gen_ai.prompt": "[{\\"role\\": \\"user\\", \\"content\\": \\"hi\\"}]"}},
+        {"name": "gen_ai.content.completion", "timestamp": "2026-12-07T18:23:11.403833Z",
+         "attributes": {"gen_ai.completion":
+            "[{\\"role\\": \\"assistant\\", \\"content\\": \\"hello\\"}]"}}
+    ],
+    "links": [],
+    "resource": {"attributes": {"service.name": "x"}, "schema_url": ""}
+}
+{
+    "name": "execute_tool lookup",
+    "context": {"trace_id": "0xabc", "span_id": "0x02", "trace_state": "[]"},
+    "parent_id": "0x00",
+    "start_time": "2026-12-07T18:23:11.503810123Z",
+    "end_time": "2026-12-07T18:23:11.513810123Z",
+    "status": {"status_code": "ERROR", "description": "boom"},
+    "attributes": {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "lookup"},
+    "events": []
+}
+{
+    "name": "invoke_agent helper",
+    "context": {"trace_id": "0xabc", "span_id": "0x00", "trace_state": "[]"},
+    "parent_id": null,
+    "start_time": "2026-12-07T18:23:11.400000Z",
+    "end_time": "2026-12-07T18:23:11.600000Z",
+    "status": {"status_code": "UNSET"},
+    "attributes": {"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "helper"},
+    "events": []
+}
+"""
+
+
+def test_sdk_console_output(tmp_path):
+    path = tmp_path / "spans.txt"
+    path.write_text(SDK)
+    t = load_otel(str(path))
+    assert roles(t) == ["user:hi", "assistant:hello", "tool"]
+    assert t.agents() == ["helper"]
+    assert t.steps[2].error == "boom"
+    assert t.steps[1].metadata["latency_ms"] == 50.0
+    assert t.steps[1].metadata["input_tokens"] == 12
+    assert t.steps[2].metadata["latency_ms"] == 10.0
+    assert t.metadata["trace_id"] == "0xabc"
+
+
+def test_collector_jsonl(tmp_path):
+    spans = TRACE["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    lines = [json.dumps(otlp(spans[:2])), json.dumps(otlp(spans[2:]))]
+    path = tmp_path / "traces.jsonl"
+    path.write_text("\n".join(lines) + "\n")
+    assert roles(load_otel(str(path))) == roles(from_otel(TRACE))
+    other = span("z", None, "chat x", 9, {"gen_ai.operation.name": "chat"}, trace="t2")
+    path.write_text("\n".join([*lines, json.dumps(otlp([other]))]))
+    assert len(load_otel(str(path))) == 2
+
+
+def test_span_events():
+    choice = json.dumps({"index": 0, "message": {"content": "4C and rain."}})
+    spans = [
+        {
+            "spanId": "x",
+            "name": "chat qwen3",
+            "start_time": 1,
+            "attributes": {"gen_ai.operation.name": "chat"},
+            "events": [
+                {"name": "gen_ai.system.message", "attributes": {"content": "be brief"}},
+                {"name": "gen_ai.user.message", "attributes": {"content": "Weather in Oslo?"}},
+                {
+                    "name": "gen_ai.choice",
+                    "attributes": {"gen_ai.event.content": choice},
+                },
+            ],
+        }
+    ]
+    t = from_otel(spans)
+    assert roles(t) == ["user:Weather in Oslo?", "assistant:4C and rain."]
+    details = {
+        "spanId": "y",
+        "name": "chat qwen3",
+        "start_time": 1,
+        "attributes": {"gen_ai.operation.name": "chat"},
+        "events": [
+            {
+                "name": "gen_ai.client.inference.operation.details",
+                "attributes": {"gen_ai.input.messages": USER, "gen_ai.output.messages": ANSWER},
+            }
+        ],
+    }
+    assert roles(from_otel([details])) == ["user:Weather in Oslo?", "assistant:4C and rain."]
+
+
+def test_openinference_spans():
+    spans = [
+        {
+            "spanId": "a",
+            "name": "Agent",
+            "start_time": 1,
+            "attributes": {"openinference.span.kind": "AGENT", "agent.name": "forecaster"},
+        },
+        {
+            "spanId": "b",
+            "parentSpanId": "a",
+            "name": "ChatCompletion",
+            "start_time": 2,
+            "attributes": {
+                "openinference.span.kind": "LLM",
+                "llm.model_name": "qwen3",
+                "llm.token_count.prompt": 40,
+                "llm.token_count.completion": 8,
+                "llm.input_messages.0.message.role": "system",
+                "llm.input_messages.0.message.content": "be brief",
+                "llm.input_messages.1.message.role": "user",
+                "llm.input_messages.1.message.contents.0.message_content.type": "text",
+                "llm.input_messages.1.message.contents.0.message_content.text": "Weather in Oslo?",
+                "llm.output_messages.0.message.role": "assistant",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.id": "c1",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "weather",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": (
+                    '{"city": "Oslo"}'
+                ),
+            },
+        },
+        {
+            "spanId": "c",
+            "parentSpanId": "a",
+            "name": "weather",
+            "start_time": 3,
+            "attributes": {
+                "openinference.span.kind": "TOOL",
+                "tool.name": "weather",
+                "tool.id": "c1",
+                "output.value": "4C, rain",
+            },
+        },
+    ]
+    t = from_otel(spans)
+    assert roles(t) == ["user:Weather in Oslo?", "assistant", "tool:4C, rain"]
+    assert t.tool_calls()[0].arguments == {"city": "Oslo"}
+    assert t.agents() == ["forecaster"]
+    assert t.steps[2].tool_call_id == "c1"
+    assert t.steps[1].metadata["input_tokens"] == 40
+    assert t.steps[1].metadata["model"] == "qwen3"
+
+
+def test_an_empty_run_is_logged(caplog):
+    with caplog.at_level(logging.WARNING, logger="tessera.agents"):
+        t = from_otel([{"spanId": "x", "name": "http get", "start_time": 1, "attributes": {}}])
+    assert not t.steps
+    assert "run is empty" in caplog.text

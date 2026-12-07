@@ -4,22 +4,59 @@ Many agent frameworks can export traces that follow the GenAI semantic conventio
 That is often the only record of a run in production, so it is worth being able to
 grade straight from it.
 
-Accepts an OTLP JSON export (``resourceSpans``), or a plain list of span dicts with
-``name``, ``attributes`` and the usual ids and timestamps. Message content comes from
-``gen_ai.input.messages`` and ``gen_ai.output.messages`` when present, and from the
-older indexed ``gen_ai.prompt.N`` and ``gen_ai.completion.N`` attributes otherwise.
+Accepts an OTLP JSON export (``resourceSpans``), the collector's file exporter output
+with one export per line, the Python SDK's ``span.to_json()`` and console exporter
+output, or a plain list of span dicts with ``name``, ``attributes`` and the usual ids
+and timestamps. Message content comes from ``gen_ai.input.messages`` and
+``gen_ai.output.messages`` when present, then from the older indexed
+``gen_ai.prompt.N`` and ``gen_ai.completion.N`` attributes, then from span events,
+and then from OpenInference's ``llm.input_messages`` and ``llm.output_messages``.
+
+Each step keeps the span and trace ids it came from in its metadata, the first
+reply of a model call its token counts and model, and steps the time their span took
+as ``latency_ms``.
+
+``turns`` decides how the conversation is put back together. Every model call
+repeats the history before it, so only part of its input is new. ``"count"``, the
+default until 0.5, counts user messages across the whole trace and takes the ones
+past the most seen so far, which misses a new user turn once a framework trims the
+history, a sub-agent's task, and tool results that only show up in the next call's
+input. ``"suffix"`` follows each agent's history as it grows and takes what was
+added since that agent's last call.
 """
 
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Iterable, Mapping
-from typing import Any
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Literal
 
-from tessera.agents.adapters import _output_text, text_of
-from tessera.agents.trajectory import Step, ToolCall, Trajectory
+from tessera import observe
+from tessera.agents.adapters import _chat_call, _output_text, text_of
+from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory
 
 Span = dict[str, Any]
+Turns = Literal["count", "suffix"]
+
+_log = observe.get_logger("agents")
+_warned = False
+
+_CHAT = ("chat", "text_completion", "generate_content")
+_ROLES: dict[str, Role] = {
+    "system": "system",
+    "developer": "system",
+    "user": "user",
+    "human": "user",
+    "assistant": "assistant",
+    "model": "assistant",
+    "ai": "assistant",
+    "tool": "tool",
+    "function": "tool",
+    "ipython": "tool",
+}
 
 
 def _value(raw: Any) -> Any:
@@ -46,17 +83,54 @@ def _attributes(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _nanos(value: Any) -> int:
+    """A timestamp as nanoseconds, from OTLP's integers or the SDK's ISO strings."""
+    if value is None or value == "":
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    text = text.replace("Z", "+00:00")
+    # fromisoformat before 3.11 takes at most six digits of a second
+    head, dot, rest = text.partition(".")
+    if dot:
+        digits = len(rest) - len(rest.lstrip("0123456789"))
+        rest = rest[: min(digits, 6)] + rest[digits:]
+        text = f"{head}.{rest}"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1_000_000) * 1000
+
+
+def _context(raw: Mapping[str, Any], key: str) -> Any:
+    context = raw.get("context")
+    return context.get(key) if isinstance(context, Mapping) else None
+
+
+def _span_id(raw: Mapping[str, Any]) -> Any:
+    return raw.get("spanId", raw.get("span_id")) or _context(raw, "span_id")
+
+
+def _trace_id(raw: Mapping[str, Any]) -> str:
+    found = raw.get("traceId", raw.get("trace_id")) or _context(raw, "trace_id")
+    return str(found) if found else ""
+
+
 def spans_of(data: Any) -> list[Span]:
     """Flatten an OTLP export or a span list into plain dicts sorted by start time."""
     raw: list[Mapping[str, Any]] = []
     if isinstance(data, Mapping) and "resourceSpans" in data:
-        for resource in data["resourceSpans"]:
-            for scope in resource.get(
-                "scopeSpans", resource.get("instrumentationLibrarySpans", [])
-            ):
-                raw.extend(scope.get("spans", []))
+        raw = list(_raw_spans(data))
     elif isinstance(data, Mapping) and "spans" in data:
         raw = list(data["spans"])
+    elif isinstance(data, Mapping) and "name" in data and "context" in data:
+        raw = [data]
     elif isinstance(data, list):
         raw = list(data)
     else:
@@ -65,15 +139,27 @@ def spans_of(data: Any) -> list[Span]:
     for s in raw:
         status = s.get("status") or {}
         code = status.get("code", status.get("status_code"))
-        failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR")
+        failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR", "StatusCode.ERROR")
+        message = status.get("message") or status.get("description")
+        parent = s.get("parentSpanId", s.get("parent_span_id", s.get("parent_id")))
         spans.append(
             {
-                "id": s.get("spanId", s.get("span_id")),
-                "parent": s.get("parentSpanId", s.get("parent_span_id")) or None,
+                "id": _span_id(s),
+                "parent": parent or None,
+                "trace": _trace_id(s),
                 "name": s.get("name", ""),
-                "start": int(s.get("startTimeUnixNano", s.get("start_time", 0)) or 0),
+                "start": _nanos(s.get("startTimeUnixNano", s.get("start_time", 0))),
+                "end": _nanos(s.get("endTimeUnixNano", s.get("end_time", 0))),
                 "attributes": _attributes(s.get("attributes")),
-                "error": (status.get("message") or "error") if failed else None,
+                "events": [
+                    {
+                        "name": str(e.get("name", "")),
+                        "attributes": _attributes(e.get("attributes")),
+                    }
+                    for e in s.get("events") or []
+                    if isinstance(e, Mapping)
+                ],
+                "error": (message or "error") if failed else None,
             }
         )
     spans.sort(key=lambda s: s["start"])
@@ -86,6 +172,8 @@ def _messages(value: Any) -> list[dict[str, Any]]:
             value = json.loads(value)
         except ValueError:
             return [{"role": "user", "parts": [{"type": "text", "content": value}]}]
+    if isinstance(value, Mapping):
+        value = [value]
     return [dict(m) for m in value if isinstance(m, Mapping)] if isinstance(value, list) else []
 
 
@@ -95,9 +183,9 @@ def _indexed(attrs: Mapping[str, Any], prefix: str) -> list[dict[str, Any]]:
     for key, value in attrs.items():
         if not key.startswith(prefix + "."):
             continue
-        index, _, field = key[len(prefix) + 1 :].partition(".")
-        if index.isdigit() and field:
-            found.setdefault(int(index), {})[field] = value
+        index, _, field_name = key[len(prefix) + 1 :].partition(".")
+        if index.isdigit() and field_name:
+            found.setdefault(int(index), {})[field_name] = value
     out = []
     for _, item in sorted(found.items()):
         calls = []
@@ -113,8 +201,173 @@ def _indexed(attrs: Mapping[str, Any], prefix: str) -> list[dict[str, Any]]:
             )
             n += 1
         parts: list[dict[str, Any]] = [{"type": "text", "content": item.get("content", "")}]
-        out.append({"role": item.get("role", "assistant"), "parts": parts + calls})
+        message = {"role": item.get("role", "assistant"), "parts": parts + calls}
+        if item.get("tool_call_id"):
+            message["tool_call_id"] = item["tool_call_id"]
+        out.append(message)
     return out
+
+
+def _as_parts(message: Mapping[str, Any]) -> dict[str, Any]:
+    """A chat completions style message in the semconv shape with typed parts."""
+    if "parts" in message:
+        return dict(message)
+    parts: list[dict[str, Any]] = []
+    text = text_of(message.get("content"))
+    refusal = message.get("refusal")
+    if not text and isinstance(refusal, str):
+        text = refusal
+    if text:
+        parts.append({"type": "text", "content": text})
+    for raw in message.get("tool_calls") or []:
+        if isinstance(raw, Mapping):
+            call = _chat_call(raw)
+            parts.append(
+                {"type": "tool_call", "name": call.name, "arguments": call.arguments, "id": call.id}
+            )
+    out: dict[str, Any] = {"role": message.get("role", "user"), "parts": parts}
+    if message.get("tool_call_id"):
+        out["tool_call_id"] = message["tool_call_id"]
+    return out
+
+
+def _openinference(attrs: Mapping[str, Any], prefix: str) -> list[dict[str, Any]]:
+    """OpenInference's ``llm.input_messages.0.message.role`` style."""
+    listed = attrs.get(prefix)
+    if isinstance(listed, list):
+        # some exports keep the messages as a list of nested or flat dicts
+        flat: dict[str, Any] = {}
+        for i, item in enumerate(listed):
+            if isinstance(item, Mapping):
+                for key, value in _flatten(item).items():
+                    flat[f"{prefix}.{i}.{key}"] = value
+        attrs = flat
+    found: dict[int, dict[str, Any]] = {}
+    for key, value in attrs.items():
+        if not key.startswith(prefix + "."):
+            continue
+        index, _, field_name = key[len(prefix) + 1 :].partition(".")
+        if index.isdigit() and field_name:
+            found.setdefault(int(index), {})[field_name] = value
+    out = []
+    for _, item in sorted(found.items()):
+        parts: list[dict[str, Any]] = []
+        if item.get("message.content"):
+            parts.append({"type": "text", "content": str(item["message.content"])})
+        j = 0
+        while any(k.startswith(f"message.contents.{j}.") for k in item):
+            text = item.get(f"message.contents.{j}.message_content.text")
+            if text:
+                parts.append({"type": "text", "content": str(text)})
+            j += 1
+        n = 0
+        while f"message.tool_calls.{n}.tool_call.function.name" in item:
+            head = f"message.tool_calls.{n}.tool_call"
+            parts.append(
+                {
+                    "type": "tool_call",
+                    "name": item[f"{head}.function.name"],
+                    "arguments": item.get(f"{head}.function.arguments"),
+                    "id": item.get(f"{head}.id"),
+                }
+            )
+            n += 1
+        message: dict[str, Any] = {"role": item.get("message.role", "user"), "parts": parts}
+        if item.get("message.tool_call_id"):
+            message["tool_call_id"] = item["message.tool_call_id"]
+        out.append(message)
+    return out
+
+
+def _flatten(item: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in item.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            out.update(_flatten(value, name + "."))
+        elif isinstance(value, list) and value and all(isinstance(v, Mapping) for v in value):
+            for i, sub in enumerate(value):
+                out.update(_flatten(sub, f"{name}.{i}."))
+        else:
+            out[name] = value
+    return out
+
+
+# span events from older versions of the conventions, and what role each carries
+_EVENT_ROLES = {
+    "gen_ai.system.message": "system",
+    "gen_ai.user.message": "user",
+    "gen_ai.assistant.message": "assistant",
+    "gen_ai.tool.message": "tool",
+}
+
+
+def _event_body(attrs: Mapping[str, Any]) -> dict[str, Any]:
+    body: dict[str, Any] = dict(attrs)
+    for key in ("gen_ai.event.content", "event.body", "body"):
+        value = attrs.get(key)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = {"content": value}
+        if isinstance(value, Mapping):
+            body.update(value)
+    for key in ("content", "tool_calls", "message"):
+        value = body.get(key)
+        if isinstance(value, str) and value[:1] in "[{":
+            try:
+                body[key] = json.loads(value)
+            except ValueError:
+                pass
+    return body
+
+
+def _event_messages(span: Span, side: Literal["input", "output"]) -> list[dict[str, Any]]:
+    """Messages carried by span events rather than attributes."""
+    out: list[dict[str, Any]] = []
+    for event in span["events"]:
+        name = event["name"]
+        attrs = event["attributes"]
+        if name == "gen_ai.client.inference.operation.details":
+            out.extend(_messages(attrs.get(f"gen_ai.{side}.messages")))
+        elif side == "input" and name == "gen_ai.content.prompt":
+            out.extend(_as_parts(m) for m in _messages(attrs.get("gen_ai.prompt")))
+        elif side == "output" and name == "gen_ai.content.completion":
+            out.extend(_as_parts(m) for m in _messages(attrs.get("gen_ai.completion")))
+        elif side == "input" and name in _EVENT_ROLES:
+            body = _event_body(attrs)
+            body.setdefault("role", _EVENT_ROLES[name])
+            if name == "gen_ai.tool.message" and body.get("id"):
+                body.setdefault("tool_call_id", body["id"])
+            out.append(_as_parts(body))
+        elif side == "output" and name == "gen_ai.choice":
+            body = _event_body(attrs)
+            message = body.get("message")
+            message = dict(message) if isinstance(message, Mapping) else body
+            message.setdefault("role", "assistant")
+            out.append(_as_parts(message))
+    return out
+
+
+def _inputs(span: Span) -> list[dict[str, Any]]:
+    attrs = span["attributes"]
+    return (
+        _messages(attrs.get("gen_ai.input.messages"))
+        or _indexed(attrs, "gen_ai.prompt")
+        or _event_messages(span, "input")
+        or _openinference(attrs, "llm.input_messages")
+    )
+
+
+def _outputs(span: Span) -> list[dict[str, Any]]:
+    attrs = span["attributes"]
+    return (
+        _messages(attrs.get("gen_ai.output.messages"))
+        or _indexed(attrs, "gen_ai.completion")
+        or _event_messages(span, "output")
+        or _openinference(attrs, "llm.output_messages")
+    )
 
 
 def _parts(message: Mapping[str, Any]) -> tuple[str, list[ToolCall], str]:
@@ -141,42 +394,239 @@ def _parts(message: Mapping[str, Any]) -> tuple[str, list[ToolCall], str]:
     return "\n".join(t for t in texts if t), calls, "\n".join(thoughts)
 
 
-def from_otel(data: Any, *, task: str | None = None) -> Trajectory:
-    """Build a trajectory from GenAI spans of one trace."""
-    spans = spans_of(data)
-    by_id = {s["id"]: s for s in spans if s["id"]}
+@dataclass
+class _Message:
+    """One message of a model call, read fully for suffix mode."""
 
-    def agent_of(span: Span) -> str | None:
-        seen = 0
-        current: Span | None = span
-        while current is not None and seen < 100:
-            name = current["attributes"].get("gen_ai.agent.name")
-            if name:
-                return str(name)
-            current = by_id.get(current["parent"]) if current["parent"] else None
-            seen += 1
+    role: Role
+    text: str = ""
+    calls: list[ToolCall] = field(default_factory=list)
+    thoughts: str = ""
+    # tool results it carries, as call id and text
+    answers: list[tuple[str | None, str]] = field(default_factory=list)
+
+    def key(self) -> tuple[Any, ...]:
+        return (
+            self.role,
+            self.text.strip(),
+            tuple(c.id or c.name for c in self.calls),
+            tuple(self.answers),
+        )
+
+
+def _read(message: Mapping[str, Any]) -> _Message:
+    raw = _as_parts(message)
+    role = _ROLES.get(str(raw.get("role", "user")).lower(), "user")
+    found = _Message(role=role)
+    texts: list[str] = []
+    thoughts: list[str] = []
+    for part in raw.get("parts") or []:
+        if not isinstance(part, Mapping):
+            continue
+        kind = str(part.get("type", ""))
+        if kind == "text":
+            texts.append(str(part.get("content") or ""))
+        elif kind == "tool_call":
+            found.calls.append(
+                ToolCall(
+                    name=str(part.get("name", "")),
+                    arguments=part.get("arguments"),
+                    id=part.get("id"),
+                )
+            )
+        elif kind == "reasoning":
+            thoughts.append(str(part.get("content") or ""))
+        elif kind == "tool_call_response":
+            response = part.get("response", part.get("result"))
+            answer = _output_text(response)
+            found.answers.append((str(part["id"]) if part.get("id") else None, answer))
+        elif part.get("modality") in ("image", "audio", "video"):
+            texts.append(f"[{part['modality']}]")
+        else:
+            # other content parts that carry text, or a placeholder for an image
+            texts.append(text_of(dict(part)))
+    found.text = "\n".join(t for t in texts if t)
+    found.thoughts = "\n".join(t for t in thoughts if t)
+    if role == "tool" and not found.answers:
+        call_id = raw.get("tool_call_id")
+        found.answers.append((str(call_id) if call_id else None, found.text))
+        found.text = ""
+    return found
+
+
+def _operation(span: Span) -> str | None:
+    attrs = span["attributes"]
+    op = attrs.get("gen_ai.operation.name") or _guess_operation(span["name"])
+    if op:
+        return str(op)
+    kind = str(attrs.get("openinference.span.kind", "")).upper()
+    if kind:
+        return {"LLM": "chat", "TOOL": "execute_tool", "AGENT": "invoke_agent"}.get(kind)
+    request = attrs.get("llm.request.type")
+    if request in ("chat", "completion"):
+        return "chat" if request == "chat" else "text_completion"
+    return None
+
+
+def _first(attrs: Mapping[str, Any], *keys: str) -> Any:
+    return next((attrs[k] for k in keys if attrs.get(k) not in (None, "")), None)
+
+
+def _number(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None and not isinstance(value, bool) else None
+    except (TypeError, ValueError):
         return None
 
+
+def _meta(span: Span, *, timing: bool = False, usage: bool = False) -> dict[str, Any]:
+    """Ids, and when asked the time and tokens, of the span a step came from."""
+    out: dict[str, Any] = {}
+    if span["id"]:
+        out["span_id"] = str(span["id"])
+    if span["trace"]:
+        out["trace_id"] = span["trace"]
+    if timing and span["start"] and span["end"] >= span["start"]:
+        out["latency_ms"] = round((span["end"] - span["start"]) / 1e6, 3)
+    if usage:
+        attrs = span["attributes"]
+        model = _first(attrs, "gen_ai.response.model", "gen_ai.request.model", "llm.model_name")
+        if model:
+            out["model"] = str(model)
+        used = {
+            "input_tokens": _first(
+                attrs,
+                "gen_ai.usage.input_tokens",
+                "gen_ai.usage.prompt_tokens",
+                "llm.token_count.prompt",
+            ),
+            "output_tokens": _first(
+                attrs,
+                "gen_ai.usage.output_tokens",
+                "gen_ai.usage.completion_tokens",
+                "llm.token_count.completion",
+            ),
+        }
+        for key, value in used.items():
+            number = _number(value)
+            if number is not None:
+                out[key] = number
+    return out
+
+
+def _tool_step(span: Span, names: Mapping[str, str], agent: str | None) -> Step:
+    attrs = span["attributes"]
+    call_id = _first(attrs, "gen_ai.tool.call.id", "tool.id", "tool_call.id")
+    name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or names.get(str(call_id), None)
+    result = attrs.get("gen_ai.tool.call.result", attrs.get("output.value", ""))
+    return Step(
+        role="tool",
+        name=str(name) if name else None,
+        tool_call_id=str(call_id) if call_id else None,
+        content=_output_text(result),
+        error=span["error"],
+        agent=agent,
+        metadata=_meta(span, timing=True),
+    )
+
+
+def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None) -> Trajectory:
+    """Build a trajectory from GenAI spans of one trace.
+
+    ``turns`` is ``"count"`` or ``"suffix"``, see the module notes. Left out it is
+    ``"count"``, with a ``FutureWarning`` when ``"suffix"``, the default from 0.5,
+    would have put the run together differently.
+    """
+    if turns not in (None, "count", "suffix"):
+        raise ValueError(f"turns should be count or suffix, got {turns!r}")
+    spans = spans_of(data)
+    traces = {s["trace"] for s in spans if s["trace"]}
+    if turns == "suffix":
+        if len(traces) > 1:
+            raise ValueError(
+                f"these spans come from {len(traces)} traces, load_otel splits them into runs"
+            )
+        built = _by_suffix(spans, task)
+    else:
+        built = _by_count(spans, task)
+        quiet = _warned or len(traces) > 1
+        if turns is None and not quiet and _differs(built, _by_suffix(spans, task)):
+            _warn()
+    if not built.steps:
+        _log.warning("no model calls or tool runs in these %d spans, the run is empty", len(spans))
+    if len(traces) == 1:
+        built.metadata.setdefault("trace_id", next(iter(traces)))
+    return built
+
+
+def _differs(a: Trajectory, b: Trajectory) -> bool:
+    def shape(t: Trajectory) -> list[tuple[Any, ...]]:
+        return [
+            (s.role, s.content.strip(), s.tool_call_id, tuple(c.id or c.name for c in s.tool_calls))
+            for s in t.steps
+        ]
+
+    return shape(a) != shape(b)
+
+
+def _warn() -> None:
+    global _warned
+    if _warned:
+        return
+    _warned = True
+    warnings.warn(
+        "from_otel rebuilt this run by counting user turns, and following each agent's "
+        "history would have put it together differently. Pass turns='suffix' for that, "
+        "which becomes the default in 0.5, or turns='count' to keep this",
+        FutureWarning,
+        stacklevel=3,
+    )
+
+
+def _agents(spans: list[Span]) -> dict[Any, str | None]:
+    """The agent each span belongs to, from the nearest agent span above it."""
+    by_id = {s["id"]: s for s in spans if s["id"]}
+    found: dict[Any, str | None] = {}
+
+    def own(span: Span) -> str | None:
+        attrs = span["attributes"]
+        name = attrs.get("gen_ai.agent.name") or attrs.get("agent.name")
+        if not name and str(attrs.get("openinference.span.kind", "")).upper() == "AGENT":
+            name = span["name"]
+        return str(name) if name else None
+
+    for span in spans:
+        seen = 0
+        current: Span | None = span
+        name = None
+        while current is not None and seen < 100:
+            name = own(current)
+            if name:
+                break
+            current = by_id.get(current["parent"]) if current["parent"] else None
+            seen += 1
+        found[id(span)] = name
+    return found
+
+
+def _by_count(spans: list[Span], task: str | None) -> Trajectory:
+    """The reconstruction tessera has used since agent runs came in."""
+    agents = _agents(spans)
     steps: list[Step] = []
     users_seen = 0
     tool_names: dict[str, str] = {}
     for span in spans:
-        attrs = span["attributes"]
-        op = attrs.get("gen_ai.operation.name") or _guess_operation(span["name"])
-        if op in ("chat", "text_completion", "generate_content"):
-            inputs = _messages(attrs.get("gen_ai.input.messages")) or _indexed(
-                attrs, "gen_ai.prompt"
-            )
-            users = [m for m in inputs if m.get("role") == "user"]
+        agent = agents[id(span)]
+        op = _operation(span)
+        if op in _CHAT:
+            users = [m for m in _inputs(span) if m.get("role") == "user"]
             # each call repeats the history, only users we haven't seen are new
             for message in users[users_seen:]:
                 text, _, _ = _parts(message)
-                steps.append(Step(role="user", content=text))
+                steps.append(Step(role="user", content=text, metadata=_meta(span)))
             users_seen = max(users_seen, len(users))
-            outputs = _messages(attrs.get("gen_ai.output.messages")) or _indexed(
-                attrs, "gen_ai.completion"
-            )
-            for message in outputs:
+            outputs = _outputs(span)
+            for n, message in enumerate(outputs):
                 text, calls, thoughts = _parts(message)
                 for call in calls:
                     if call.id:
@@ -185,29 +635,132 @@ def from_otel(data: Any, *, task: str | None = None) -> Trajectory:
                     Step(
                         role="assistant",
                         content=text,
-                        agent=agent_of(span),
+                        agent=agent,
                         tool_calls=calls,
                         reasoning=thoughts or None,
                         error=span["error"],
+                        metadata=_meta(span, timing=n == 0, usage=n == 0),
                     )
                 )
             if not outputs and span["error"]:
-                steps.append(Step(role="assistant", agent=agent_of(span), error=span["error"]))
+                steps.append(
+                    Step(
+                        role="assistant",
+                        agent=agent,
+                        error=span["error"],
+                        metadata=_meta(span, timing=True, usage=True),
+                    )
+                )
         elif op == "execute_tool":
-            call_id = attrs.get("gen_ai.tool.call.id")
-            name = attrs.get("gen_ai.tool.name") or tool_names.get(str(call_id), None)
-            result = attrs.get("gen_ai.tool.call.result", attrs.get("output.value", ""))
+            steps.append(_tool_step(span, tool_names, agent))
+    return Trajectory(steps=steps, task=task)
+
+
+def _by_suffix(spans: list[Span], task: str | None) -> Trajectory:
+    """Follow each agent's history and take what each call added to it."""
+    agents = _agents(spans)
+    parents = {s["parent"] for s in spans if s["parent"]}
+
+    def when(span: Span) -> int:
+        # a tool that ran a sub-agent finished after that agent's calls
+        if _operation(span) == "execute_tool" and span["id"] in parents and span["end"]:
+            return int(span["end"])
+        return int(span["start"])
+
+    steps: list[Step] = []
+    histories: dict[str | None, list[tuple[Any, ...]]] = {}
+    seen: set[tuple[Any, ...]] = set()
+    answered: set[str] = set()
+    tool_names: dict[str, str] = {}
+
+    def add_answer(call_id: str | None, text: str, span: Span) -> None:
+        if call_id and call_id in answered:
+            return
+        if call_id:
+            answered.add(call_id)
+        name = tool_names.get(call_id) if call_id else None
+        steps.append(
+            Step(role="tool", name=name, tool_call_id=call_id, content=text, metadata=_meta(span))
+        )
+
+    for span in sorted(spans, key=when):
+        agent = agents[id(span)]
+        op = _operation(span)
+        if op == "execute_tool":
+            step = _tool_step(span, tool_names, agent)
+            if step.tool_call_id and step.tool_call_id in answered:
+                continue
+            if step.tool_call_id:
+                answered.add(step.tool_call_id)
+            seen.add(_Message(role="tool", answers=[(step.tool_call_id, step.content)]).key())
+            steps.append(step)
+            continue
+        if op not in _CHAT:
+            continue
+        inputs = [m for m in (_read(m) for m in _inputs(span)) if m.role != "system"]
+        keys = [m.key() for m in inputs]
+        history = histories.get(agent, [])
+        start = _anchor(keys, history)
+        fresh = inputs[start:] if start is not None else [m for m in inputs if m.key() not in seen]
+        for message in fresh:
+            for call_id, text in message.answers:
+                add_answer(call_id, text, span)
+            if message.role == "user" and (message.text or not message.answers):
+                steps.append(Step(role="user", content=message.text, metadata=_meta(span)))
+            elif message.role == "assistant":
+                steps.append(_said(message, agent, span, first=False))
+                _name_calls(message, tool_names)
+        outputs = [_read(m) for m in _outputs(span)]
+        for n, message in enumerate(outputs):
+            steps.append(_said(message, agent, span, first=n == 0))
+            _name_calls(message, tool_names)
+        if not outputs and span["error"]:
             steps.append(
                 Step(
-                    role="tool",
-                    name=str(name) if name else None,
-                    tool_call_id=str(call_id) if call_id else None,
-                    content=_output_text(result),
+                    role="assistant",
+                    agent=agent,
                     error=span["error"],
-                    agent=agent_of(span),
+                    metadata=_meta(span, timing=True, usage=True),
                 )
             )
+        grown = keys + [m.key() for m in outputs]
+        histories[agent] = grown
+        seen.update(grown)
     return Trajectory(steps=steps, task=task)
+
+
+def _anchor(keys: list[tuple[Any, ...]], history: list[tuple[Any, ...]]) -> int | None:
+    """Where the new part of a call's input starts, after the last message this agent
+    saw. None when nothing lines up, a first call or a history rewritten."""
+    if not history:
+        return None
+    last = history[-1]
+    for end in range(len(keys), 0, -1):
+        if keys[end - 1] != last:
+            continue
+        # check a couple of messages before it too, the same reply can come twice
+        back = min(3, end, len(history))
+        if keys[end - back : end] == history[len(history) - back :]:
+            return end
+    return None
+
+
+def _said(message: _Message, agent: str | None, span: Span, *, first: bool) -> Step:
+    return Step(
+        role="assistant",
+        content=message.text,
+        agent=agent,
+        tool_calls=message.calls,
+        reasoning=message.thoughts or None,
+        error=span["error"] if first else None,
+        metadata=_meta(span, timing=first, usage=first),
+    )
+
+
+def _name_calls(message: _Message, names: dict[str, str]) -> None:
+    for call in message.calls:
+        if call.id:
+            names[call.id] = call.name
 
 
 def _guess_operation(name: str) -> str | None:
@@ -216,22 +769,51 @@ def _guess_operation(name: str) -> str | None:
     return head if head in ("chat", "execute_tool", "invoke_agent", "text_completion") else None
 
 
-def load_otel(path: str, *, task: str | None = None) -> list[Trajectory] | Trajectory:
-    """Read an OTLP JSON file. Several traces in one file come back as a list."""
+def load_otel(
+    path: str, *, task: str | None = None, turns: Turns | None = None
+) -> list[Trajectory] | Trajectory:
+    """Read an OTLP JSON file, the collector's JSONL or the SDK's console output.
+    Several traces in one file come back as a list."""
     with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+        documents = _documents(f.read())
+    raw: list[Mapping[str, Any]] = []
+    for document in documents:
+        if isinstance(document, Mapping) and "name" in document and "context" in document:
+            raw.append(document)
+        else:
+            raw.extend(_raw_spans(document))
     traces: dict[str, list[Mapping[str, Any]]] = {}
-    for raw in _raw_spans(data):
-        traces.setdefault(str(raw.get("traceId", raw.get("trace_id", ""))), []).append(raw)
+    for span in raw:
+        traces.setdefault(_trace_id(span), []).append(span)
     if len(traces) <= 1:
-        return from_otel(data, task=task)
-    return [from_otel(group, task=task) for group in traces.values()]
+        data: Any = documents[0] if len(documents) == 1 else raw
+        return from_otel(data, task=task, turns=turns)
+    return [from_otel(group, task=task, turns=turns) for group in traces.values()]
+
+
+def _documents(text: str) -> list[Any]:
+    """Every JSON value in ``text``, one document, one per line or written back to back."""
+    decoder = json.JSONDecoder()
+    found: list[Any] = []
+    at = 0
+    while True:
+        while at < len(text) and text[at].isspace():
+            at += 1
+        if at >= len(text):
+            break
+        value, at = decoder.raw_decode(text, at)
+        found.append(value)
+    if not found:
+        raise ValueError("the file holds no spans")
+    return found
 
 
 def _raw_spans(data: Any) -> Iterable[Mapping[str, Any]]:
     if isinstance(data, Mapping) and "resourceSpans" in data:
         for resource in data["resourceSpans"]:
-            for scope in resource.get("scopeSpans", []):
+            for scope in resource.get(
+                "scopeSpans", resource.get("instrumentationLibrarySpans", [])
+            ):
                 yield from scope.get("spans", [])
     elif isinstance(data, Mapping) and "spans" in data:
         yield from data["spans"]

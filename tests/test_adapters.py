@@ -273,3 +273,124 @@ def test_group_chat_names_become_agents():
         ]
     )
     assert [s.agent for s in run.steps] == [None, "planner", "critic", None]
+
+
+def test_refusals_are_kept():
+    chat = from_chat([{"role": "assistant", "content": None, "refusal": "I can't help with that."}])
+    assert chat.steps[0].content == "I can't help with that."
+    assert chat.steps[0].metadata == {"refusal": True}
+    said = from_responses(
+        [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "refusal", "refusal": "No."}],
+            }
+        ]
+    )
+    assert said.answer == "No."
+
+
+def test_hosted_tools_keep_what_they_were_asked():
+    t = from_responses(
+        [
+            {
+                "type": "code_interpreter_call",
+                "id": "ci_1",
+                "status": "completed",
+                "code": "print(2 ** 10)",
+                "container_id": "cntr_1",
+                "outputs": [{"type": "logs", "logs": "1024"}],
+            },
+            {
+                "type": "file_search_call",
+                "id": "fs_1",
+                "status": "completed",
+                "queries": ["refund policy"],
+                "results": [{"file_id": "f1", "filename": "policy.pdf", "text": "30 days"}],
+            },
+            {
+                "type": "web_search_call",
+                "id": "ws_1",
+                "status": "completed",
+                "action": {"type": "search", "query": "oslo weather"},
+            },
+        ]
+    )
+    calls = t.tool_calls()
+    assert calls[0].arguments == {"code": "print(2 ** 10)"}
+    assert calls[1].arguments == {"queries": ["refund policy"]}
+    assert calls[2].arguments == {"type": "search", "query": "oslo weather"}
+    results = [s for s in t.steps if s.role == "tool"]
+    assert [(r.name, r.content) for r in results] == [
+        ("code_interpreter", "1024"),
+        ("file_search", "policy.pdf: 30 days"),
+    ]
+
+
+def test_call_outputs_answer_their_calls():
+    t = from_responses(
+        [
+            {
+                "type": "computer_call",
+                "id": "cu_1",
+                "call_id": "call_1",
+                "action": {"type": "click", "x": 10, "y": 20},
+                "pending_safety_checks": [],
+                "status": "completed",
+            },
+            {
+                "type": "computer_call_output",
+                "call_id": "call_1",
+                "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64,AA"},
+            },
+            {
+                "type": "shell_call",
+                "call_id": "call_2",
+                "action": {"commands": ["ls"]},
+                "status": "completed",
+            },
+            {
+                "type": "shell_call_output",
+                "call_id": "call_2",
+                "status": "failed",
+                "output": "permission denied",
+            },
+        ]
+    )
+    assert [(s.role, s.name, s.tool_call_id) for s in t.steps] == [
+        ("assistant", None, None),
+        ("tool", "computer", "call_1"),
+        ("assistant", None, None),
+        ("tool", "shell", "call_2"),
+    ]
+    assert t.tool_calls()[0].arguments == {"type": "click", "x": 10, "y": 20}
+    assert t.tool_calls()[1].name == "shell"
+    assert t.steps[1].content == "[image]"
+    assert t.steps[3].error == "failed"
+
+
+def test_smolagents_parallel_calls_and_usage():
+    from tessera.agents.adapters import from_smolagents
+
+    step = {
+        "step_number": 1,
+        "model_output": "",
+        "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "search", "arguments": {}}},
+            {"id": "b", "type": "function", "function": {"name": "visit", "arguments": {}}},
+        ],
+        "observations": "3 results\npage text",
+        "timing": {"start_time": 1.0, "end_time": 1.5, "duration": 0.5},
+        "token_usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+    }
+    t = from_smolagents([{"task": "look it up"}, step])
+    assert t.steps[1].metadata == {
+        "step_number": 1,
+        "latency_ms": 500.0,
+        "input_tokens": 100,
+        "output_tokens": 20,
+    }
+    result = t.steps[2]
+    assert result.name == "search, visit"
+    assert result.metadata == {"tool_call_ids": ["a", "b"]}

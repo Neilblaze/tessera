@@ -65,6 +65,29 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
 - `ContextLengthError.prompt_tokens` is how long the server counted the prompt, when
   it said, and run manifests name the token estimator.
 
+### Agent runs
+
+- `from_otel(..., turns="suffix")` and `load_otel(..., turns="suffix")` follow each
+  agent's history and take what each model call added to it. Counting user turns,
+  still the default, loses a user turn once the history is trimmed, a sub-agent's
+  task and tool results that only show up in the next call's input. Suffix becomes
+  the default in 0.5, and until then a trace the two read differently gets a
+  `FutureWarning`.
+- `load_otel` reads the collector's file exporter output with one export per line
+  and the Python SDK's console output, which failed to load, and traces whose
+  timestamps are ISO strings, which raised. Messages carried by span events and
+  OpenInference spans are read, where those traces used to give an empty run.
+- Steps from traces keep their span and trace ids, the first reply of each model
+  call its model and token counts, and steps the time their span took as
+  `latency_ms`. An empty run from a trace is logged as a warning.
+- `from_chat` and `from_responses` keep refusals, which used to leave the step
+  empty. Hosted Responses API tools keep their code, queries and results, and
+  `computer_call_output`, `local_shell_call_output` and other `*_call_output` items
+  become tool steps instead of being dropped. A computer or shell call is known by
+  its `call_id`, which its output answers.
+- `from_smolagents` names every tool of a step that ran several at once, where it
+  named only the first, and keeps each step's time and token counts.
+
 ### Panels
 
 - `panels="full"` on `Jury`, `Cascade` and `Debate`, or `TESSERA_PANELS=full`, makes

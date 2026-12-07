@@ -10,7 +10,7 @@ from typing import Any, cast
 
 from tessera.criterion import Criterion, Scale
 from tessera.errors import JudgeError
-from tessera.graders.base import FitPolicy, Grader
+from tessera.graders.base import Calibrator, FitPolicy, Grader, calibrated
 from tessera.graders.per_criterion import PerCriterion
 from tessera.judges import Judge, Message
 from tessera.judges.base import judge_kind
@@ -43,6 +43,12 @@ class Decision(Grader):
 
     A rubric with more criteria than the server takes at once is split over several
     requests, ``concurrency`` of them at a time.
+
+    ``calibrator`` maps the model's probability that a criterion holds to a better one
+    once it has answered, a fitted :class:`~tessera.metrics.PlattScaler` say. It
+    applies to yes or no answers and to the yes or no part of a choice, and the
+    verdict, value and confidence follow from the mapped probability. N/A answers and
+    scaled criteria are left alone.
     """
 
     takes_decision_models = True
@@ -55,10 +61,13 @@ class Decision(Grader):
         context_window: int | None = None,
         fit: FitPolicy = "truncate",
         on_error: ErrorPolicy = "exclude",
+        calibrator: Calibrator | None = None,
     ) -> None:
         client: DecisionModel = decision_model(model) if isinstance(model, str) else model
         if judge_kind(client) != "decision" or not callable(getattr(client, "decide", None)):
             raise TypeError("Decision needs a decision model or a decision model spec")
+        if calibrator is not None and not callable(calibrator):
+            raise TypeError("calibrator should be a function from a probability to another")
         super().__init__(
             cast(Judge, client),
             concurrency=concurrency,
@@ -68,6 +77,7 @@ class Decision(Grader):
             on_error=on_error,
         )
         self.client = client
+        self.calibrator = calibrator
         # chat model profiles say nothing useful about these
         self.profile = None
 
@@ -166,7 +176,7 @@ class Decision(Grader):
                         (i, CriterionResult.failure(c, f"decision model failed, {exc}"))
                         for i, c in chunk
                     ]
-            return [(i, read(c, reply, f"c{i}")) for i, c in chunk]
+            return [(i, read(c, reply, f"c{i}", calibrator=self.calibrator)) for i, c in chunk]
 
         for pairs in await asyncio.gather(*(one(chunk) for chunk in chunks)):
             results.update(pairs)
@@ -197,8 +207,13 @@ def unaskable(criterion: Criterion) -> str:
     return ""
 
 
-def read(criterion: Criterion, reply: Answers, question: str) -> CriterionResult:
-    """Turn one answer into a result, or a failure that says what was wrong."""
+def read(
+    criterion: Criterion, reply: Answers, question: str, *, calibrator: Calibrator | None = None
+) -> CriterionResult:
+    """Turn one answer into a result, or a failure that says what was wrong.
+
+    ``calibrator`` maps the probability of a yes or no answer, see :class:`Decision`.
+    """
     answer = reply.answers.get(question)
     if answer is None:
         return CriterionResult.failure(criterion, "the model sent no answer for this criterion")
@@ -207,10 +222,15 @@ def read(criterion: Criterion, reply: Answers, question: str) -> CriterionResult
         result = from_answer(criterion, answer)
     except (ValueError, TypeError) as exc:
         return CriterionResult.failure(criterion, f"unreadable answer, {exc}", raw=raw)
+    # outside the try, a calibrator that gives no probability is a bug to raise, not a
+    # bad answer from the model
+    result = calibrated(result, calibrator)
     return result.model_copy(update={"raw": raw, "truncated": reply.truncated(question)})
 
 
-def from_answer(criterion: Criterion, answer: Mapping[str, Any]) -> CriterionResult:
+def from_answer(
+    criterion: Criterion, answer: Mapping[str, Any], *, calibrator: Calibrator | None = None
+) -> CriterionResult:
     scale = criterion.scale
     if scale is not None:
         _expect(answer, "score")
@@ -227,7 +247,8 @@ def from_answer(criterion: Criterion, answer: Mapping[str, Any]) -> CriterionRes
         _expect(answer, "noul")
         p = probability(answer.get("noul"), "noul")
     result = CriterionResult.from_verdict(criterion, Verdict.MET if p >= 0.5 else Verdict.UNMET)
-    return result.model_copy(update={"value": p, "confidence": max(p, 1 - p)})
+    result = result.model_copy(update={"value": p, "confidence": max(p, 1 - p)})
+    return calibrated(result, calibrator)
 
 
 def _expect(answer: Mapping[str, Any], kind: str) -> None:

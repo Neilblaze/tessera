@@ -64,6 +64,7 @@ from tessera.checks import (
 )
 from tessera.graders.guardian import Guardian
 from tessera.grounding import GroundingChecker, sentences
+from tessera.metrics import PlattScaler
 from tessera.mqm import ErrorAnnotator, parse_errors
 from tessera.parsing import (
     extract_json,
@@ -312,6 +313,17 @@ def build_graders() -> dict[str, tuple[Callable[[], Any], Callable[[], list[Orac
         "jury_mean": entry(lambda j: Jury(j, method="mean", weights=[2, 1, 1]), "a", "b", "c"),
         "jury_unanimous": entry(lambda j: Jury(j, method="unanimous"), "a", "b"),
         "cascade": entry(lambda j: Cascade([Logprob(j[0]), PerCriterion(j[1])]), "a", "b"),
+        # opt in options, a calibrated logprob grader and a cascade that abstains
+        "logprob_calibrated": entry(
+            lambda j: Logprob(j[0], calibrator=PlattScaler(a=0.5, b=1.0)), ""
+        ),
+        "cascade_abstain": entry(
+            lambda j: Cascade(
+                [Logprob(j[0]), Logprob(j[1])], threshold=0.8, escalate_unscored=True, abstain=0.6
+            ),
+            "a",
+            "b",
+        ),
         "debate": entry(lambda j: Debate(j, rounds=2), "a", "b", "c"),
         "guardian_config": entry(lambda j: Guardian(j[0], style="config"), ""),
         "guardian_block": entry(lambda j: Guardian(j[0], style="block"), ""),

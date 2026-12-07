@@ -26,6 +26,9 @@ from tessera.tokens import Budget, estimate_messages, estimate_tokens, truncate_
 
 FitPolicy = Literal["truncate", "error"]
 T = TypeVar("T")
+# maps the judge's probability that a criterion is met to a better one, a fitted
+# PlattScaler say
+Calibrator = Callable[[float], float]
 
 # used when neither the grader nor the judge knows the context size
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -425,6 +428,30 @@ def run_check(criterion: Criterion, response: str) -> CriterionResult:
         worst = 1.0 if criterion.weight < 0 else 0.0
         outcome = Outcome(worst, f"check raised {exc!r}, counted as failed")
     return CriterionResult.from_check(criterion, outcome)
+
+
+def calibrated(result: CriterionResult, calibrator: Calibrator | None) -> CriterionResult:
+    """``result`` with its probability of being met mapped through ``calibrator``.
+
+    Only a met or unmet answer that carries a probability is mapped, one with a value
+    and no level. The verdict, value and confidence then follow from the mapped
+    probability $q$, met when $q \\ge 0.5$ and with confidence $\\max(q, 1 - q)$. N/A,
+    failed and scaled answers come back as they are. A calibrator that gives anything
+    but a number from 0 to 1 raises ValueError.
+    """
+    if calibrator is None or result.verdict not in (Verdict.MET, Verdict.UNMET):
+        return result
+    if result.value is None or result.level is not None:
+        return result
+    q = calibrator(result.value)
+    # model_copy skips validation, so check by hand, and nan fails this too
+    if isinstance(q, bool) or not isinstance(q, (int, float)) or not 0.0 <= q <= 1.0:
+        raise ValueError(
+            f"the calibrator turned {result.value!r} into {q!r}, which is not a probability"
+        )
+    q = float(q)
+    verdict = Verdict.MET if q >= 0.5 else Verdict.UNMET
+    return result.model_copy(update={"value": q, "verdict": verdict, "confidence": max(q, 1 - q)})
 
 
 def assemble(

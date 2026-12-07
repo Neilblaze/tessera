@@ -49,6 +49,40 @@ cascade = Cascade([Logprob(small), "ollama:qwen3:8b"], threshold=0.8)
 
 Unsure means a confidence below the threshold, so the early stages should be ones that report a confidence. `Logprob` does, from $p(\text{yes})$, and so does a jury, where a split vote is low confidence. So does `Decision`, which makes a [decision model](decision-models.md) a cheap first stage. A stage without a confidence only escalates the criteria it failed on. `cascade.decided` counts how many criteria each stage settled, which tells you whether the big judge is earning its keep.
 
+### Answers with no confidence
+
+An answer that comes with no confidence stands where it was given. That is why a plain chat judge in front only passes on what it failed, and `panels="full"` doesn't change it. `Logprob` gives no confidence on scaled criteria, or when the server sends no token probabilities, so a stage can go quiet without you noticing. The `tessera` logger warns once per cascade the first time such an answer stands before the last stage, and `tessera grade --panel cascade` says so on stderr when its early stages are plain chat judges.
+
+`escalate_unscored=True` sends those answers on, like unsure ones. It isn't the default, because a stage that never reports a confidence would then pass every criterion on.
+
+```python
+cascade = Cascade([Logprob(small), "ollama:qwen3:8b"], threshold=0.8, escalate_unscored=True)
+```
+
+A threshold of `math.inf` makes every answer of a stage move on.
+
+### Abstaining
+
+The last stage always has the final say, and when it fails the most confident earlier answer is kept, even one that was below its own threshold. `abstain` asks the last stage to be sure as well. When it is less sure than that, gives no confidence, or fails, the criterion is left ungraded and no earlier answer takes its place.
+
+```python
+cascade = Cascade([Logprob(small), Logprob(big)], threshold=0.8, abstain=0.8)
+```
+
+An abstained criterion has the verdict `error`, and its error starts with `abstained`, like `abstained, stage 2 said met with confidence 0.62, below 0.8`. It keeps the last stage's confidence and the calls it took. `on_error`, coverage and `--min-coverage` treat it like any other ungraded criterion, so with `on_error="fail-critical"` a critical one it abstains on gates the score. `decided` doesn't count it.
+
+### Which stage answered
+
+With `escalate_unscored` or `abstain` set, each result's `stage` is the stage whose answer was kept, counted from 0 like `decided` and the thresholds. Checks never go through a stage and have none. Without either option `stage` is left unset, so result files read as they did before it existed. `decided` adds up over every grade the cascade makes, while `stage` gives the counts for one run.
+
+```python
+from collections import Counter
+
+Counter(
+    r.stage for s in report.samples if s.result for r in s.result.criteria if r.stage is not None
+)
+```
+
 ## Debate
 
 Debaters grade alone first. In each later round they read what the others said, with reasons, and may change their answer. The last round is pooled like a jury.
@@ -141,7 +175,60 @@ expected_calibration_error(probs, labels)
 scaler = PlattScaler.fit(probs, labels)
 ```
 
-Platt scaling fits two numbers, a stretch and a shift on the logit, and fixes most of the overconfidence from a few dozen examples. Pick cascade thresholds on the scaled values.
+Platt scaling fits two numbers, a stretch and a shift on the logit, and fixes most of the overconfidence from a few dozen examples. Pass the fitted scaler to the stage that reads probabilities, and each answer is scaled as it comes in.
+
+```python
+small = Logprob(tune(from_spec("vllm:Qwen/Qwen3-1.7B")), calibrator=scaler)
+```
+
+`Decision(model, calibrator=scaler)` does the same for a decision model. The verdict, value and confidence then all come from the scaled probability, so scores change too, and an answer near one half can flip between met and unmet. Prompts and cache entries stay the same, and N/A answers and scaled criteria are left alone. Thresholds on raw confidences can't do this. The confidence is $\max(p, 1 - p)$, the same for $p = 0.1$ and $p = 0.9$, while the shift moves those two differently.
+
+### Thresholds with a guarantee
+
+A threshold picked by hand says nothing about how often the answers that stand are wrong. `Cascade.calibrate` picks each stage's threshold from hand labels with the fixed sequence test of Jung et al. 2024 ([Trust or Escalate](https://arxiv.org/abs/2407.18370)). Grade the labelled samples with each stage on its own, then hand it the grades.
+
+```python
+from tessera.runner import evaluate
+
+cascade = Cascade([small, "ollama:qwen3:8b"])
+graded = []
+for stage in cascade.stages:
+    report = await evaluate(samples, stage, rubric=rubric)
+    graded.append({s.id: s.result for s in report.samples if s.result is not None})
+found = cascade.calibrate(graded, labels, alpha=0.1, abstain=True)
+found.thresholds, found.abstain
+```
+
+`labels` maps a sample id to `{criterion id: met}`, with None where people said N/A. Only yes or no criteria count, scaled ones and checks are skipped. The stages are tested in order, each on the labelled criteria the stages before it would have passed on. Going down from 0.95 in steps of 0.05, a stage's threshold is the last point where its answers at or above it are still shown, by an exact binomial bound, to be wrong at most `alpha` of the time. With `abstain=True` the last stage is tested too and its threshold becomes `abstain`.
+
+What you get: if the labelled criteria are independent draws like the ones the cascade will grade, then with probability at least `1 - delta`, 0.9 by default, the answers the cascade lets stand disagree with people at most `alpha` of the time. With `abstain=True` that covers every criterion it grades. Without it, only the answers settled before the last stage are covered.
+
+`calibrate` changes the cascade in place. It sets the thresholds, `abstain`, and `escalate_unscored=True`, since the bound counts an answer with no confidence as one that moves on. Keep the numbers and rebuild the cascade later without the labels.
+
+```python
+cascade = Cascade(stages, threshold=found.thresholds, abstain=found.abstain, escalate_unscored=True)
+```
+
+A stage needs at least this many labelled answers at or above its threshold, by how many of them were wrong, at `delta=0.1`.
+
+| Wrong | `alpha=0.1` | `alpha=0.2` |
+| --- | --- | --- |
+| 0 | 22 | 11 |
+| 1 | 38 | 18 |
+| 2 | 52 | 25 |
+| 3 | 65 | 32 |
+
+`delta` is split evenly over the stages tested, so a two stage cascade with `abstain=True` tests each at 0.05 and needs 29 answers with none wrong at `alpha=0.1`. No threshold is a normal result on a small label set. Such a stage gets `math.inf`, passes everything on, and the `tessera` logger warns. `selective_threshold` in `tessera.metrics` runs the same test for one judge.
+
+The bound rests on a few things.
+
+- The labelled criteria have to be drawn the way the graded ones are. Labelling the hard ones, or the ones a judge got wrong, breaks it.
+- It treats labelled criteria as independent, and the criteria of one response are not. Leave some slack in `alpha`, or label one criterion per response when it matters.
+- Choose `alpha`, `delta` and the grid before looking at the labels. Trying several and keeping the best voids it.
+- Splitting `delta` over the stages is a union bound. It is exact for the first stage. A later stage is tested on the criteria that reached it, which depends on thresholds picked from the same labels, and like the paper tessera treats those as a fresh sample. In simulations where the hard criteria were hard for both stages, the bound still held.
+- Points of the grid that no answer reaches are skipped rather than counted as failures, which the paper doesn't do. It can only make the bound a little optimistic, and only when the top of the grid is barely reached.
+- Calibrate again when the rubric, the prompts or a model changes. A `Batched` stage sees a different prompt when it judges a few criteria inside the cascade than when it grades the whole rubric, so stages that ask about one criterion at a time calibrate best.
+- The thresholds are fitted on plain responses. With `panels="full"` the windows of an agent run escalate the same way, but the bound doesn't carry over to them.
 
 ## How sure is the score
 

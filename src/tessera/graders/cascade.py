@@ -6,36 +6,91 @@ came back unsure or broken (after Jung et al. 2024, "Trust or Escalate").
 
 Unsure needs a confidence, so the stages that can stop early should report one. The
 logprob grader does, and so does a jury, where it is the share of jurors that agreed.
-A stage without a confidence only escalates the criteria it failed on.
+A stage without a confidence only escalates the criteria it failed on, unless
+``escalate_unscored`` is set. ``abstain`` lets the last stage leave a criterion
+ungraded when it is unsure too, and :meth:`Cascade.calibrate` picks the thresholds
+from hand labels, with the paper's bound on how often the answers that stand are wrong.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TypeVar
 
+from tessera import observe
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader, assemble, run_check
 from tessera.graders.decision import grader_for
 from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
 from tessera.judges import Completion, Judge, Message
+from tessera.metrics.calibration import GRID, SelectiveThreshold, selective_threshold
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.scoring import ErrorPolicy
 
 T = TypeVar("T")
 
+# the error of a criterion the last stage was not sure enough of starts with this
+ABSTAINED = "abstained, "
+
+_SAID = {Verdict.MET: "met", Verdict.UNMET: "unmet", Verdict.NA: "n/a"}
+
+_log = observe.get_logger("grader")
+
+
+def _confidence_or_inf(value: float) -> bool:
+    """True for a confidence from 0 to 1, or math.inf for one no answer reaches."""
+    return 0.0 <= value <= 1.0 or value == math.inf
+
+
+@dataclass(frozen=True)
+class CascadeCalibration:
+    """What :meth:`Cascade.calibrate` chose, and the numbers behind it.
+
+    ``thresholds`` and ``abstain`` rebuild the cascade later without the labels,
+    ``Cascade(stages, threshold=cal.thresholds, abstain=cal.abstain,
+    escalate_unscored=True)``. A threshold of ``math.inf`` means the stage found none,
+    so every answer moves on from it. ``stages`` holds what the test found for each
+    stage it covered, and ``skipped`` counts the labelled criteria left out, scaled
+    ones and checks.
+    """
+
+    thresholds: tuple[float, ...]
+    abstain: float | None
+    alpha: float
+    delta: float
+    stages: tuple[SelectiveThreshold, ...]
+    skipped: int
+
 
 class Cascade(Grader):
     """Graders from cheapest to most trusted.
 
     ``threshold`` is the confidence a stage needs for its answer to stand, one number
-    for every stage or one per stage except the last. The last stage always has the
-    final say, unless it fails, then the best earlier answer is kept.
-    ``decided`` counts how many criteria each stage settled. ``panels`` decides how
-    the cascade answers prompts made elsewhere, like the windows of an agent run, see
-    :mod:`tessera.graders.panels`.
+    for every stage or one per stage except the last. ``math.inf`` makes every answer
+    of a stage move on. The last stage always has the final say, unless it fails, then
+    the best earlier answer is kept.
+    ``decided`` counts how many criteria each stage settled, over every grade the
+    cascade has made. ``panels`` decides how the cascade answers prompts made
+    elsewhere, like the windows of an agent run, see :mod:`tessera.graders.panels`.
+
+    An answer that comes with no confidence stands where it is given, unless
+    ``escalate_unscored`` is set, then it moves on like an unsure one. The ``tessera``
+    logger says so the first time such an answer stands before the last stage.
+
+    ``abstain`` is the confidence the last stage needs as well. Below it, or when the
+    last stage fails or gives no confidence, the criterion is left ungraded, with an
+    error that starts with ``"abstained, "``, and no earlier answer is kept in its
+    place. ``on_error`` and ``--min-coverage`` treat it like any other ungraded
+    criterion, and ``decided`` doesn't count it.
+
+    With ``escalate_unscored`` or ``abstain`` set, each result records in ``stage``
+    the index of the stage whose answer was kept, counted from 0 like ``decided`` and
+    the thresholds. Both apply to plain grades and, with ``panels="full"``, to the
+    windows of an agent run.
     """
 
     takes_decision_models = True
@@ -48,6 +103,8 @@ class Cascade(Grader):
         concurrency: int = 4,
         on_error: ErrorPolicy = "exclude",
         panels: PanelMode | None = None,
+        escalate_unscored: bool = False,
+        abstain: float | None = None,
     ) -> None:
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
@@ -60,10 +117,18 @@ class Cascade(Grader):
             thresholds = [float(t) for t in threshold]
         if len(thresholds) != len(self.stages) - 1:
             raise ValueError("give one threshold per stage except the last")
-        if any(not 0 <= t <= 1 for t in thresholds):
-            raise ValueError("thresholds are confidences, between 0 and 1")
+        if not all(_confidence_or_inf(t) for t in thresholds):
+            raise ValueError(
+                "thresholds are confidences, between 0 and 1, or math.inf for a stage whose "
+                "answers never stand on their own"
+            )
+        if abstain is not None and not _confidence_or_inf(float(abstain)):
+            raise ValueError("abstain is a confidence, between 0 and 1, or math.inf")
         self.thresholds = thresholds
+        self.escalate_unscored = escalate_unscored
+        self.abstain = None if abstain is None else float(abstain)
         self.decided: Counter[int] = Counter()
+        self._said_unscored = False
         first = self.stages[0]
         super().__init__(
             first.judge,
@@ -75,25 +140,79 @@ class Cascade(Grader):
         )
 
     def sure(self, result: CriterionResult, stage: int) -> bool:
+        """Whether ``result`` can stand at ``stage`` without asking the next one.
+
+        A failed answer never can. One with no confidence can, unless
+        ``escalate_unscored`` is set. The last stage's answers always can, ``abstain``
+        is applied when the criterion settles.
+        """
         if result.verdict is Verdict.ERROR:
             return False
-        if stage >= len(self.thresholds) or result.confidence is None:
+        if stage >= len(self.thresholds):
             return True
+        if result.confidence is None:
+            return not self.escalate_unscored
         return result.confidence >= self.thresholds[stage]
+
+    @property
+    def _records_stage(self) -> bool:
+        # only the new options record it, so other cascade results read as before
+        return self.escalate_unscored or self.abstain is not None
 
     def _settle(self, history: list[CriterionResult], stage: int) -> CriterionResult:
         """The answer to keep once a criterion leaves the cascade at ``stage``."""
         result = history[-1]
-        if result.verdict is Verdict.ERROR:
+        attempts = sum(r.attempts for r in history)
+        last = len(self.stages) - 1
+        if self.abstain is not None and stage == last:
+            unsure = result.confidence is None or result.confidence < self.abstain
+            if result.verdict is Verdict.ERROR or unsure:
+                return self._abstained(result, stage, attempts)
+        elif result.verdict is Verdict.ERROR:
             answered = [r for r in history if r.verdict is not Verdict.ERROR]
             if answered:
                 result = max(answered, key=lambda r: r.confidence or 0.0)
                 stage = history.index(result)
+        elif stage < last and result.confidence is None and not self._said_unscored:
+            self._said_unscored = True
+            _log.warning(
+                "stage %d of the cascade gave no confidence for %r, so its answer stood "
+                "without asking the next stage. Stages that report no confidence only pass "
+                "on what they fail, escalate_unscored=True passes these on too",
+                stage + 1,
+                result.id,
+            )
         self.decided[stage] += 1
-        attempts = sum(r.attempts for r in history)
         update: dict[str, object] = {"attempts": attempts}
         if stage:
             update["reason"] = f"stage {stage + 1}. {result.reason}".strip()
+        if self._records_stage:
+            update["stage"] = stage
+        return result.model_copy(update=update)
+
+    def _abstained(self, result: CriterionResult, stage: int, attempts: int) -> CriterionResult:
+        """``result`` from the last stage, left ungraded since it wasn't sure enough."""
+        if result.verdict is Verdict.ERROR:
+            why = f"stage {stage + 1} failed, {result.error or 'no answer'}"
+        else:
+            said = f"level {result.level:g}" if result.level is not None else _SAID[result.verdict]
+            if result.confidence is None:
+                why = f"stage {stage + 1} said {said} with no confidence"
+            else:
+                why = (
+                    f"stage {stage + 1} said {said} with confidence {result.confidence:.4g}, "
+                    f"below {self.abstain:g}"
+                )
+        # the last stage's confidence, raw reply and truncation stay, for a look later
+        update: dict[str, object] = {
+            "verdict": Verdict.ERROR,
+            "value": None,
+            "level": None,
+            "reason": "",
+            "error": ABSTAINED + why,
+            "attempts": attempts,
+            "stage": stage,
+        }
         return result.model_copy(update=update)
 
     async def escalate(
@@ -204,3 +323,148 @@ class Cascade(Grader):
             if last[0] is not None:
                 break
         return last[0], last[1], calls, last[3]
+
+    def calibrate(
+        self,
+        results: Sequence[Mapping[str, GradeResult]],
+        labels: Mapping[str, Mapping[str, bool | None]],
+        *,
+        alpha: float,
+        delta: float = 0.1,
+        abstain: bool = False,
+        grid: Sequence[float] = GRID,
+    ) -> CascadeCalibration:
+        """Pick each stage's threshold from hand labels, by the fixed sequence test of
+        Jung et al. 2024, "Trust or Escalate".
+
+        ``results[i]`` maps a sample id to stage ``i``'s grade of that sample on its
+        own, from ``evaluate(samples, cascade.stages[i], rubric=rubric)`` say.
+        ``labels`` maps a sample id to ``{criterion id: met}`` as people saw it, with
+        None for N/A. Without ``abstain`` the last stage's grades can be left out.
+        Only yes or no criteria count. Scaled ones and checks are skipped and counted.
+
+        The stages are tested in order. Each one sees the labelled criteria that the
+        stages before it would have passed on, and its threshold is what
+        :func:`~tessera.metrics.selective_threshold` finds for them, the last point of
+        ``grid`` before the first that fails, with ``delta`` split evenly over the
+        stages tested. An answer counts as right when it
+        is met and people said met, unmet and they said not met, or N/A and they said
+        N/A. A failed answer, or one with no confidence, moves on. A stage where no
+        point passes gets ``math.inf``, so all its answers move on, and a warning on
+        the ``tessera`` logger. Every stage but the last is tested, and with
+        ``abstain=True`` the last one too, whose threshold becomes ``abstain``.
+
+        The cascade changes in place. ``thresholds`` and ``abstain`` are set, and so
+        is ``escalate_unscored=True``, since the bound counts an answer with no
+        confidence as one that moves on. Results then record their ``stage``. Don't
+        call it while the cascade is grading.
+
+        The guarantee: suppose the labelled criteria are independent draws from the
+        same distribution as the criteria the cascade will grade, and ``grid``,
+        ``alpha`` and ``delta`` were chosen before looking at the labels. Then with
+        probability at least ``1 - delta`` the answers each tested stage lets stand
+        disagree with people at most ``alpha`` of the time, and so do all of them
+        together. With ``abstain=True`` that covers every criterion the cascade
+        grades, the ones it leaves ungraded aside. Without it, the last stage's answers
+        have no bound, only those settled before it do.
+
+        Two limits, the same as in the paper. The split of ``delta`` is a union bound
+        over the stages. It is exact for the first stage, while a later one is tested
+        on the criteria that reached it, which depends on thresholds picked from the
+        same labels, and those are treated as a fresh sample. The criteria of one
+        response are not independent either, so leave some slack in ``alpha``, or
+        label one criterion per response when it matters.
+        """
+        # checked here, since the test sees delta split over the stages
+        if not 0 < alpha < 1:
+            raise ValueError("alpha is an error rate, between 0 and 1")
+        if not 0 < delta < 1:
+            raise ValueError("delta is a probability, between 0 and 1")
+        count = len(self.stages) if abstain else len(self.stages) - 1
+        if len(results) not in (count, len(self.stages)):
+            raise ValueError(
+                f"give the grades of {len(self.stages)} stages, one mapping of sample id to "
+                "grade per stage, made by that stage alone"
+            )
+        # per stage, sample id to {criterion id: result}
+        index: list[dict[str, dict[str, CriterionResult]]] = [
+            {sample: {r.id: r for r in grade.criteria} for sample, grade in found.items()}
+            for found in results
+        ]
+
+        def lookup(stage: int, sample: str, criterion: str) -> CriterionResult:
+            found = index[stage].get(sample, {}).get(criterion)
+            if found is None:
+                raise ValueError(
+                    f"stage {stage + 1} has no result for criterion {criterion!r} of sample "
+                    f"{sample!r}, grade every labelled sample with every stage"
+                )
+            return found
+
+        items: list[tuple[str, str, bool | None]] = []
+        skipped = 0
+        for sample, marks in labels.items():
+            for criterion, met in marks.items():
+                first = lookup(0, sample, criterion)
+                # a scaled criterion that failed has no level, another stage may show one
+                answers = [found.get(sample, {}).get(criterion) for found in index]
+                scaled = any(r is not None and r.level is not None for r in answers)
+                # checks and criteria never sent to the judge took no calls
+                if first.attempts == 0 or scaled:
+                    skipped += 1
+                    continue
+                items.append((sample, criterion, None if met is None else bool(met)))
+        if not items:
+            raise ValueError("no labelled yes or no criteria to calibrate on")
+
+        chosen: list[float] = []
+        tests: list[SelectiveThreshold] = []
+        pending = items
+        for stage in range(count):
+            confidences: list[float | None] = []
+            correct: list[bool] = []
+            for sample, criterion, met in pending:
+                found = lookup(stage, sample, criterion)
+                answered = found.verdict is not Verdict.ERROR
+                confidences.append(found.confidence if answered else None)
+                correct.append(_agrees(found, met))
+            test = selective_threshold(
+                confidences, correct, alpha=alpha, delta=delta / count, grid=grid
+            )
+            cutoff = math.inf if test.threshold is None else test.threshold
+            if test.threshold is None:
+                _log.warning(
+                    "stage %d of the cascade found no threshold for alpha=%g on the %d "
+                    "labelled criteria that reached it, so every answer it gives moves on. "
+                    "More labels or a larger alpha may find one",
+                    stage + 1,
+                    alpha,
+                    len(pending),
+                )
+            chosen.append(cutoff)
+            tests.append(test)
+            pending = [
+                item
+                for item, c in zip(pending, confidences, strict=True)
+                if c is None or c < cutoff
+            ]
+        self.thresholds = chosen[: len(self.stages) - 1]
+        self.abstain = chosen[-1] if abstain else None
+        self.escalate_unscored = True
+        return CascadeCalibration(
+            thresholds=tuple(self.thresholds),
+            abstain=self.abstain,
+            alpha=alpha,
+            delta=delta,
+            stages=tuple(tests),
+            skipped=skipped,
+        )
+
+
+def _agrees(result: CriterionResult, met: bool | None) -> bool:
+    """Whether people agreed with ``result``, who said met, not met or N/A as None."""
+    if met is None:
+        return result.verdict is Verdict.NA
+    if result.verdict is Verdict.MET:
+        return met
+    return result.verdict is Verdict.UNMET and not met

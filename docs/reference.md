@@ -106,6 +106,14 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.metrics.ppi_mean
 
+## Calibration
+
+::: tessera.metrics.selective_threshold
+
+::: tessera.metrics.SelectiveThreshold
+
+::: tessera.graders.cascade.CascadeCalibration
+
 ## Exporting
 
 ::: tessera.export.evaluations

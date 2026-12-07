@@ -21,7 +21,7 @@ from typing import Any
 from tessera import observe, prompts
 from tessera.criterion import Criterion
 from tessera.errors import JudgeError
-from tessera.graders.base import VERDICTS, Grader
+from tessera.graders.base import VERDICTS, Calibrator, Grader, calibrated
 from tessera.judges import Completion, Judge
 from tessera.parsing import normalize_label, parse_verdict
 from tessera.results import CriterionResult, Verdict
@@ -73,9 +73,21 @@ class Logprob(Grader):
 
     ``top_logprobs`` is how many alternatives to ask for. Ten is the most many
     servers allow. Scaled criteria fall back to the usual sampled rating.
+
+    ``calibrator`` maps ``p(yes)`` to a better probability once the judge has replied,
+    a fitted :class:`~tessera.metrics.PlattScaler` say. The verdict, value and
+    confidence follow from the mapped probability. Prompts and cache keys stay the
+    same, and N/A answers and verdicts read from the reply's text are left alone.
     """
 
-    def __init__(self, judge: Judge | str, *, top_logprobs: int = 10, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        judge: Judge | str,
+        *,
+        top_logprobs: int = 10,
+        calibrator: Calibrator | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(judge, **kwargs)
         if not 1 <= top_logprobs <= 20:
             raise ValueError("top_logprobs should be between 1 and 20")
@@ -83,7 +95,10 @@ class Logprob(Grader):
             raise ValueError(
                 f"{self.profile.key} always thinks first, so its first token is not the answer"
             )
+        if calibrator is not None and not callable(calibrator):
+            raise TypeError("calibrator should be a function from a probability to another")
         self.top_logprobs = top_logprobs
+        self.calibrator = calibrator
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
@@ -136,7 +151,8 @@ class Logprob(Grader):
                 result = CriterionResult.from_verdict(
                     criterion, Verdict.MET if p >= 0.5 else Verdict.UNMET
                 )
-                return result.model_copy(update={"value": p, "confidence": max(p, 1 - p)})
+                result = result.model_copy(update={"value": p, "confidence": max(p, 1 - p)})
+                return calibrated(result, self.calibrator)
         parsed = parse_verdict(completion.text)
         if parsed is None or (parsed.label == "na" and not criterion.allow_na):
             return None

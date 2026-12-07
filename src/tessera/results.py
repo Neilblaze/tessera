@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from tessera.checks import Outcome
 from tessera.criterion import Criterion
@@ -40,6 +40,18 @@ class CriterionResult(BaseModel):
     error: str | None = None
     raw: str | None = None
     section: str | None = None
+    # for a cascade, the 0 based index of the stage whose answer was kept. Only set when
+    # the cascade uses escalate_unscored, abstain or calibrate
+    stage: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_unset_stage(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        # an unset stage is left out of every dump, so results read exactly as before it
+        # existed. no return type, so json schemas still list the fields
+        data = handler(self)
+        if self.stage is None and isinstance(data, dict):
+            data.pop("stage", None)
+        return data
 
     @classmethod
     def from_verdict(

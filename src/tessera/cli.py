@@ -446,6 +446,13 @@ def make_grader(args: argparse.Namespace) -> Grader:
         return graders[0]
     panel = getattr(args, "panel", "jury")
     if panel == "cascade":
+        if any(not isinstance(g, (Logprob, Decision)) for g in graders[:-1]):
+            print(
+                f"tessera: with -g {args.grader}, cascade stages before the last that use a "
+                "chat judge report no confidence, so only the criteria they fail move on to "
+                "the next judge. -g logprob, or a decision model as the first judge, reports one",
+                file=sys.stderr,
+            )
         return Cascade(
             graders, threshold=args.threshold, concurrency=args.concurrency, on_error=on_error
         )

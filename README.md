@@ -259,8 +259,46 @@ first stage sure enough of it,
 k^{*}(i) = \min\Big(\big\{\, k < K \;:\; c_{ik} \ge \tau_k \,\big\} \cup \{K\}\Big)
 ```
 
-where a stage that reports no confidence counts as sure unless it failed. If the
-last stage fails, the most confident earlier answer stands.
+where a stage that reports no confidence counts as sure unless it failed, or unless
+`escalate_unscored` is set. If the last stage fails, the most confident earlier answer
+stands. With `abstain` set to $\tau_K$ the last stage has to be sure too, and a
+criterion it is not sure of, or fails on, is left ungraded,
+
+```math
+\text{criterion } i \text{ is graded} \iff k^{*}(i) \lt K \ \text{ or } \ c_{iK} \ge \tau_K
+```
+
+`Cascade.calibrate` picks the thresholds from hand labels with the fixed sequence test
+of [Jung et al. 2024](https://arxiv.org/abs/2407.18370). For one stage, take the $n(\lambda)$ labelled answers with
+confidence at least $\lambda$, of which $k(\lambda)$ were wrong. The
+[Clopper Pearson](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval#Clopper%E2%80%93Pearson_interval)
+upper bound on their error rate at level $1 - \delta$ is
+
+```math
+\hat{r}(\lambda) = \max \Big\{\, r \;:\; \sum_{j=0}^{k(\lambda)} \binom{n(\lambda)}{j} \, r^{j} (1 - r)^{n(\lambda) - j} \ge \delta \,\Big\}
+```
+
+The grid $\lambda_1 \gt \lambda_2 \gt \dots$, 0.95 down to 0 in steps of 0.05, is
+walked from the top, skipping points no answer reaches, and the threshold is the last
+point before the first one whose bound is above $\alpha$,
+
+```math
+\hat{\lambda} = \lambda_{j^{*}}
+\qquad
+j^{*} = \max \big\{\, j \;:\; \hat{r}(\lambda_{l}) \le \alpha \ \text{ for every tested } l \le j \,\big\}
+```
+
+or none, $\hat{\lambda} = \infty$, when the first point tested fails. Each stage is
+tested on the labelled criteria the stages before it passed on, at $\delta / m$ for
+$m$ stages tested, the first $K - 1$ or all $K$ with `abstain`. When the labels are
+independent draws like the graded criteria, with probability at least $1 - \delta$
+
+```math
+P\big(\text{wrong} \mid \text{stage } k \text{ settles it}\big) \le \alpha \quad \text{for every tested stage } k
+```
+
+so the criteria the cascade grades are wrong at most $\alpha$ of the time, all of them
+with `abstain` and those settled before the last stage without it.
 
 ### Pairwise preference and ratings
 
@@ -403,8 +441,8 @@ corrects a lean towards yes or no.
 
 > [!TIP]
 > Small judges are usually overconfident, with probabilities bunched up near 0 and 1.
-> Fit a `PlattScaler` on a few dozen hand labels and pick cascade thresholds on the
-> scaled values.
+> Fit a `PlattScaler` on a few dozen hand labels and pass the scaler to the stage as
+> `calibrator=`, then let `Cascade.calibrate` pick the thresholds from the same labels.
 
 ### How sure a score is
 

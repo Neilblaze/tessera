@@ -3,7 +3,17 @@ import math
 import httpx
 import pytest
 
-from tessera import Completion, Criterion, FunctionJudge, Logprob, OpenAICompatible, Rubric, Verdict
+from tessera import (
+    Completion,
+    Criterion,
+    FunctionJudge,
+    Logprob,
+    OpenAICompatible,
+    Rubric,
+    Scale,
+    Verdict,
+)
+from tessera.metrics import PlattScaler
 
 
 def lp(*pairs):
@@ -128,3 +138,88 @@ async def test_variants_through_the_grader():
     judge = fixed([[("ĠYes", math.log(0.45)), ("ĠNo", math.log(0.15)), ("Ġyes", math.log(0.15))]])
     result = await Logprob(judge).grade(Rubric(["x"]), "y")
     assert result.criteria[0].value == pytest.approx(0.6 / 0.75)
+
+
+def sigmoid(x):
+    return 1 / (1 + math.exp(-x))
+
+
+async def test_a_calibrator_moves_value_verdict_and_confidence():
+    scaler = PlattScaler(a=0.5, b=1.0)
+    rubric = Rubric([Criterion("Cites a source", id="cites"), Criterion("Is polite", id="polite")])
+
+    def answer(messages, **options):
+        p = 0.1 if "Cites a source" in messages[-1]["content"] else 0.4
+        return Completion(text="NO", top_logprobs=lp(("YES", p), ("NO", 1 - p)))
+
+    result = await Logprob(FunctionJudge(answer), calibrator=scaler).grade(rubric, "x")
+    cites, polite = result.criteria
+    q = sigmoid(0.5 * math.log(0.1 / 0.9) + 1)
+    assert cites.value == pytest.approx(q)
+    assert cites.verdict is Verdict.UNMET
+    assert cites.confidence == pytest.approx(1 - q)
+    # p(yes) 0.4 maps above a half, so the verdict flips
+    assert polite.value == pytest.approx(sigmoid(0.5 * math.log(0.4 / 0.6) + 1))
+    assert polite.verdict is Verdict.MET
+    assert result.score == pytest.approx((cites.value + polite.value) / 2)
+
+
+async def test_an_identity_calibrator_changes_nothing():
+    judge = fixed(lp(("YES", 0.6), ("NO", 0.3)))
+    rubric = Rubric(["Cites a source", Criterion("Gives a dose", allow_na=True)])
+    plain = await Logprob(judge).grade(rubric, "x")
+    same = await Logprob(judge, calibrator=lambda p: p).grade(rubric, "x")
+    assert same == plain
+
+
+async def test_na_and_text_verdicts_are_not_calibrated():
+    seen = []
+
+    def calibrator(p):
+        seen.append(p)
+        return 1.0
+
+    na = fixed(lp(("NA", 0.7), ("NO", 0.2), ("YES", 0.1)))
+    result = await Logprob(na, calibrator=calibrator).grade(
+        Rubric([Criterion("Gives a dose", allow_na=True)]), "x"
+    )
+    assert result.criteria[0].verdict is Verdict.NA
+    text = fixed(None, text="NO")
+    result = await Logprob(text, calibrator=calibrator).grade(Rubric(["x"]), "y")
+    assert result.criteria[0].verdict is Verdict.UNMET
+    assert result.criteria[0].value == 0.0 and result.criteria[0].confidence is None
+    assert seen == []
+
+
+@pytest.mark.parametrize("bad", [1.5, -0.1, float("nan"), "0.5"])
+async def test_a_calibrator_that_gives_no_probability_raises(bad):
+    judge = fixed(lp(("YES", 0.6), ("NO", 0.4)))
+    with pytest.raises(ValueError, match="not a probability"):
+        await Logprob(judge, calibrator=lambda p: bad).grade(Rubric(["x"]), "y")
+    with pytest.raises(TypeError, match="calibrator"):
+        Logprob(judge, calibrator=0.5)
+
+
+async def test_a_calibrator_sends_the_same_prompts():
+    sent = []
+
+    def fn(messages, **options):
+        sent.append((messages, options))
+        return Completion(text="YES", top_logprobs=lp(("YES", 0.7), ("NO", 0.3)))
+
+    rubric = Rubric(["Cites a source", Criterion("Clear", scale=Scale(low=1, high=3))])
+
+    def scaled(messages, **options):
+        if not options.get("logprobs"):
+            sent.append((messages, options))
+            return "reason: fine\nscore: 2"
+        return fn(messages, **options)
+
+    await Logprob(FunctionJudge(scaled)).grade(rubric, "x", query="q")
+    plain = sorted(map(repr, sent))
+    assert len(plain) == 2
+    sent.clear()
+    await Logprob(FunctionJudge(scaled), calibrator=PlattScaler(0.5, 1.0)).grade(
+        rubric, "x", query="q"
+    )
+    assert sorted(map(repr, sent)) == plain

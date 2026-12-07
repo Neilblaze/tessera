@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import platform
 import sys
 from collections import Counter
@@ -169,6 +170,17 @@ def describe_grader(grader: Grader) -> dict[str, Any]:
         value = getattr(grader, name, None)
         if value is not None:
             out[name] = value
+    if "thresholds" in out:
+        # a cascade stage that never settles has math.inf, written as null
+        out["thresholds"] = [_finite(t) for t in out["thresholds"]]
+    abstain = getattr(grader, "abstain", None)
+    if isinstance(abstain, (int, float)):
+        out["abstain"] = _finite(abstain)
+    if getattr(grader, "escalate_unscored", False) is True:
+        out["escalate_unscored"] = True
+    calibrator = getattr(grader, "calibrator", None)
+    if calibrator is not None:
+        out["calibrator"] = describe_calibrator(calibrator)
     members = next(
         (getattr(grader, n) for n in ("jurors", "stages", "debaters") if hasattr(grader, n)),
         None,
@@ -178,6 +190,23 @@ def describe_grader(grader: Grader) -> dict[str, Any]:
     else:
         out["judge"] = describe_judge(grader.judge)
     return out
+
+
+def describe_calibrator(calibrator: Any) -> dict[str, Any]:
+    """A PlattScaler's two numbers, or the name of any other calibrator."""
+    from tessera.metrics.calibration import PlattScaler
+
+    if isinstance(calibrator, PlattScaler):
+        return {"type": "PlattScaler", "a": calibrator.a, "b": calibrator.b}
+    name = getattr(calibrator, "__qualname__", None) or type(calibrator).__qualname__
+    return {"type": name}
+
+
+def _finite(value: Any) -> Any:
+    """``value``, or None for a float json can't hold, so the file stays strict json."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 def git_state(start: str | Path | None = None) -> dict[str, str] | None:

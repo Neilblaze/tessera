@@ -19,6 +19,7 @@ from tessera.cache import Cache
 from tessera.cli import build_parser, make_grader
 from tessera.errors import JudgeError
 from tessera.judges import decision_model, from_spec, is_decision_spec
+from tessera.metrics import PlattScaler
 
 
 def default(qid, question):
@@ -378,3 +379,50 @@ async def test_a_decision_model_works_wherever_a_judge_goes(monkeypatch):
     assert summary["criteria"][0]["verdict"] == "met"
     monkeypatch.setenv("TESSERA_JUDGE", "laya:auto")
     assert isinstance(pick_judge(None), SystemOne)
+
+
+async def test_a_calibrator_maps_yes_or_no_answers_only():
+    scaler = PlattScaler(a=0.5, b=1.0)
+    transport, plain_calls = server()
+    plain = await Decision(client(transport)).grade(RUBRIC, "Paris.")
+    transport, calls = server()
+    result = await Decision(client(transport), calibrator=scaler).grade(RUBRIC, "Paris.")
+    met, mistake, na_ok, scaled = result.criteria
+    # noul answers, the mistake included
+    assert met.value == pytest.approx(scaler(0.9))
+    assert met.confidence == pytest.approx(scaler(0.9))
+    assert mistake.value == pytest.approx(scaler(0.9))
+    # the yes or no part of a choice
+    assert na_ok.value == pytest.approx(scaler(0.8 / 0.95))
+    assert na_ok.verdict is Verdict.MET
+    # scaled answers stay as they were, and so does the request
+    assert scaled == plain.criteria[3]
+    assert met.raw == plain.criteria[0].raw
+    assert calls[0][1] == plain_calls[0][1]
+
+
+async def test_a_calibrator_leaves_na_answers_alone():
+    def answer(qid, question):
+        probs = {"yes": 0.1, "no": 0.1, "na": 0.8}
+        return {"type": "choice", "choice": "na", "probabilities": probs}
+
+    transport, _ = server(answer)
+    rubric = Rubric([Criterion("Warns about pickpockets", allow_na=True)])
+    result = await Decision(client(transport), calibrator=lambda p: 1.0).grade(rubric, "Paris.")
+    assert result.criteria[0].verdict is Verdict.NA
+    assert result.criteria[0].confidence == pytest.approx(0.8)
+
+
+def test_a_bad_calibrator_raises_instead_of_failing_the_criterion():
+    from tessera.graders.decision import from_answer, read
+    from tessera.judges.systemone import Answers
+
+    criterion = Criterion("Is polite")
+    reply = Answers(model="m", answers={"c0": {"type": "noul", "noul": 0.9}})
+    with pytest.raises(ValueError, match="not a probability"):
+        read(criterion, reply, "c0", calibrator=lambda p: 2.0)
+    found = from_answer(criterion, {"type": "noul", "noul": 0.9}, calibrator=lambda p: 0.2)
+    assert found.verdict is Verdict.UNMET and found.value == 0.2
+    assert found.confidence == pytest.approx(0.8)
+    with pytest.raises(TypeError, match="calibrator"):
+        Decision(client(server()[0]), calibrator="platt")

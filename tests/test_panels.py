@@ -102,6 +102,31 @@ async def test_cascade_legacy_keeps_an_unsure_answer():
     assert found.verdict is Verdict.UNMET
 
 
+async def test_full_cascade_escalates_unscored_agent_run_answers_when_asked():
+    # a plain judge gives an agent run window no confidence, so its answer stands
+    found = await grade_run(Cascade([says("NO", "small"), says("YES", "big")], panels="full"))
+    assert found.verdict is Verdict.UNMET and found.stage is None
+    cascade = Cascade(
+        [says("NO", "small"), says("YES", "big")], panels="full", escalate_unscored=True
+    )
+    found = await grade_run(cascade)
+    assert found.verdict is Verdict.MET
+    assert found.stage == 1 and found.reason.startswith("stage 2")
+    assert cascade.decided == {1: 1}
+
+
+async def test_full_cascade_abstains_on_an_agent_run():
+    split = Jury([says("YES", "a"), says("NO", "b")], panels="full")
+    cascade = Cascade(
+        [says("NO", "small"), split], panels="full", escalate_unscored=True, abstain=0.75
+    )
+    found = await grade_run(cascade)
+    assert found.verdict is Verdict.ERROR
+    assert found.error.startswith("abstained, stage 2 said ")
+    assert found.error.endswith("with confidence 0.5, below 0.75")
+    assert cascade.decided == {}
+
+
 async def test_env_turns_full_panels_on(monkeypatch):
     monkeypatch.setenv("TESSERA_PANELS", "full")
     debaters = [says("YES", "a"), says("NO", "b"), says("NO", "c")]

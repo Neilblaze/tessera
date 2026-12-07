@@ -83,6 +83,15 @@ from tessera import Cascade, Decision
 cascade = Cascade([Decision("laya:auto"), "ollama:qwen3:8b"], threshold=0.9)
 ```
 
+A model that leans one way, as Laya leans towards no, is better fixed before the threshold is applied. Fit a `PlattScaler` on its probabilities against your labels and pass it as `calibrator`, and its answers are scaled once they come back. N/A answers and scaled criteria are left as they are. [Thresholds with a guarantee](panels.md#thresholds-with-a-guarantee) shows how to pick the threshold from the same labels.
+
+```python
+from tessera.metrics import PlattScaler, probabilities
+
+scaler = PlattScaler.fit(*probabilities(laya_results, labels))
+cascade = Cascade([Decision("laya:auto", calibrator=scaler), "ollama:qwen3:8b"], threshold=0.9)
+```
+
 Juries take decision models too. The other graders refuse them, wrapped in `CachedJudge` or not, since they need a judge that writes text.
 
 ## Checking one against people

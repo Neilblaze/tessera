@@ -15,11 +15,13 @@ from tessera.metrics.agreement import (
 from tessera.metrics.calibration import (
     Bin,
     PlattScaler,
+    SelectiveThreshold,
     brier,
     calibration_bins,
     expected_calibration_error,
     max_calibration_error,
     probabilities,
+    selective_threshold,
 )
 from tessera.metrics.intervals import (
     Comparison,
@@ -41,6 +43,7 @@ __all__ = [
     "Interval",
     "PlattScaler",
     "Ratings",
+    "SelectiveThreshold",
     "agreement_by_criterion",
     "binary_agreement",
     "bootstrap_ci",
@@ -63,6 +66,7 @@ __all__ = [
     "probabilities",
     "reliability",
     "score_agreement",
+    "selective_threshold",
     "sign_test",
     "spearman",
     "weighted_kappa",

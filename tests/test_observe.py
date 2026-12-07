@@ -1,15 +1,17 @@
 import io
 import json
 import logging
+import math
 
 import httpx
 import pytest
 
-from tessera import FunctionJudge, Jury, PerCriterion, Rubric, manifest, observe
+from tessera import Cascade, FunctionJudge, Jury, Logprob, PerCriterion, Rubric, manifest, observe
 from tessera.cache import Cache, CachedJudge
 from tessera.cli import main
 from tessera.errors import JudgeError
 from tessera.judges import OpenAICompatible
+from tessera.metrics import PlattScaler
 from tessera.runner import Report, evaluate
 
 RUBRIC = Rubric(["Names Paris", "Is polite"])
@@ -182,6 +184,38 @@ def test_manifest_describes_panels():
     found = manifest.describe_grader(jury)
     assert found["type"] == "Jury" and found["method"] == "mean"
     assert [m["judge"]["name"] for m in found["members"]] == ["a", "b"]
+
+
+def test_manifest_records_calibration_settings_only_when_set():
+    a, b = FunctionJudge(yes, name="a"), FunctionJudge(yes, name="b")
+    plain = manifest.describe_grader(Cascade([Logprob(a), b]))
+    assert plain["thresholds"] == [0.75]
+    assert not {"abstain", "escalate_unscored", "calibrator"} & set(plain)
+    assert "calibrator" not in plain["members"][0]
+
+    def my_calibrator(p):
+        return p
+
+    cascade = Cascade(
+        [Logprob(a, calibrator=PlattScaler(a=0.5, b=1.0)), Logprob(b, calibrator=my_calibrator), b],
+        threshold=[math.inf, 0.9],
+        abstain=0.8,
+        escalate_unscored=True,
+    )
+    found = manifest.describe_grader(cascade)
+    assert found["thresholds"] == [None, 0.9]
+    assert found["abstain"] == 0.8 and found["escalate_unscored"] is True
+    first, second, _ = found["members"]
+    assert first["calibrator"] == {"type": "PlattScaler", "a": 0.5, "b": 1.0}
+    assert second["calibrator"]["type"].endswith("my_calibrator")
+
+    def strict(name):
+        raise ValueError(f"{name} is not json")
+
+    built = manifest.build(grader=Cascade([a, b], threshold=math.inf, abstain=math.inf))
+    text = json.dumps(built, default=str)
+    again = json.loads(text, parse_constant=strict)
+    assert again["grader"]["thresholds"] == [None] and again["grader"]["abstain"] is None
 
 
 def test_git_state_reads_files(tmp_path):

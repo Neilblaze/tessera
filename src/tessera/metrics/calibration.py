@@ -228,3 +228,149 @@ def probabilities(
             probs.append(found.value)
             truth.append(bool(met))
     return probs, truth
+
+
+# the thresholds selective_threshold tries, from 0.95 down to 0 in steps of 0.05. A
+# coarse grid gives each point more answers, so a small label set finds one more often
+GRID: tuple[float, ...] = tuple(i / 20 for i in range(19, -1, -1))
+
+
+@dataclass(frozen=True)
+class SelectiveThreshold:
+    """What :func:`selective_threshold` found.
+
+    ``threshold`` is the last grid point that passed before the first that failed, or
+    None when none did. ``accepted`` is how many answers had at least that confidence,
+    ``errors``
+    how many of those were wrong, and ``bound`` the upper confidence bound on their
+    error rate. With no threshold, the numbers are those of the point that failed.
+    ``total`` counts every answer given, those with no confidence too.
+    """
+
+    threshold: float | None
+    accepted: int
+    errors: int
+    bound: float
+    total: int
+
+    @property
+    def coverage(self) -> float:
+        """The share of answers that the threshold lets stand."""
+        if self.threshold is None or not self.total:
+            return 0.0
+        return self.accepted / self.total
+
+
+def _binomial_cdf(k: int, n: int, r: float) -> float:
+    """$P(\\text{Bin}(n, r) \\le k)$, summed exactly in log space."""
+    if k >= n or r <= 0.0:
+        return 1.0
+    if r >= 1.0:
+        return 0.0
+    log_r, log_q = math.log(r), math.log1p(-r)
+    top = math.lgamma(n + 1)
+    total = 0.0
+    for i in range(k + 1):
+        log_choose = top - math.lgamma(i + 1) - math.lgamma(n - i + 1)
+        total += math.exp(log_choose + i * log_r + (n - i) * log_q)
+    return min(total, 1.0)
+
+
+def _binomial_upper(errors: int, n: int, delta: float) -> float:
+    """One sided Clopper Pearson upper bound on an error rate, at level ``1 - delta``.
+
+    The largest $r$ with $P(\\text{Bin}(n, r) \\le k) \\ge \\delta$, for $k$ errors in
+    $n$ answers. With no errors it is $1 - \\delta^{1/n}$. Found by bisection.
+    """
+    if n < 1 or not 0 <= errors <= n:
+        raise ValueError("need at least one answer, and errors between 0 and the answers")
+    if errors == n:
+        return 1.0
+    low, high = 0.0, 1.0
+    while high - low > 1e-12:
+        mid = (low + high) / 2
+        if _binomial_cdf(errors, n, mid) >= delta:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def selective_threshold(
+    confidences: Sequence[float | None],
+    correct: Sequence[bool],
+    *,
+    alpha: float,
+    delta: float = 0.1,
+    grid: Sequence[float] = GRID,
+) -> SelectiveThreshold:
+    """A confidence a judge's answers can stand on, so that those answers are wrong at
+    most ``alpha`` of the time, with probability ``1 - delta``.
+
+    ``confidences`` holds the judge's confidence in each of its answers, None where it
+    gave none, and ``correct`` whether people agreed with that answer. This is the
+    fixed sequence test of Jung et al. 2024, "Trust or Escalate". It walks ``grid``
+    from the top. At each point $\\lambda$ it takes the $n$ answers with confidence at
+    least $\\lambda$, $k$ of them wrong, and bounds their error rate by the exact
+    one sided binomial (Clopper Pearson) bound at level $1 - \\delta$. It stops at the
+    first point whose bound is above ``alpha`` and returns the last point that passed.
+    Points that no answer reaches are skipped, and an answer with no confidence never
+    counts.
+
+    The guarantee: if the labelled answers are independent draws from the same
+    distribution as the answers the threshold will be used on, and ``grid``,
+    ``alpha`` and ``delta`` were chosen before looking at the labels, then with
+    probability at least $1 - \\delta$ over the labelled set, a new answer with
+    confidence at or above the returned threshold disagrees with people with
+    probability at most ``alpha``. Testing the points in a fixed order and stopping at
+    the first failure is what lets one ``delta`` cover the whole walk. Skipping the
+    points above the most confident answer is not in the paper, where such a point
+    fails. It can only make the bound a little optimistic, and only when the top of
+    the grid is barely reached.
+
+    No threshold is a normal outcome on a small label set. With no errors, a point
+    needs 22 answers to pass at ``alpha=0.1`` and ``delta=0.1``.
+    """
+    if len(confidences) != len(correct):
+        raise ValueError(f"got {len(confidences)} confidences and {len(correct)} answers")
+    if not 0 < alpha < 1:
+        raise ValueError("alpha is an error rate, between 0 and 1")
+    if not 0 < delta < 1:
+        raise ValueError("delta is a probability, between 0 and 1")
+    points = [float(g) for g in grid]
+    if not points:
+        raise ValueError("the grid is empty")
+    if any(not 0.0 <= g <= 1.0 for g in points):
+        raise ValueError("grid points are confidences, between 0 and 1")
+    if any(a <= b for a, b in zip(points, points[1:], strict=False)):
+        raise ValueError("the grid should go strictly down, from the highest point")
+    if any(c is not None and not 0.0 <= c <= 1.0 for c in confidences):
+        raise ValueError("confidences should be between 0 and 1, or None")
+    pairs = sorted(
+        ((c, bool(ok)) for c, ok in zip(confidences, correct, strict=True) if c is not None),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
+    total = len(confidences)
+    passed: SelectiveThreshold | None = None
+    accepted = errors = 0
+    bound = 1.0
+    for point in points:
+        # the answers are sorted, so each point only adds the ones it newly reaches
+        reached = accepted
+        while accepted < len(pairs) and pairs[accepted][0] >= point:
+            errors += not pairs[accepted][1]
+            accepted += 1
+        if not accepted:
+            continue
+        if accepted != reached or passed is None:
+            bound = _binomial_upper(errors, accepted, delta)
+        if bound > alpha:
+            if passed is not None:
+                return passed
+            return SelectiveThreshold(None, accepted, errors, bound, total)
+        passed = SelectiveThreshold(point, accepted, errors, bound, total)
+    if passed is not None:
+        return passed
+    # no answer had a confidence, so nothing could be tested
+    return SelectiveThreshold(None, 0, 0, 1.0, total)

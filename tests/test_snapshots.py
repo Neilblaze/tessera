@@ -612,6 +612,10 @@ VERDICT_CORPUS = [
     "criterion_status: MET",
     "result: unmet",
     "label: NA",
+    'The format is {"verdict": "YES"} for met.\nreason: missing\nverdict: NO',
+    '```json\n{"verdict": "YES"}\n```\nOn reflection, verdict: NO',
+    '{"verdict": "NO"} then later {"verdict": "YES"}',
+    '{"reason": "it says verdict: NO", "verdict": "YES"}',
 ]
 
 BATCH_CORPUS = [
@@ -629,6 +633,8 @@ BATCH_CORPUS = [
     ("nothing useful here", 2),
     ("C1: maybe | unsure", 1),
     ('C1: NO | reason\n{"1": "YES"}', 1),
+    ('C1: YES | a\nC2: NO | b\n{"1": "NO"}', 2),
+    ('{"1": "YES", "2": "YES"}\nC2: NO | fixed it', 2),
 ]
 
 SCORE_CORPUS = [
@@ -653,6 +659,8 @@ SCORE_CORPUS = [
     ("score: -1", -2, 2),
     ("score: five", 1, 5),
     ("<think>score: 1</think>score: 5", 1, 5),
+    ('```json\n{"score": 5}\n```\nActually score: 3', 1, 5),
+    ("[RESULT] 3\nscore: 4", 1, 5),
 ]
 
 JSON_CORPUS = [

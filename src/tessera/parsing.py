@@ -2,12 +2,19 @@
 
 Small judges rarely stick to the format. They wrap JSON in code fences, add a
 preamble, bold the answer, or repeat the instructions before answering. The
-parsers try the strict reading first and fall back to looser ones.
+parsers collect every answer they can find, JSON objects and answer lines alike,
+and the one written last wins, since models restate the format or show an example
+before they answer and sometimes correct themselves. A lone label or number on the
+final line is the fallback when there is nothing else.
+
+``TESSERA_PARSER=legacy`` brings back the reading from before 0.4, where any JSON
+object beat answer lines wherever they were.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -153,8 +160,18 @@ def normalize_label(value: object) -> Label | None:
     return _WORDS.get(key)
 
 
+PARSER_ENV = "TESSERA_PARSER"
+
+
+def _legacy() -> bool:
+    return os.environ.get(PARSER_ENV, "").strip().lower() == "legacy"
+
+
 def extract_json(text: str) -> dict[str, Any] | None:
-    """Last JSON object in ``text`` that parses, after a light cleanup."""
+    """Last JSON object in ``text`` that parses, after a light cleanup.
+
+    Objects in code fences come before bare ones, whatever their position.
+    """
     fenced = [m.group(1) for m in _FENCE.finditer(text)]
     for raw in [*reversed(fenced), *reversed(_brace_spans(text))]:
         obj = _loads(raw)
@@ -163,8 +180,82 @@ def extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+def json_objects(text: str) -> list[tuple[int, int, dict[str, Any]]]:
+    """Every JSON object in ``text`` that parses, as ``(start, end, object)`` in order.
+
+    A code fence whose content parses counts once, for the whole fence.
+    """
+    found: list[tuple[int, int, dict[str, Any]]] = []
+    for m in _FENCE.finditer(text):
+        obj = _loads(m.group(1))
+        if isinstance(obj, dict):
+            found.append((m.start(), m.end(), obj))
+    fences = [(start, end) for start, end, _ in found]
+    for start, end in _brace_offsets(text):
+        if _inside(start, fences):
+            continue
+        obj = _loads(text[start:end])
+        if isinstance(obj, dict):
+            found.append((start, end, obj))
+    return sorted(found, key=lambda f: f[0])
+
+
+def _inside(at: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= at < end for start, end in spans)
+
+
+def _lowered(obj: dict[str, Any]) -> dict[str, Any]:
+    return {str(k).lower(): v for k, v in obj.items()}
+
+
+def _reason_in(lowered: dict[str, Any]) -> str:
+    return next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "").strip()
+
+
+def _verdict_in(obj: dict[str, Any]) -> ParsedVerdict | None:
+    lowered = _lowered(obj)
+    for key in VERDICT_KEYS:
+        label = normalize_label(lowered.get(key))
+        if label is not None:
+            return ParsedVerdict(label, _reason_in(lowered))
+    return None
+
+
 def parse_verdict(text: str) -> ParsedVerdict | None:
     """Read a yes or no verdict, or return None when there isn't a clear one."""
+    if _legacy():
+        return _legacy_verdict(text)
+    found: list[tuple[int, ParsedVerdict]] = []
+    spans = []
+    for start, end, obj in json_objects(text):
+        spans.append((start, end))
+        verdict = _verdict_in(obj)
+        if verdict is not None:
+            found.append((start, verdict))
+    for match in _VERDICT_LINE.finditer(text):
+        if _inside(match.start(), spans) or _ECHO.match(match.group("rest")):
+            continue
+        label = normalize_label(match.group(1))
+        if label is not None:
+            at = match.start()
+            found.append((at, ParsedVerdict(label, _reason_from_text(text, at))))
+    if found:
+        return max(found, key=lambda f: f[0])[1]
+    return _lone_verdict(text)
+
+
+def _lone_verdict(text: str) -> ParsedVerdict | None:
+    # loosest reading, a lone label on the final line, "no idea" must not count as NO
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    if lines:
+        lone = _LONE_LABEL.match(lines[-1].strip())
+        label = normalize_label(lone.group(1)) if lone else None
+        if label is not None:
+            return ParsedVerdict(label, _reason_from_text(text, len(text) - len(lines[-1])))
+    return None
+
+
+def _legacy_verdict(text: str) -> ParsedVerdict | None:
     obj = extract_json(text)
     if obj is not None:
         lowered = {str(k).lower(): v for k, v in obj.items()}
@@ -181,15 +272,7 @@ def parse_verdict(text: str) -> ParsedVerdict | None:
         label = normalize_label(match.group(1))
         if label is not None:
             return ParsedVerdict(label, _reason_from_text(text, match.start()))
-
-    # loosest reading, a lone label on the final line, "no idea" must not count as NO
-    lines = [line for line in text.strip().splitlines() if line.strip()]
-    if lines:
-        lone = _LONE_LABEL.match(lines[-1].strip())
-        label = normalize_label(lone.group(1)) if lone else None
-        if label is not None:
-            return ParsedVerdict(label, _reason_from_text(text, len(text) - len(lines[-1])))
-    return None
+    return _lone_verdict(text)
 
 
 # horizontal whitespace only, so one answer line can never swallow the next
@@ -200,29 +283,55 @@ _BATCH_LINE = re.compile(
 )
 
 
+def _batch_in(obj: dict[str, Any], count: int) -> dict[int, ParsedVerdict]:
+    found: dict[int, ParsedVerdict] = {}
+    for key, value in obj.items():
+        digits = re.sub(r"\D", "", str(key))
+        if not digits:
+            continue
+        index = int(digits) - 1
+        if isinstance(value, dict):
+            lowered = _lowered(value)
+            label = next((normalize_label(lowered[k]) for k in VERDICT_KEYS if k in lowered), None)
+            reason = _reason_in(lowered)
+        else:
+            label, reason = normalize_label(value), ""
+        if label is not None and 0 <= index < count:
+            found[index] = ParsedVerdict(label, reason)
+    return found
+
+
 def parse_batch(text: str, count: int) -> dict[int, ParsedVerdict]:
     """Verdicts for a batched prompt, keyed by zero based criterion index.
 
-    Criteria the model skipped are simply missing from the result.
+    Criteria the model skipped are simply missing from the result. When a criterion
+    is answered more than once, the answer written last wins.
     """
+    if _legacy():
+        return _legacy_batch(text, count)
+    placed: dict[int, tuple[int, ParsedVerdict]] = {}
+    spans = []
+    for start, end, obj in json_objects(text):
+        spans.append((start, end))
+        for index, verdict in _batch_in(obj, count).items():
+            placed[index] = (start, verdict)
+    for match in _BATCH_LINE.finditer(text):
+        if _inside(match.start(), spans):
+            continue
+        index = int(match.group(1)) - 1
+        label = normalize_label(match.group(2))
+        if label is not None and 0 <= index < count:
+            if index not in placed or placed[index][0] <= match.start():
+                reason = match.group("reason").strip(" |*")
+                placed[index] = (match.start(), ParsedVerdict(label, reason))
+    return {index: placed[index][1] for index in sorted(placed)}
+
+
+def _legacy_batch(text: str, count: int) -> dict[int, ParsedVerdict]:
     found: dict[int, ParsedVerdict] = {}
     obj = extract_json(text)
     if obj is not None:
-        for key, value in obj.items():
-            digits = re.sub(r"\D", "", str(key))
-            if not digits:
-                continue
-            index = int(digits) - 1
-            if isinstance(value, dict):
-                lowered = {str(k).lower(): v for k, v in value.items()}
-                label = next(
-                    (normalize_label(lowered[k]) for k in VERDICT_KEYS if k in lowered), None
-                )
-                reason = next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "")
-            else:
-                label, reason = normalize_label(value), ""
-            if label is not None and 0 <= index < count:
-                found[index] = ParsedVerdict(label, reason.strip())
+        found = _batch_in(obj, count)
         if found:
             return found
     for match in _BATCH_LINE.finditer(text):
@@ -247,25 +356,37 @@ def parse_score(text: str, low: int, high: int) -> ParsedScore | None:
         value = float(raw)
         return ParsedScore(value, reason) if low <= value <= high else None
 
-    obj = extract_json(text)
-    if obj is not None:
-        lowered = {str(k).lower(): v for k, v in obj.items()}
-        reason = next((str(lowered[k]) for k in REASON_KEYS if lowered.get(k)), "").strip()
-        for key in SCORE_KEYS:
-            value = lowered.get(key)
-            if isinstance(value, bool):
-                continue
-            if isinstance(value, (int, float)) or (
-                isinstance(value, str) and re.fullmatch(_NUMBER, value.strip())
-            ):
-                return accept(str(value).strip(), None, reason)
-
-    for pattern in (_PROMETHEUS, _SCORE_TAG, _SCORE_LINE):
-        matches = list(pattern.finditer(text))
-        if matches:
-            last = matches[-1]
-            denominator = last.group(2) if pattern is _SCORE_LINE else None
-            return accept(last.group(1), denominator, _reason_from_text(text, last.start()))
+    if _legacy():
+        obj = extract_json(text)
+        if obj is not None:
+            found = _score_in(obj)
+            if found is not None:
+                return accept(found[0], None, found[1])
+        for pattern in (_PROMETHEUS, _SCORE_TAG, _SCORE_LINE):
+            matches = list(pattern.finditer(text))
+            if matches:
+                last = matches[-1]
+                denominator = last.group(2) if pattern is _SCORE_LINE else None
+                return accept(last.group(1), denominator, _reason_from_text(text, last.start()))
+    else:
+        # (position, number, denominator, reason), None for a reason read from the text
+        placed: list[tuple[int, str, str | None, str | None]] = []
+        spans = []
+        for start, end, obj in json_objects(text):
+            spans.append((start, end))
+            found = _score_in(obj)
+            if found is not None:
+                placed.append((start, found[0], None, found[1]))
+        for pattern in (_PROMETHEUS, _SCORE_TAG, _SCORE_LINE):
+            for m in pattern.finditer(text):
+                if not _inside(m.start(), spans):
+                    denominator = m.group(2) if pattern is _SCORE_LINE else None
+                    placed.append((m.start(), m.group(1), denominator, None))
+        if placed:
+            at, number, denominator, reason = max(placed, key=lambda p: p[0])
+            if reason is None:
+                reason = _reason_from_text(text, at)
+            return accept(number, denominator, reason)
 
     lines = [line for line in text.strip().splitlines() if line.strip()]
     if lines:
@@ -273,6 +394,20 @@ def parse_score(text: str, low: int, high: int) -> ParsedScore | None:
         if lone:
             reason = _reason_from_text(text, len(text) - len(lines[-1]))
             return accept(lone.group(1), lone.group(2), reason)
+    return None
+
+
+def _score_in(obj: dict[str, Any]) -> tuple[str, str] | None:
+    """The score in a JSON object as text, with its reason."""
+    lowered = _lowered(obj)
+    for key in SCORE_KEYS:
+        value = lowered.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) or (
+            isinstance(value, str) and re.fullmatch(_NUMBER, value.strip())
+        ):
+            return str(value).strip(), _reason_in(lowered)
     return None
 
 
@@ -286,7 +421,12 @@ def _reason_from_text(text: str, verdict_at: int) -> str:
 
 def _brace_spans(text: str) -> list[str]:
     """Top level ``{...}`` spans, ignoring braces inside JSON strings."""
-    spans: list[str] = []
+    return [text[start:end] for start, end in _brace_offsets(text)]
+
+
+def _brace_offsets(text: str) -> list[tuple[int, int]]:
+    """Where the top level ``{...}`` spans are, as ``(start, end)``."""
+    spans: list[tuple[int, int]] = []
     depth, start, in_str, escaped = 0, -1, False, False
     for i, ch in enumerate(text):
         if in_str:
@@ -306,7 +446,7 @@ def _brace_spans(text: str) -> list[str]:
         elif ch == "}" and depth > 0:
             depth -= 1
             if depth == 0:
-                spans.append(text[start : i + 1])
+                spans.append((start, i + 1))
     return spans
 
 

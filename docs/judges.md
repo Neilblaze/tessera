@@ -89,6 +89,10 @@ Every grader trims the response to fit the judge's context window, cutting from 
 
 Many small models think before they answer. That helps on hard criteria and costs a lot of tokens on easy ones, and a model that runs out of tokens mid thought gives no verdict at all. Tessera strips think blocks from replies, gives thinking models a bigger reply budget, and retries with more room when a reply was cut off. For yes or no criteria, turning thinking off is usually the better trade, and `tune` does that for models where it is optional. See [Models](models.md).
 
+## Reading replies
+
+Small judges drift from the format. They wrap JSON in code fences, bold the answer, restate the instructions or show an example before they answer, and sometimes change their mind halfway. Tessera collects every answer it can find in a reply, JSON objects and `verdict:` or `score:` lines alike, and the one written last wins. A lone YES, NO or number on the last line is the fallback. A reply with nothing readable gets a repair prompt, and after the retries the criterion is left ungraded. Before 0.4 any JSON object beat answer lines wherever it stood; `TESSERA_PARSER=legacy` brings that back.
+
 ## Caching
 
 While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls.

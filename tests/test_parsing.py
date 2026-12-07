@@ -1,9 +1,12 @@
 import pytest
 
 from tessera.parsing import (
+    ParsedScore,
+    ParsedVerdict,
     extract_json,
     normalize_label,
     parse_batch,
+    parse_score,
     parse_verdict,
     split_reasoning,
 )
@@ -185,3 +188,45 @@ def test_mistral_think_brackets():
     assert answer == "verdict: NO"
     assert thought == "The reply has no source."
     assert parse_verdict("[THINK]long thought[/THINK]\nreason: none\nverdict: YES").label == "yes"
+
+
+# the answer written last wins, whether it is JSON or a line
+
+POSITIONAL = [
+    ('{"verdict": "YES"}\nverdict: NO', "no", "yes"),
+    ('verdict: NO\n{"verdict": "YES"}', "yes", "yes"),
+    ('The format is {"verdict": "YES"} for met.\nreason: missing\nverdict: NO', "no", "yes"),
+    ('```json\n{"verdict": "YES"}\n```\nOn reflection, verdict: NO', "no", "yes"),
+    ('{"verdict": "NO"} then later {"verdict": "YES"}', "yes", "yes"),
+    ('{"reason": "it says verdict: NO", "verdict": "YES"}', "yes", "yes"),
+]
+
+
+@pytest.mark.parametrize(("text", "label", "legacy"), POSITIONAL)
+def test_last_answer_wins(text, label, legacy, monkeypatch):
+    assert parse_verdict(text).label == label
+    monkeypatch.setenv("TESSERA_PARSER", "legacy")
+    assert parse_verdict(text).label == legacy
+
+
+def test_json_reason_is_kept_when_json_wins():
+    parsed = parse_verdict('verdict: NO\n{"verdict": "YES", "reason": "has a date"}')
+    assert parsed == ParsedVerdict("yes", "has a date")
+
+
+def test_batch_merges_json_and_lines(monkeypatch):
+    text = 'C1: YES | a\nC2: NO | b\n{"1": "NO"}'
+    found = parse_batch(text, 2)
+    assert {i: v.label for i, v in found.items()} == {0: "no", 1: "no"}
+    found = parse_batch('{"1": "YES", "2": "YES"}\nC2: NO | fixed it', 2)
+    assert found[1] == ParsedVerdict("no", "fixed it") and found[0].label == "yes"
+    monkeypatch.setenv("TESSERA_PARSER", "legacy")
+    assert {i: v.label for i, v in parse_batch(text, 2).items()} == {0: "no"}
+
+
+def test_score_written_last_wins(monkeypatch):
+    text = '```json\n{"score": 5}\n```\nActually score: 3'
+    assert parse_score(text, 1, 5).value == 3
+    assert parse_score('score: 2\n{"score": 4, "reason": "ok"}', 1, 5) == ParsedScore(4, "ok")
+    monkeypatch.setenv("TESSERA_PARSER", "legacy")
+    assert parse_score(text, 1, 5).value == 5

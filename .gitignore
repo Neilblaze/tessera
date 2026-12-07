@@ -21,6 +21,7 @@ htmlcov/
 .DS_Store
 .idea/
 .vscode/
+.analysis
 
 # built docs
 site/

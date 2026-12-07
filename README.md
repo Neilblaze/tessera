@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" alt="tessera logo" width="140">
+
 # tessera
 
 **Weighted rubric grading for model outputs and agent runs, with small local models doing the judging.**
@@ -16,10 +18,13 @@
 
 </div>
 
-Most LLM-as-a-judge setups assume a large hosted model. Tessera goes the other way. It
-expects a 1B to 9B model running on your own machine through Ollama, llama.cpp, vLLM
-or plain transformers, and every prompt it sends is built to fit that. Bigger and
-hosted models work too, through any OpenAI style endpoint.
+Most [LLM-as-a-judge](https://arxiv.org/abs/2306.05685) setups assume a large hosted model. Tessera
+goes the other way. It expects a 1B to 9B model running on your own machine through
+[Ollama](https://ollama.com), [llama.cpp](https://github.com/ggml-org/llama.cpp),
+[vLLM](https://github.com/vllm-project/vllm) or plain
+[transformers](https://huggingface.co/docs/transformers), and every prompt it sends is
+built to fit that. Bigger and hosted models work too, through any OpenAI style
+endpoint.
 
 It grades plain answers, whole agent runs, and runs where several agents hand work to
 each other.
@@ -36,7 +41,7 @@ pip install "tessera-evals @ git+https://github.com/Neilblaze/tessera"
 ```
 
 Extras are `local`, for judges that run inside Python with transformers, and `mcp`,
-for the MCP server.
+for the [MCP](https://modelcontextprotocol.io) server.
 
 > [!WARNING]
 > The distribution is `tessera-evals` and the import name is `tessera`. The plain
@@ -137,14 +142,14 @@ s = \frac{\sum_k W_k \, s_k}{\sum_k W_k}
 | Part | What it does |
 | --- | --- |
 | **Rubrics** | YAML, JSON or TOML files with weighted sections, criteria checked in plain Python (length, regex, JSON and so on), presets for common tasks, and a linter for criteria a small judge is likely to read two ways. |
-| **Graders** | One criterion at a time, a few at a time, from token probabilities, as a jury, as a cascade that escalates only when unsure, or as a debate. The chat graders retry replies they can't read, and all of them trim long responses to fit the judge's context. |
-| **Judges** | Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm, Jan, hosted OpenAI style APIs and in process transformers, plus Granite Guardian with your own criteria. Notes on about ninety small models, so thinking gets switched off and context windows are set right without you looking it up. |
+| **Graders** | One criterion at a time, a few at a time, from token probabilities, as a [jury](https://arxiv.org/abs/2404.18796), as a [cascade](https://arxiv.org/abs/2407.18370) that escalates only when unsure, or as a [debate](https://arxiv.org/abs/2308.07201). The chat graders retry replies they can't read, and all of them trim long responses to fit the judge's context. |
+| **Judges** | Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm, Jan, hosted OpenAI style APIs and in process transformers, plus [Granite Guardian](https://github.com/ibm-granite/granite-guardian) with your own criteria. Notes on about ninety small models, so thinking gets switched off and context windows are set right without you looking it up. |
 | **Decision models** | Jev, Clef and Laya grade a whole rubric in one request and put a probability on every criterion. |
-| **Agent runs** | Trajectories from chat messages, the Responses API, smolagents or OpenTelemetry spans. Rubrics over the whole run, step by step labels, tool call matching, and pass@k with pass^k for agents run more than once. |
-| **Multi agent runs** | Handoff graphs, loops, the fourteen MAST failure modes, blame for the step that broke a run, pipelines graded stage by stage, and numbers on how a team of agents split the work. |
-| **Text quality** | MQM style error spans with severities, and a sentence by sentence check that a response is backed by its source documents. |
-| **Comparisons** | Two responses compared with the order swapped, Bradley Terry and Elo ratings, and reports that compare whole runs with paired intervals. |
-| **Checking the judge** | Agreement with people through kappa, weighted kappa and Krippendorff's alpha, calibration with Platt scaling, and a benchmark script. |
+| **Agent runs** | Trajectories from chat messages, the [Responses API](https://developers.openai.com/api/reference/resources/responses), [smolagents](https://github.com/huggingface/smolagents) or [OpenTelemetry](https://opentelemetry.io/docs/concepts/signals/traces/) spans. Rubrics over the whole run, step by step labels, tool call matching, and pass@k with pass^k for agents run more than once. |
+| **Multi agent runs** | Handoff graphs, loops, the fourteen [MAST](https://arxiv.org/abs/2503.13657) failure modes, [blame](https://arxiv.org/abs/2505.00212) for the step that broke a run, pipelines graded stage by stage, and numbers on how a team of agents split the work. |
+| **Text quality** | [MQM](https://www.themqm.org/) style error spans with severities, and a sentence by sentence check that a response is backed by its source documents. |
+| **Comparisons** | Two responses compared with the order swapped, [Bradley Terry](https://en.wikipedia.org/wiki/Bradley%E2%80%93Terry_model) and [Elo](https://en.wikipedia.org/wiki/Elo_rating_system) ratings, and reports that compare whole runs with paired intervals. |
+| **Checking the judge** | Agreement with people through [kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa), [weighted kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa#Weighted_kappa) and [Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha), calibration with [Platt scaling](https://en.wikipedia.org/wiki/Platt_scaling), and a benchmark script. |
 
 ### Graders
 
@@ -266,7 +271,8 @@ answer that flips with the order counts as a tie,
 
 and the first response wins when $\pi$ is above `margin`, 0 by default.
 
-Bradley Terry is fitted with Hunter's MM algorithm. $W_i$ is the points system $i$
+[Bradley Terry](https://en.wikipedia.org/wiki/Bradley%E2%80%93Terry_model) is fitted with
+[Hunter's MM algorithm](https://doi.org/10.1214/aos/1079120141). $W_i$ is the points system $i$
 won, a tie counting half, $n_{ij}$ the games between $i$ and $j$, and $\alpha$ the
 `prior`, that many tied games against an average system of strength 1, which keeps a
 system that won or lost every game at a finite rating. Each sweep sets
@@ -276,7 +282,8 @@ p_i \leftarrow \frac{W_i + \alpha / 2}{\displaystyle \sum_{j \ne i} \frac{n_{ij}
 ```
 
 and rescales so the geometric mean is 1, until no $\log p_i$ moves by more than
-$10^{-8}$ or after 500 sweeps. Ratings come out on the Elo scale, where 400 points is 10 to 1 odds.
+$10^{-8}$ or after 500 sweeps. Ratings come out on the [Elo](https://en.wikipedia.org/wiki/Elo_rating_system) scale, where 400
+points is 10 to 1 odds.
 
 ```math
 R_i = 1000 + 400 \log_{10} p_i
@@ -300,7 +307,7 @@ R_b \leftarrow R_b - K (o - E_a)
 
 ### Agreement with people
 
-Cohen's kappa, with $p_o$ the share of labels two raters agree on and $n_{\lambda}^{A}$
+[Cohen's kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa), with $p_o$ the share of labels two raters agree on and $n_{\lambda}^{A}$
 and $n_{\lambda}^{B}$ how often each gave label $\lambda$,
 
 ```math
@@ -309,7 +316,7 @@ and $n_{\lambda}^{B}$ how often each gave label $\lambda$,
 p_e = \frac{1}{n^2} \sum_{\lambda} n_{\lambda}^{A} \, n_{\lambda}^{B}
 ```
 
-Weighted kappa is for ordered labels like levels 1 to 5. $O$ is the observed table
+[Weighted kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa#Weighted_kappa) is for ordered labels like levels 1 to 5. $O$ is the observed table
 over $m$ labels, with row and column totals $r_i$ and $c_j$, and
 $E_{ij} = r_i c_j / n$ the table those totals would give by chance. $q$ is 2 by
 default and 1 with `weights="linear"`.
@@ -320,7 +327,7 @@ default and 1 with `weights="linear"`.
 \delta_{ij} = \left(\frac{\lvert i - j \rvert}{m - 1}\right)^{q}
 ```
 
-Krippendorff's alpha takes any number of raters and missing ratings. A unit rated
+[Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha) takes any number of raters and missing ratings. A unit rated
 $m_u$ times adds $1 / (m_u - 1)$ to the coincidence $o_{ck}$ for every ordered pair
 of its ratings with values $c$ and $k$. With $n_c = \sum_k o_{ck}$ and
 $n = \sum_c n_c$,
@@ -339,7 +346,10 @@ $n = \sum_c n_c$,
 ```
 
 for $c \ne k$, and $\delta^2_{cc} = 0$. The ordinal sum runs over the values from $c$
-to $k$ in order. Scores get Pearson, Spearman and Kendall's tau b, with $C$ and $D$
+to $k$ in order. Scores get
+[Pearson](https://en.wikipedia.org/wiki/Pearson_correlation_coefficient),
+[Spearman](https://en.wikipedia.org/wiki/Spearman%27s_rank_correlation_coefficient) and
+[Kendall's tau b](https://en.wikipedia.org/wiki/Kendall_rank_correlation_coefficient#Tau-b), with $C$ and $D$
 the concordant and discordant pairs, and $T_x$ and $T_y$ the pairs tied only in the
 first list and only in the second,
 
@@ -370,7 +380,8 @@ with `strategy="quantile"`.
 \tilde{p} = \sigma\big(a \, \mathrm{logit}(p) + b\big)
 ```
 
-fitted by Newton's method on the log loss. It uses Platt's smoothed targets, with
+fitted by [Newton's method](https://en.wikipedia.org/wiki/Newton%27s_method_in_optimization) on the log loss. It
+uses [Platt's smoothed targets](https://en.wikipedia.org/wiki/Platt_scaling#Algorithm), with
 $N_{+}$ and $N_{-}$ the counts of positive and negative labels, so a small and
 cleanly separated set can't send $a$ off to infinity.
 
@@ -394,7 +405,8 @@ corrects a lean towards yes or no.
 
 ### How sure a score is
 
-Pass rates get the Wilson score interval, which behaves near 0 and 1 where the usual
+Pass rates get the
+[Wilson score interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval#Wilson_score_interval), which behaves near 0 and 1 where the usual
 one doesn't. Its lower end is exactly 0 when nothing passed and its upper end exactly
 1 when everything did. $\gamma$ is the level, 0.95 by default.
 
@@ -404,7 +416,9 @@ one doesn't. Its lower end is exactly 0 when nothing passed and its upper end ex
 z = \Phi^{-1}\Big(1 - \frac{1 - \gamma}{2}\Big)
 ```
 
-Means get a percentile bootstrap over $B = 2000$ resamples, seeded so a report
+Means get a
+[percentile bootstrap](https://en.wikipedia.org/wiki/Bootstrapping_%28statistics%29#Methods_for_bootstrap_confidence_intervals)
+over $B = 2000$ resamples, seeded so a report
 doesn't change between runs. Two systems graded on the same samples, $x_i$ and $y_i$
 on sample $i$, are compared on the differences $d_i = x_i - y_i$, resampled as pairs,
 which keeps each sample's difficulty and gives a much tighter answer than two
@@ -421,8 +435,8 @@ The difference is significant when its interval leaves out 0.
 ### Agent runs
 
 For a task tried $n$ times with $c$ successes, the unbiased estimates of the chance
-that at least one of $k$ tries passes (Chen et al. 2021) and that all $k$ do (Yao et
-al. 2024), averaged over the tasks with at least $k$ tries,
+that at least one of $k$ tries passes ([Chen et al. 2021](https://arxiv.org/abs/2107.03374)) and that all
+$k$ do ([Yao et al. 2024](https://arxiv.org/abs/2406.12045)), averaged over the tasks with at least $k$ tries,
 
 ```math
 \text{pass@}k = 1 - \frac{\dbinom{n - c}{k}}{\dbinom{n}{k}}
@@ -431,7 +445,7 @@ al. 2024), averaged over the tasks with at least $k$ tries,
 ```
 
 `swarm_stats` measures how evenly $m$ agents split $T$ turns, $t_a$ each, as a
-normalised entropy. It is 1 for an even split and 0 when one agent took every turn.
+[normalised entropy](https://en.wikipedia.org/wiki/Entropy_%28information_theory%29#Efficiency_%28normalized_entropy%29). It is 1 for an even split and 0 when one agent took every turn.
 Agents on the roster that never spoke count, with $t_a = 0$.
 
 ```math
@@ -441,7 +455,7 @@ Agents on the roster that never spoke count, with $t_a = 0$.
 ### MQM error spans
 
 `tessera.mqm` has the judge list each error with a category and a severity, drops
-errors that quote words the text doesn't contain, and scores with the MQM weights,
+errors that quote words the text doesn't contain, and scores with the [MQM weights](https://arxiv.org/abs/2104.14478),
 so one minor error in a hundred words costs a point.
 
 ```math

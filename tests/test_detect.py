@@ -88,21 +88,39 @@ async def test_unreachable_server_is_not_an_error():
 
 
 @pytest.mark.parametrize(
-    ("body", "limit"),
+    ("body", "limit", "prompt"),
     [
         (
             '{"error":{"type":"exceed_context_size_error","n_prompt_tokens":9000,"n_ctx":8192}}',
             8192,
+            9000,
         ),
-        ("This model's maximum context length is 4096 tokens. However, you requested 5000", 4096),
-        ('{"error":"the input exceeds the context window"}', None),
+        (
+            "This model's maximum context length is 4096 tokens. However, you requested 5000",
+            4096,
+            None,
+        ),
+        (
+            "This model's maximum context length is 4096 tokens. However, you requested 5000 "
+            "tokens (4800 in the messages, 200 in the completion).",
+            4096,
+            4800,
+        ),
+        (
+            "This model's maximum context length is 8192 tokens. However, your messages "
+            "resulted in 9100 tokens.",
+            8192,
+            9100,
+        ),
+        ('{"error":"the input exceeds the context window"}', None, None),
     ],
 )
-async def test_context_overflow_is_reported(body, limit):
+async def test_context_overflow_is_reported(body, limit, prompt):
     transport = httpx.MockTransport(lambda r: httpx.Response(400, text=body))
     judge = OpenAICompatible("m", transport=transport, max_retries=0)
     with pytest.raises(ContextLengthError) as caught:
         await judge.complete([{"role": "user", "content": "x"}])
     assert caught.value.limit == limit
+    assert caught.value.prompt_tokens == prompt
     result = await Rubric(["x"]).grade("y", judge=judge)
     assert "too long" in result.criteria[0].error

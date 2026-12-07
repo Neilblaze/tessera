@@ -83,6 +83,7 @@ class Debate(Grader):
         concurrency: int = 4,
         on_error: ErrorPolicy = "exclude",
         panels: PanelMode | None = None,
+        refit: bool = False,
     ) -> None:
         if isinstance(debaters, str) or len(debaters) < 2:
             raise ValueError("a debate needs at least two debaters")
@@ -105,6 +106,7 @@ class Debate(Grader):
             context_window=min(d.context_window for d in self.debaters),
             retries=first.retries,
             on_error=on_error,
+            refit=refit,
         )
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:

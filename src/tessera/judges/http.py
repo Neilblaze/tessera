@@ -239,6 +239,14 @@ _OVERFLOW = re.compile(
 )
 
 
+# how long the server counted the prompt, llama-server, vllm, openai and tgi
+_PROMPT_TOKENS = re.compile(
+    r'"n_prompt_tokens"\s*:\s*(\d+)|\((\d+) in the messages|resulted in (\d+) tokens|'
+    r"Given: (\d+) `inputs` tokens",
+    re.IGNORECASE,
+)
+
+
 def _context_overflow(status: int, text: str) -> ContextLengthError | None:
     if status not in (400, 413, 422, 500):
         return None
@@ -250,9 +258,11 @@ def _context_overflow(status: int, text: str) -> ContextLengthError | None:
         found = re.search(r'"n_ctx"\s*:\s*(\d+)', text)
         limit = int(found.group(1)) if found else None
     hint = f", the server allows {limit} tokens" if limit else ""
+    counted = _PROMPT_TOKENS.search(text)
     return ContextLengthError(
         f"prompt too long for the judge{hint}, set context_window lower",
         status=status,
         body=text,
         limit=limit,
+        prompt_tokens=next((int(g) for g in counted.groups() if g), None) if counted else None,
     )

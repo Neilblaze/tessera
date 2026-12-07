@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any, ClassVar, Literal, TypeVar
 
 from tessera import observe, prompts
 from tessera._sync import run_sync
 from tessera.checks import FunctionCheck, Outcome
 from tessera.criterion import Criterion
-from tessera.errors import ContextOverflowError, JudgeError
+from tessera.errors import ContextLengthError, ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message, resolve
 from tessera.judges.systemone import SystemOne
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
@@ -33,6 +35,11 @@ VERDICTS = {"yes": Verdict.MET, "no": Verdict.UNMET, "na": Verdict.NA}
 _judge_log = observe.get_logger("judge")
 _log = observe.get_logger("grader")
 
+# servers that said a prompt was too long during a grade with refit on
+_OVERFLOWS: ContextVar[list[ContextLengthError] | None] = ContextVar(
+    "tessera_overflows", default=None
+)
+
 
 class Grader(ABC):
     """Base class. Subclasses decide how criteria are put in front of the judge.
@@ -43,6 +50,11 @@ class Grader(ABC):
     suggests, when tessera knows the model. ``retries`` is how many times an
     unreadable reply gets a repair prompt.
     ``on_error`` decides what a criterion that still failed does to the score.
+    ``refit=True`` keeps every call inside the context window. When the server says a
+    prompt was too long, the inputs are cut to fit a smaller window and those criteria
+    asked once more. A thinking model that ran out of tokens gets no more room on a
+    retry than the window has left, and a repair turn leaves out the reasoning of the
+    reply before when keeping it would overflow.
     """
 
     # decision models answer typed questions and write no text, only graders built
@@ -62,6 +74,7 @@ class Grader(ABC):
         fit: FitPolicy = "truncate",
         retries: int = 2,
         on_error: ErrorPolicy = "exclude",
+        refit: bool = False,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
@@ -80,6 +93,7 @@ class Grader(ABC):
         self.fit = fit
         self.retries = retries
         self.on_error = on_error
+        self.refit = refit
         self.context_window = (
             context_window
             or getattr(self.judge, "context_window", None)
@@ -99,7 +113,12 @@ class Grader(ABC):
     ) -> tuple[str, str | None, bool]:
         """Shrink ``response`` and ``query`` until the prompt fits the context window."""
         overhead = estimate_messages(self.prompt_for_overhead(criteria))
-        available = self.budget().prompt_tokens - overhead
+        return self._cut_inputs(response, query, self.budget().prompt_tokens - overhead, overhead)
+
+    def _cut_inputs(
+        self, response: str, query: str | None, available: int, overhead: int
+    ) -> tuple[str, str | None, bool]:
+        """Cut ``response`` and ``query`` down to ``available`` tokens between them."""
         need = estimate_tokens(response) + estimate_tokens(query or "")
         if need <= available:
             return response, query, False
@@ -122,15 +141,81 @@ class Grader(ABC):
         truncated = False
         found: list[CriterionResult] = []
         if judged:
-            response, query, truncated = self.fit_inputs(judged, response, query)
-            found = await self.judge_criteria(judged, response, query=query)
+            fitted, fitted_query, truncated = self.fit_inputs(judged, response, query)
+            overflows: list[ContextLengthError] = []
+            token = _OVERFLOWS.set(overflows) if self.refit else None
+            try:
+                found = await self.judge_criteria(judged, fitted, query=fitted_query)
+            finally:
+                if token is not None:
+                    _OVERFLOWS.reset(token)
             if truncated:
                 found = [r.model_copy(update={"truncated": True}) for r in found]
+            if overflows and self.fit == "truncate":
+                sent = estimate_tokens(fitted) + estimate_tokens(fitted_query or "")
+                found, cut = await self._refit(judged, found, overflows, response, query, sent)
+                truncated = truncated or cut
         by_id = {**checked, **{r.id: r for r in found}}
         results = [by_id[c.id] for c in rubric.criteria]
         return assemble(
             results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
         )
+
+    async def _refit(
+        self,
+        criteria: Sequence[Criterion],
+        found: list[CriterionResult],
+        overflows: Sequence[ContextLengthError],
+        response: str,
+        query: str | None,
+        sent: int,
+    ) -> tuple[list[CriterionResult], bool]:
+        """Ask again about the criteria the server said were too long, with the inputs
+        cut to fit. ``sent`` is the estimate for the response and query that went out.
+        Returns the results and whether anything was cut."""
+        said = {str(e) for e in overflows}
+        failed = {
+            r.id
+            for r in found
+            if r.verdict is Verdict.ERROR and r.error and any(s in r.error for s in said)
+        }
+        again = [c for c in criteria if c.id in failed]
+        if not again:
+            return found, False
+        overhead = estimate_messages(self.prompt_for_overhead(again))
+        window = min([self.context_window, *(e.limit for e in overflows if e.limit)])
+        budget = dataclasses.replace(self.budget(), context_window=window)
+        counted = [e.prompt_tokens for e in overflows if e.prompt_tokens]
+        if counted:
+            # the server said how long the prompt was, so scale the estimate to match
+            ratio = max(1.0, max(counted) / (sent + overhead))
+            available = int(budget.prompt_tokens / ratio) - overhead
+        else:
+            # no telling how far off the estimate was, halve what went out
+            available = min(budget.prompt_tokens - overhead, sent // 2)
+        try:
+            fitted, fitted_query, cut = self._cut_inputs(response, query, available, overhead)
+        except ContextOverflowError:
+            return found, False
+        if not cut:
+            # the same prompt would go out again
+            return found, False
+        _log.warning(
+            "%s said the prompt was too long, asking about %d criteria again with the "
+            "response cut to about %d tokens, a lower context_window saves the extra calls",
+            self.judge.name,
+            len(again),
+            available,
+        )
+        before = {r.id: r for r in found}
+        redone = await self.judge_criteria(again, fitted, query=fitted_query)
+        by_id = {
+            r.id: r.model_copy(
+                update={"truncated": True, "attempts": r.attempts + before[r.id].attempts}
+            )
+            for r in redone
+        }
+        return [by_id.get(r.id, r) for r in found], True
 
     def grade_sync(self, rubric: Rubric, response: str, *, query: str | None = None) -> GradeResult:
         """Blocking version of :meth:`grade`."""
@@ -252,16 +337,38 @@ class Grader(ABC):
             if not answer and completion.finish_reason == "length":
                 # spent the whole budget thinking, give it more room next time
                 error = "ran out of tokens before answering"
-                tokens = min(tokens * 2, 4 * (max_tokens or self.max_tokens) + 2048)
+                grown = min(tokens * 2, 4 * (max_tokens or self.max_tokens) + 2048)
+                if self.refit:
+                    grown = max(tokens, min(grown, self._room(messages)))
+                    if grown == tokens:
+                        error += ", and the context window has no room for a longer reply"
+                        break
+                tokens = grown
                 continue
             error = "could not read an answer from the reply"
+            reply = completion.text
+            if self.refit and reply != answer:
+                turn: list[Message] = [
+                    *messages,
+                    {"role": "assistant", "content": reply},
+                    {"role": "user", "content": repair},
+                ]
+                if self._room(turn) < tokens:
+                    # the reasoning would push the repair turn past the window
+                    reply = answer
             messages = [
                 *messages,
-                {"role": "assistant", "content": completion.text},
+                {"role": "assistant", "content": reply},
                 {"role": "user", "content": repair},
             ]
-        _log.warning("no answer from %s in %d calls, %s", self.judge.name, self.retries + 1, error)
-        return None, completion, self.retries + 1, error
+        _log.warning("no answer from %s in %d calls, %s", self.judge.name, attempt, error)
+        return None, completion, attempt, error
+
+    def _room(self, messages: Sequence[Message]) -> int:
+        """Tokens the window has left for a reply to ``messages``, by the estimate."""
+        return Budget(self.context_window, reserve_output=0).prompt_tokens - estimate_messages(
+            messages
+        )
 
     async def call_judge(self, messages: Sequence[Message], **options: Any) -> Completion:
         """``self.judge.complete``, with the call logged and counted in the usage."""
@@ -272,6 +379,9 @@ class Grader(ABC):
             completion = await self.judge.complete(messages, **options)
         except Exception as exc:
             observe.note_error()
+            overflows = _OVERFLOWS.get()
+            if overflows is not None and isinstance(exc, ContextLengthError):
+                overflows.append(exc)
             _judge_log.debug("%s failed after %.2fs, %s", name, time.perf_counter() - started, exc)
             raise
         elapsed = time.perf_counter() - started

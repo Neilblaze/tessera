@@ -85,6 +85,18 @@ It returns token probabilities too, so the `Logprob` grader works with it.
 
 Every grader trims the response to fit the judge's context window, cutting from the middle and leaving a note in the text where it did. The window is the first of these that is set. What you pass to the grader as `context_window`, the judge's own `context_window` (which `autoconfigure` fills in), and the model's profile. A window from the profile is capped at 8192 tokens, since small judges get worse well before their trained limit.
 
+Tessera doesn't load a tokenizer to decide what fits, it estimates. The estimate it has always used charges a flat rate per character and undercounts digits about 3.7 times, minified JSON 2.7 times and code a little, so a prompt full of numbers can still be too long for the server. `TESSERA_TOKENS=v2`, `tessera.tokens.use_estimator("v2")` or `tessera grade --tokens v2` switch to an estimate that reads the text in runs of letters, digits, spaces and punctuation, the way tokenizers split it. Against the Qwen3, Llama 3, Gemma 3 and Phi-4 mini tokenizers it comes out at or above their count on prose, code, JSON, numbers, logs, tables and ten languages, apart from base64 and long hex strings, and about a fifth above on ordinary prose. It becomes the default in 0.5. A function works too, so a real tokenizer can do the counting.
+
+```python
+from tokenizers import Tokenizer
+from tessera.tokens import use_estimator
+
+tokenizer = Tokenizer.from_pretrained("Qwen/Qwen3-4B")
+use_estimator(lambda text: len(tokenizer.encode(text).ids))
+```
+
+`refit=True` on a grader, or `--refit` on the command line, covers the times the estimate is still off. When the server says a prompt was too long, the response is cut to fit and the criteria that overflowed are asked once more, and their results are marked truncated. Most servers say how long they counted the prompt and the cut is sized by that, otherwise it halves what went out. A thinking model that ran out of tokens gets no more room on a retry than the window has left, and a repair prompt leaves out the reasoning of the reply before it when keeping it would overflow. `PerCriterion`, `Batched`, `Logprob` and `Debate` refit, and the jurors of a Jury each refit on their own. Ollama cuts a prompt that's too long without saying so, so give it a big enough `num_ctx`, which `tune` does.
+
 ## Thinking models
 
 Many small models think before they answer. That helps on hard criteria and costs a lot of tokens on easy ones, and a model that runs out of tokens mid thought gives no verdict at all. Tessera strips think blocks from replies, gives thinking models a bigger reply budget, and retries with more room when a reply was cut off. For yes or no criteria, turning thinking off is usually the better trade, and `tune` does that for models where it is optional. See [Models](models.md).

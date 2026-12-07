@@ -4,8 +4,9 @@ Notable changes per release. Dates are when the tag went up.
 
 ## Unreleased
 
-Everything here is off until you ask for it. Rubrics, result files, cache files, CLI
-flags and judge specs from 0.4.0 work as they did.
+New features here are off until you ask for them. The few changes to what already
+happens are bug fixes, and each says what it used to do. Rubrics, result files, cache
+files, CLI flags and judge specs from 0.4.0 work as they did.
 
 ### Seeing what a run did
 
@@ -48,6 +49,21 @@ flags and judge specs from 0.4.0 work as they did.
   per criterion. `tessera grade --circuit-breaker N` gives each server one.
 - `Batched(fallback="unreadable")` leaves a batch the judge failed on ungraded
   instead of asking each of its criteria again on its own.
+
+### Context windows
+
+- `TESSERA_TOKENS=v2`, `tessera.tokens.use_estimator("v2")` or `tessera grade
+  --tokens v2` estimate tokens by runs of letters, digits, spaces and punctuation.
+  The estimate so far undercounts digits about 3.7 times and minified JSON 2.7
+  times, and v2 stays at or above what the tokenizers of the small judge families
+  count. `use_estimator` also takes a function, so a real tokenizer can count. v2
+  becomes the default in 0.5.
+- `refit=True` on a grader, or `tessera grade --refit`, asks once more with the
+  response cut to fit when the server says a prompt was too long, sized by how long
+  the server counted it. It also keeps a thinking model's retries and repair prompts
+  inside the context window.
+- `ContextLengthError.prompt_tokens` is how long the server counted the prompt, when
+  it said, and run manifests name the token estimator.
 
 ### Panels
 

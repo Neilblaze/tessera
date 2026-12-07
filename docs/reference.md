@@ -54,6 +54,12 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.manifest.build
 
+## Token estimates
+
+::: tessera.tokens.use_estimator
+
+::: tessera.tokens.estimate_tokens
+
 ## Comparing
 
 ::: tessera.Pairwise

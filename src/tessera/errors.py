@@ -38,14 +38,22 @@ class ContextOverflowError(TesseraError):
 class ContextLengthError(JudgeError):
     """The server refused the prompt as too long for its context window.
 
-    ``limit`` is the window the server reported, when it said.
+    ``limit`` is the window the server reported and ``prompt_tokens`` how long it
+    counted the prompt, when it said.
     """
 
     def __init__(
-        self, message: str, *, status: int | None = None, body: str = "", limit: int | None = None
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        body: str = "",
+        limit: int | None = None,
+        prompt_tokens: int | None = None,
     ) -> None:
         super().__init__(message, status=status, body=body)
         self.limit = limit
+        self.prompt_tokens = prompt_tokens
 
 
 class GradingError(TesseraError):

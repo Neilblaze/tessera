@@ -3,9 +3,9 @@
 Two runs can only be compared when they were graded the same way. The manifest
 says what that way was: tessera's version, the grader and its settings, which
 judges it called and where, fingerprints of the rubric, the prompt templates and
-the input file, the git commit of the folder the run started in, timing, and what
-went wrong how often. It never holds API keys, headers or the text that was graded,
-and judge addresses are cut down to their scheme and host.
+the input file, the git commit of the folder the run started in, the token
+estimator, timing, and what went wrong how often. It never holds API keys, headers
+or the text that was graded, and judge addresses are cut down to their scheme and host.
 
 ``tessera grade --manifest`` writes one, :func:`build` makes one in code.
 """
@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+
+from tessera import tokens
 
 if TYPE_CHECKING:
     from tessera.graders.base import Grader
@@ -144,6 +146,7 @@ def describe_grader(grader: Grader) -> dict[str, Any]:
         "timeout",
         "confidence",
         "panels",
+        "refit",
     ):
         value = getattr(grader, name, None)
         if value is not None:
@@ -270,6 +273,7 @@ def build(
         if rubric_source:
             out["rubric"]["source"] = rubric_source
     out["prompts"] = prompts_fingerprint()
+    out["tokens"] = tokens.estimator_name()
     if input_path is not None:
         out["input"] = {"path": str(input_path), "sha256": file_fingerprint(input_path)}
     git = git_state()

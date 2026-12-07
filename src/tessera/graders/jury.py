@@ -153,7 +153,8 @@ class Jury(Grader):
     ``confidence="all"`` counts failed jurors against the confidence, so a Cascade
     escalates when most of a jury failed. ``panels`` decides how the jury answers
     prompts made elsewhere, like the windows of an agent run, see
-    :mod:`tessera.graders.panels`.
+    :mod:`tessera.graders.panels`. Each juror fits the response to its own window,
+    so ``refit`` goes on the jurors.
     """
 
     takes_decision_models = True

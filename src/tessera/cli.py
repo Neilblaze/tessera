@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from tessera import manifest, observe, presets
+from tessera import manifest, observe, presets, tokens
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
 from tessera.graders import (
@@ -123,6 +123,18 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument("--temperature", type=float, help="judge sampling temperature, 0 by default")
     grade.add_argument(
         "--retries", type=int, help="repair prompts for a reply that can't be read, 2 by default"
+    )
+    grade.add_argument(
+        "--refit",
+        action="store_true",
+        help="when a server says a prompt was too long, cut it to fit and ask once more, "
+        "and keep retries inside the context window",
+    )
+    grade.add_argument(
+        "--tokens",
+        choices=("v1", "v2"),
+        help="token estimator for fitting prompts, v1 by default until 0.5, v2 counts "
+        "digits, code and JSON closer to real tokenizers",
     )
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
     grade.add_argument("--context-window", type=int)
@@ -268,6 +280,8 @@ def _grader_options(args: argparse.Namespace, on_error: ErrorPolicy) -> dict[str
         value = getattr(args, name, None)
         if value is not None:
             options[name] = value
+    if getattr(args, "refit", False):
+        options["refit"] = True
     return options
 
 
@@ -326,7 +340,9 @@ def make_grader(args: argparse.Namespace) -> Grader:
             graders, threshold=args.threshold, concurrency=args.concurrency, on_error=on_error
         )
     if panel == "debate":
-        return Debate(graders, concurrency=args.concurrency, on_error=on_error)
+        refit = bool(getattr(args, "refit", False))
+        return Debate(graders, concurrency=args.concurrency, on_error=on_error, refit=refit)
+    # jurors grade on their own, each one refits with --refit
     return Jury(graders, concurrency=args.concurrency, on_error=on_error)
 
 
@@ -502,6 +518,8 @@ def _write_manifest(
         "num_ctx": args.num_ctx,
         "temperature": args.temperature,
         "retries": args.retries,
+        "refit": args.refit or None,
+        "tokens": args.tokens,
         "max_in_flight": args.max_in_flight,
         "circuit_breaker": args.circuit_breaker,
         "cache": str(args.cache) if args.cache else None,
@@ -758,7 +776,13 @@ def _run(args: argparse.Namespace, out: TextIO | None) -> int:
 
             serve()
             return 0
-        return asyncio.run(run_grade(args, stream))
+        estimator = getattr(args, "tokens", None)
+        before = tokens.use_estimator(estimator) if estimator else None
+        try:
+            return asyncio.run(run_grade(args, stream))
+        finally:
+            if estimator:
+                tokens.use_estimator(before)
     except (TesseraError, ValueError, FileNotFoundError) as exc:
         print(f"tessera: {exc}", file=sys.stderr)
         if getattr(args, "traceback", False):

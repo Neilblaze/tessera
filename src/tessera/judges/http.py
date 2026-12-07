@@ -120,9 +120,12 @@ class HTTPJudge:
             else:
                 if response.status_code < 400:
                     try:
-                        result: dict[str, Any] = response.json()
-                    except ValueError as exc:
+                        result = response.json()
+                    except (ValueError, RecursionError) as exc:
                         raise JudgeError(f"non json response from {url}") from exc
+                    if not isinstance(result, dict):
+                        kind = type(result).__name__
+                        raise JudgeError(f"expected a JSON object from {url}, got {kind}")
                     return result
                 text = self.redact(response.text[:2000])
                 overflow = _context_overflow(response.status_code, text)

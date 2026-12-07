@@ -85,8 +85,10 @@ class Ollama(HTTPJudge):
                 ) from exc
             raise
         message = data.get("message") or {}
+        if not isinstance(message, dict):
+            raise JudgeError(f"unexpected response shape from {self.base_url}")
         return Completion(
-            text=message.get("content") or "",
+            text=str(message.get("content") or ""),
             reasoning=message.get("thinking"),
             model=data.get("model", self.model),
             finish_reason=data.get("done_reason"),

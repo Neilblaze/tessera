@@ -79,20 +79,31 @@ class OpenAICompatible(HTTPJudge):
         try:
             choice = data["choices"][0]
             message = choice.get("message") or {}
-        except (KeyError, IndexError, TypeError) as exc:
+            usage = data.get("usage") or {}
+            return Completion(
+                text=_text(message.get("content")),
+                # vLLM, llama-server and friends report thinking separately when asked to
+                reasoning=message.get("reasoning_content") or message.get("reasoning"),
+                model=data.get("model", self.model),
+                finish_reason=choice.get("finish_reason"),
+                prompt_tokens=usage.get("prompt_tokens"),
+                completion_tokens=usage.get("completion_tokens"),
+                top_logprobs=_top_logprobs(choice.get("logprobs")),
+                raw=data,
+            )
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise JudgeError(f"unexpected response shape from {self.base_url}") from exc
-        usage = data.get("usage") or {}
-        return Completion(
-            text=message.get("content") or "",
-            # vLLM, llama-server and friends report thinking separately when asked to
-            reasoning=message.get("reasoning_content") or message.get("reasoning"),
-            model=data.get("model", self.model),
-            finish_reason=choice.get("finish_reason"),
-            prompt_tokens=usage.get("prompt_tokens"),
-            completion_tokens=usage.get("completion_tokens"),
-            top_logprobs=_top_logprobs(choice.get("logprobs")),
-            raw=data,
+
+
+def _text(content: Any) -> str:
+    """Message content as text, some servers send a list of parts."""
+    if content is None:
+        return ""
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content
         )
+    return str(content)
 
 
 def _top_logprobs(raw: Any) -> list[list[tuple[str, float]]] | None:
@@ -100,13 +111,19 @@ def _top_logprobs(raw: Any) -> list[list[tuple[str, float]]] | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("content"), list):
         return None
     out: list[list[tuple[str, float]]] = []
-    for position in raw["content"]:
-        alternatives = position.get("top_logprobs") or [position]
-        out.append(
-            [
-                (str(a.get("token", "")), float(a["logprob"]))
-                for a in alternatives
-                if isinstance(a, dict) and a.get("logprob") is not None
-            ]
-        )
+    try:
+        for position in raw["content"]:
+            if not isinstance(position, dict):
+                return None
+            alternatives = position.get("top_logprobs") or [position]
+            out.append(
+                [
+                    (str(a.get("token", "")), float(a["logprob"]))
+                    for a in alternatives
+                    if isinstance(a, dict) and a.get("logprob") is not None
+                ]
+            )
+    except (TypeError, ValueError):
+        # probabilities that don't read as numbers are as good as none
+        return None
     return out

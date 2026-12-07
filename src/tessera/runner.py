@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import shutil
 import statistics
+import uuid
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import aclosing
 from pathlib import Path
@@ -136,9 +139,18 @@ class Report(BaseModel):
         }
 
     def to_jsonl(self, path: str | Path) -> None:
-        with Path(path).open("w", encoding="utf-8") as f:
-            for sample in self.samples:
-                f.write(sample.model_dump_json(exclude_none=True) + "\n")
+        """Write one sample per line. The file is replaced whole, never left half written."""
+        target = Path(path)
+        temp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with temp.open("x", encoding="utf-8") as f:
+                for sample in self.samples:
+                    f.write(sample.model_dump_json(exclude_none=True) + "\n")
+            if target.exists():
+                shutil.copymode(target, temp)
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def load_samples(
@@ -229,6 +241,13 @@ async def _grade_one(
         if fail_fast:
             raise
         return SampleResult(id=sample.id, score=None, error=str(exc), metadata=sample.metadata)
+    except Exception as exc:
+        # anything else, a judge function that throws or a reply nobody expected, costs
+        # this sample and not the whole run
+        if fail_fast:
+            raise
+        error = f"{type(exc).__name__}: {exc}"
+        return SampleResult(id=sample.id, score=None, error=error, metadata=sample.metadata)
     found = SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
     return _require(found, min_coverage)
 

@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -33,10 +34,20 @@ _MARKS = {Verdict.MET: "met", Verdict.UNMET: "unmet", Verdict.NA: "n/a", Verdict
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="tessera", description=__doc__)
+    # --traceback works before or after the command name
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--traceback",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="print the whole traceback when something goes wrong",
+    )
+    parser = argparse.ArgumentParser(prog="tessera", description=__doc__, parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    grade = sub.add_parser("grade", help="grade one response or a jsonl file of them")
+    grade = sub.add_parser(
+        "grade", parents=[common], help="grade one response or a jsonl file of them"
+    )
     grade.add_argument("rubric", help="rubric file, yaml, json or toml, or preset:NAME")
     source = grade.add_mutually_exclusive_group(required=True)
     source.add_argument("-r", "--response", help="response text, or - to read stdin")
@@ -75,9 +86,13 @@ def build_parser() -> argparse.ArgumentParser:
         "fail counts it as failed, fail-critical does that only for critical ones",
     )
 
-    sub.add_parser("mcp", help="run an MCP server over stdio, needs the mcp extra")
+    sub.add_parser(
+        "mcp", parents=[common], help="run an MCP server over stdio, needs the mcp extra"
+    )
 
-    report = sub.add_parser("report", help="compare graded runs saved with grade -o, as markdown")
+    report = sub.add_parser(
+        "report", parents=[common], help="compare graded runs saved with grade -o, as markdown"
+    )
     report.add_argument("runs", nargs="+", help="jsonl files, or name=file to pick the name")
     report.add_argument("-b", "--baseline", help="run to compare against, the first by default")
     report.add_argument("-t", "--title", default="Eval report")
@@ -98,14 +113,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit with status 1 when a run shares fewer graded samples with the baseline",
     )
 
-    shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
+    shown = sub.add_parser(
+        "presets", parents=[common], help="list the preset rubrics, or print one"
+    )
     shown.add_argument("name", nargs="?", help="print this preset as yaml")
 
-    linted = sub.add_parser("lint", help="point out criteria a small judge may read two ways")
+    linted = sub.add_parser(
+        "lint", parents=[common], help="point out criteria a small judge may read two ways"
+    )
     linted.add_argument("rubric", help="rubric file or preset:NAME")
     linted.add_argument("--strict", action="store_true", help="fail on notes as well as warnings")
 
-    validate = sub.add_parser("validate", help="load a rubric and show what tessera sees")
+    validate = sub.add_parser(
+        "validate", parents=[common], help="load a rubric and show what tessera sees"
+    )
     validate.add_argument("rubric", help="rubric file or preset:NAME")
     return parser
 
@@ -427,6 +448,16 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         return asyncio.run(run_grade(args, stream))
     except (TesseraError, ValueError, FileNotFoundError) as exc:
         print(f"tessera: {exc}", file=sys.stderr)
+        if getattr(args, "traceback", False):
+            traceback.print_exc()
+        return 2
+    except Exception as exc:
+        # status 2 like any other error, so it can't pass for a low score's 1
+        print(f"tessera: unexpected error, {type(exc).__name__}: {exc}", file=sys.stderr)
+        if getattr(args, "traceback", False):
+            traceback.print_exc()
+        else:
+            print("tessera: run again with --traceback for the details", file=sys.stderr)
         return 2
 
 

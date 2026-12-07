@@ -119,6 +119,11 @@ score.
 \text{coverage} = \frac{\sum_{i \in \text{graded}} \lvert w_i \rvert}{\sum_{i \in \text{applicable}} \lvert w_i \rvert}
 ```
 
+If none of the criteria worth points were graded, the score is 0. For runs,
+`--min-coverage` in the CLI or `min_coverage` in `evaluate` turns away samples that
+were graded too thinly, and `on_error="fail-critical"` lets an unanswered critical
+criterion gate the score.
+
 Rubrics with sections score each section $k$ on its own, critical criteria gating
 only their own section, and take the weighted mean over the sections that had
 anything to grade, so ten style criteria can't outvote two about correctness.

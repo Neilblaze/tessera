@@ -63,6 +63,25 @@ class Report(BaseModel):
         """Samples that could not be graded at all."""
         return [s for s in self.samples if s.score is None]
 
+    @property
+    def incomplete(self) -> list[SampleResult]:
+        """Samples that got a score while some of their criteria went ungraded."""
+        return [
+            s
+            for s in self.samples
+            if s.score is not None and s.result is not None and s.result.coverage < 1
+        ]
+
+    @property
+    def mean_coverage(self) -> float | None:
+        """Mean share of criteria weight that was graded, over samples with a result."""
+        found = [s.result.coverage for s in self.samples if s.result is not None]
+        return statistics.fmean(found) if found else None
+
+    def require_coverage(self, min_coverage: float) -> Report:
+        """A copy where samples graded below ``min_coverage`` count as not graded."""
+        return Report(samples=[_require(s, min_coverage) for s in self.samples])
+
     def criterion_rates(self) -> dict[str, float]:
         """Share of samples where each criterion came out ok, by criterion id.
 
@@ -109,6 +128,11 @@ class Report(BaseModel):
             "mean": self.mean,
             "ci95": [interval.low, interval.high] if interval else None,
             "stdev": self.stdev,
+            "incomplete": len(self.incomplete),
+            "mean_coverage": self.mean_coverage,
+            "critical_unknown": sum(
+                1 for s in self.samples if s.result is not None and s.result.critical_unknown
+            ),
         }
 
     def to_jsonl(self, path: str | Path) -> None:
@@ -160,6 +184,22 @@ def sample_from_row(
     )
 
 
+def _require(sample: SampleResult, min_coverage: float | None) -> SampleResult:
+    """``sample`` as not graded when its coverage is below ``min_coverage``."""
+    found = sample.result
+    if min_coverage is None or found is None or sample.score is None:
+        return sample
+    if found.coverage >= min_coverage:
+        return sample
+    error = f"coverage {found.coverage:.2f} is below {min_coverage:g}"
+    return sample.model_copy(update={"score": None, "error": error})
+
+
+def _check_coverage(min_coverage: float | None) -> None:
+    if min_coverage is not None and not 0 <= min_coverage <= 1:
+        raise ValueError("min_coverage is a share of the criteria weight, between 0 and 1")
+
+
 def _prepare(
     samples: Iterable[Sample | Mapping[str, Any]], rubric: Rubric | None, parallel: int
 ) -> list[Sample]:
@@ -175,7 +215,11 @@ def _prepare(
 
 
 async def _grade_one(
-    sample: Sample, grader: Grader, rubric: Rubric | None, fail_fast: bool
+    sample: Sample,
+    grader: Grader,
+    rubric: Rubric | None,
+    fail_fast: bool,
+    min_coverage: float | None = None,
 ) -> SampleResult:
     used = sample.rubric or rubric
     assert used is not None
@@ -185,11 +229,17 @@ async def _grade_one(
         if fail_fast:
             raise
         return SampleResult(id=sample.id, score=None, error=str(exc), metadata=sample.metadata)
-    return SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
+    found = SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
+    return _require(found, min_coverage)
 
 
 async def _finished(
-    items: list[Sample], grader: Grader, rubric: Rubric | None, parallel: int, fail_fast: bool
+    items: list[Sample],
+    grader: Grader,
+    rubric: Rubric | None,
+    parallel: int,
+    fail_fast: bool,
+    min_coverage: float | None = None,
 ) -> AsyncGenerator[tuple[int, SampleResult], None]:
     # a fixed pool of workers, so a big file doesn't turn into a big pile of waiting tasks
     queue: asyncio.Queue[tuple[int, SampleResult] | BaseException | None] = asyncio.Queue()
@@ -198,7 +248,8 @@ async def _finished(
     async def worker() -> None:
         try:
             for n, sample in order:
-                await queue.put((n, await _grade_one(sample, grader, rubric, fail_fast)))
+                found = await _grade_one(sample, grader, rubric, fail_fast, min_coverage)
+                await queue.put((n, found))
         except Exception as exc:
             await queue.put(exc)
         finally:
@@ -228,16 +279,19 @@ async def stream(
     rubric: Rubric | None = None,
     parallel: int = 4,
     fail_fast: bool = False,
+    min_coverage: float | None = None,
 ) -> AsyncGenerator[SampleResult, None]:
     """Grade samples and yield each result as soon as it is done.
 
     Results come in the order they finish, not the order they went in. Close the
     stream early, with ``contextlib.aclosing`` for example, and the samples still in
-    flight are cancelled.
+    flight are cancelled. ``min_coverage`` works as in :func:`evaluate`.
     """
+    _check_coverage(min_coverage)
     items = _prepare(samples, rubric, parallel)
     # close the inner generator here, not whenever it gets collected
-    async with aclosing(_finished(items, grader, rubric, parallel, fail_fast)) as found:
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage)
+    async with aclosing(running) as found:
         async for _, result in found:
             yield result
 
@@ -250,6 +304,7 @@ async def evaluate(
     parallel: int = 4,
     fail_fast: bool = False,
     on_result: Callable[[SampleResult], None] | None = None,
+    min_coverage: float | None = None,
 ) -> Report:
     """Grade every sample with ``grader``.
 
@@ -258,10 +313,16 @@ async def evaluate(
     a local server. A sample that fails to grade is recorded with its error unless
     ``fail_fast`` is set. ``on_result`` sees each result as it finishes, the report
     keeps the input order.
+
+    ``min_coverage`` is the share of a rubric's weight that has to be graded for a
+    sample to count. Below it the sample keeps its result but gets no score, so it
+    is left out of the mean and counted as failed. By default every sample counts.
     """
+    _check_coverage(min_coverage)
     items = _prepare(samples, rubric, parallel)
     results: list[SampleResult | None] = [None] * len(items)
-    async with aclosing(_finished(items, grader, rubric, parallel, fail_fast)) as found:
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage)
+    async with aclosing(running) as found:
         async for n, result in found:
             results[n] = result
             if on_result is not None:

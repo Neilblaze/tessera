@@ -21,8 +21,19 @@ A few things change the picture.
 - **N/A.** Criteria with `allow_na` that don't apply to the question drop out of both
   sums.
 - **Errors.** A criterion the judge never answered is left out by default and lowers
-  `coverage` instead of the score. Set `on_error="fail"` to count it as missed, or
-  `"raise"` to stop.
+  `coverage` instead of the score. Set `on_error="fail"` to count it as missed,
+  `"fail-critical"` to do that only for critical criteria so they still gate, or
+  `"raise"` to stop. `GradeResult.critical_unknown` says when a critical criterion
+  went unanswered, since by default it can't gate.
+- **Nothing to earn was graded.** Which formula applies depends on the rubric, not on
+  what got answered. If a rubric has criteria worth points and none of them was
+  graded, the score is 0, not the penalty only formula's 1.
+
+Coverage is easy to overlook, and a judge that is down can leave only a cheap check
+graded, which then decides the score alone. For runs, `evaluate(..., min_coverage=0.9)`
+gives samples graded below that share no score, so they count as failed and stay out
+of the mean. `Report.summary()` counts the `incomplete` samples and gives the
+`mean_coverage`.
 
 With sections, each section $k$ gets a score $s_k$ as above, a critical criterion gates only its own section, and
 

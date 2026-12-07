@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO, cast
 
 from tessera import presets
 from tessera.cache import Cache, CachedJudge
@@ -18,8 +19,9 @@ from tessera.judges import FunctionJudge, Judge, decision_model, from_spec, is_d
 from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.runner import SampleResult, evaluate, load_samples
+from tessera.runner import Report, SampleResult, evaluate, load_samples
 from tessera.runs import compare_runs, delta, load_report
+from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
 GRADERS: dict[str, type[Grader]] = {
     "per-criterion": PerCriterion,
@@ -59,6 +61,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="exit with status 1 when the score, or the mean over a file, is below this",
     )
+    grade.add_argument(
+        "--min-coverage",
+        type=float,
+        help="share of the rubric's weight that has to be graded, 0 to 1. Samples below it "
+        "count as not graded, and the exit status is 1",
+    )
+    grade.add_argument(
+        "--on-error",
+        choices=ERROR_POLICIES,
+        default="exclude",
+        help="what a criterion the judge failed on does to the score, exclude leaves it out, "
+        "fail counts it as failed, fail-critical does that only for critical ones",
+    )
 
     sub.add_parser("mcp", help="run an MCP server over stdio, needs the mcp extra")
 
@@ -71,6 +86,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-if-worse",
         action="store_true",
         help="exit with status 1 when a run is clearly worse than the baseline",
+    )
+    report.add_argument(
+        "--min-coverage",
+        type=float,
+        help="count samples graded below this share of the rubric's weight as not graded",
+    )
+    report.add_argument(
+        "--min-paired",
+        type=int,
+        help="exit with status 1 when a run shares fewer graded samples with the baseline",
     )
 
     shown = sub.add_parser("presets", help="list the preset rubrics, or print one")
@@ -92,24 +117,46 @@ def _no_judge(messages: object) -> str:
 def make_grader(args: argparse.Namespace) -> Grader:
     cache = Cache(args.cache) if args.cache else None
     cls = GRADERS[args.grader]
+    on_error = cast(ErrorPolicy, getattr(args, "on_error", "exclude"))
     graders: list[Grader] = []
     for spec in args.judge or []:
         # decision models get their own grader whatever --grader says
         if is_decision_spec(spec):
             model = decision_model(spec, cache=cache)
             graders.append(
-                Decision(model, concurrency=args.concurrency, context_window=args.context_window)
+                Decision(
+                    model,
+                    concurrency=args.concurrency,
+                    context_window=args.context_window,
+                    on_error=on_error,
+                )
             )
             continue
         judge: Judge = from_spec(spec)
         if cache is not None:
             judge = CachedJudge(judge, cache)
-        graders.append(cls(judge, concurrency=args.concurrency, context_window=args.context_window))
+        graders.append(
+            cls(
+                judge,
+                concurrency=args.concurrency,
+                context_window=args.context_window,
+                on_error=on_error,
+            )
+        )
     if not graders:
         # a rubric made only of checks never calls the judge, so a stub is enough
         stub = FunctionJudge(_no_judge, "none")
-        graders.append(cls(stub, concurrency=args.concurrency, context_window=args.context_window))
-    return graders[0] if len(graders) == 1 else Jury(graders, concurrency=args.concurrency)
+        graders.append(
+            cls(
+                stub,
+                concurrency=args.concurrency,
+                context_window=args.context_window,
+                on_error=on_error,
+            )
+        )
+    if len(graders) == 1:
+        return graders[0]
+    return Jury(graders, concurrency=args.concurrency, on_error=on_error)
 
 
 def print_result(result: GradeResult, out: TextIO) -> None:
@@ -160,6 +207,8 @@ class Progress:
 
 
 async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
+    if args.min_coverage is not None and not 0 <= args.min_coverage <= 1:
+        raise ValueError("--min-coverage is a share of the criteria weight, between 0 and 1")
     rubric = Rubric.load(args.rubric)
     needs_judge = any(c.check is None for c in rubric.criteria)
     if args.input:
@@ -170,15 +219,22 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         progress = Progress(len(samples), args.output)
         try:
             report = await evaluate(
-                samples, grader, rubric=rubric, parallel=args.parallel, on_result=progress
+                samples,
+                grader,
+                rubric=rubric,
+                parallel=args.parallel,
+                on_result=progress,
+                min_coverage=args.min_coverage,
             )
         finally:
             progress.close()
         if args.output:
             # rewrite in input order now that everything is in
             report.to_jsonl(args.output)
-        print(json.dumps(report.summary(), indent=2), file=out)
-        return _below(report.mean if report.scored else 0.0, args.min_score)
+        print(json.dumps(finite(report.summary()), indent=2), file=out)
+        _warn_ungraded(report)
+        code = _below(report.mean if report.scored else 0.0, args.min_score)
+        return max(code, _short_of_coverage(report, args.min_coverage))
 
     if needs_judge and not args.judge:
         raise TesseraError("this rubric needs a judge, pass --judge")
@@ -190,7 +246,46 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         print_result(result, out)
     if args.output:
         args.output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    return _below(result.score, args.min_score)
+    code = _below(result.score, args.min_score)
+    if args.min_coverage is not None and result.coverage < args.min_coverage:
+        print(
+            f"tessera: coverage {result.coverage:.2f} is below {args.min_coverage:g}",
+            file=sys.stderr,
+        )
+        code = 1
+    return code
+
+
+def finite(value: Any) -> Any:
+    """``value`` with NaN and infinities as None, so the JSON it turns into is valid."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite(v) for v in value]
+    return value
+
+
+def _warn_ungraded(report: Report) -> None:
+    failed, incomplete = len(report.failed), len(report.incomplete)
+    parts = []
+    if failed:
+        parts.append(f"{failed} of {len(report.samples)} samples were not graded")
+    if incomplete:
+        parts.append(
+            f"{incomplete} were scored with some criteria ungraded, --min-coverage can "
+            "turn those away"
+        )
+    if parts:
+        print(f"tessera: {', '.join(parts)}", file=sys.stderr)
+
+
+def _short_of_coverage(report: Report, min_coverage: float | None) -> int:
+    if min_coverage is None:
+        return 0
+    low = [s for s in report.samples if s.result is not None and s.result.coverage < min_coverage]
+    return 1 if low else 0
 
 
 def run_names(specs: Sequence[str]) -> dict[str, Path]:
@@ -217,24 +312,47 @@ def run_names(specs: Sequence[str]) -> dict[str, Path]:
 
 def run_report(args: argparse.Namespace, out: TextIO) -> int:
     runs = {name: load_report(path) for name, path in run_names(args.runs).items()}
+    min_coverage = getattr(args, "min_coverage", None)
+    if min_coverage is not None:
+        if not 0 <= min_coverage <= 1:
+            raise ValueError("--min-coverage is a share of the criteria weight, between 0 and 1")
+        runs = {name: report.require_coverage(min_coverage) for name, report in runs.items()}
     baseline = args.baseline or next(iter(runs))
     text = compare_runs(runs, baseline=baseline, title=args.title)
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:
         out.write(text)
-    if args.fail_if_worse:
-        worse = []
-        for name, report in runs.items():
-            if name == baseline:
-                continue
-            found = delta(runs[baseline], report, name).comparison
-            if found is not None and found.significant and found.difference.estimate < 0:
-                worse.append(name)
-        if worse:
-            print(f"tessera: worse than {baseline}, {', '.join(worse)}", file=sys.stderr)
-            return 1
-    return 0
+    code = 0
+    min_paired = getattr(args, "min_paired", None)
+    worse, unpaired, few = [], [], []
+    for name, report in runs.items():
+        if name == baseline:
+            continue
+        found = delta(runs[baseline], report, name)
+        if found.comparison is None:
+            unpaired.append(name)
+        elif found.comparison.significant and found.comparison.difference.estimate < 0:
+            worse.append(name)
+        if min_paired is not None and found.paired < min_paired:
+            few.append(f"{name} ({found.paired})")
+    if args.fail_if_worse and unpaired:
+        print(
+            f"tessera: too few shared graded samples to compare {', '.join(unpaired)} "
+            f"with {baseline}",
+            file=sys.stderr,
+        )
+    if args.fail_if_worse and worse:
+        print(f"tessera: worse than {baseline}, {', '.join(worse)}", file=sys.stderr)
+        code = 1
+    if few:
+        print(
+            f"tessera: fewer than {min_paired} graded samples shared with {baseline}, "
+            f"{', '.join(few)}",
+            file=sys.stderr,
+        )
+        code = 1
+    return code
 
 
 def _below(score: float, threshold: float | None) -> int:

@@ -159,6 +159,7 @@ def summarise(result: GradeResult) -> dict[str, Any]:
         "score": round(result.score, 4),
         "coverage": round(result.coverage, 4),
         "gated": result.gated,
+        "critical_unknown": result.critical_unknown,
         "truncated": result.truncated,
         "sections": result.sections,
         "failed": [

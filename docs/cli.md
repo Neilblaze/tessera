@@ -9,6 +9,8 @@ tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g ba
 
 Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
 
+A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
+
 A few rubrics ship with tessera as starting points, for RAG answers, summaries, support replies, whole agent runs, refusals, instruction following and code answers.
 
 ```bash
@@ -32,6 +34,13 @@ To see whether a change helped, grade the same file before and after and compare
 
 ```bash
 tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o old.jsonl
+# change the prompt or the model, then
+tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o new.jsonl
+tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
+```
+
+`report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs.
+
 ## As an MCP server
 
 `tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra.

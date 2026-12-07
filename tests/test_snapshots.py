@@ -349,7 +349,7 @@ async def test_graders_snapshot():
 
 async def test_on_error_policies_snapshot():
     out: dict[str, Any] = {}
-    for policy in ("exclude", "fail"):
+    for policy in ("exclude", "fail", "fail-critical"):
         for seed in ("x", "y", "z"):
             judge = Oracle(seed, garbage=2)
             grader = PerCriterion(judge, retries=0, on_error=policy)
@@ -541,7 +541,7 @@ def test_scoring_snapshot():
             results = [_result(c, v) for c, v in zip(criteria, combo, strict=True)]
             key = f"{name}/" + ",".join(v.value for v in combo)
             row: dict[str, Any] = {}
-            for policy in ("exclude", "fail", "raise"):
+            for policy in ("exclude", "fail", "fail-critical", "raise"):
                 try:
                     row[policy] = plain(weighted_score(results, on_error=policy))
                 except Exception as exc:
@@ -564,7 +564,7 @@ def test_scoring_snapshot():
         results = [_result(c, v) for c, v in zip(members, combo, strict=True)]
         key = "sections/" + ",".join(v.value for v in combo)
         row = {}
-        for policy in ("exclude", "fail"):
+        for policy in ("exclude", "fail", "fail-critical"):
             score, per = sectioned_score(results, sections, on_error=policy)
             row[policy] = {"score": plain(score), "sections": plain(per)}
         out[key] = row
@@ -775,7 +775,11 @@ criteria:
 def test_cli_snapshot(tmp_path, monkeypatch):
     from tessera.cli import main
 
-    monkeypatch.setattr("tessera.cli.from_spec", lambda spec, **_: Oracle(spec, name=spec))
+    def oracle(spec: str, **_: Any) -> Oracle:
+        # down:* judges never give a readable answer, like a judge that is out
+        return Oracle(spec, garbage=1 if spec.startswith("down") else 0, name=spec)
+
+    monkeypatch.setattr("tessera.cli.from_spec", oracle)
     rubric = tmp_path / "rubric.yaml"
     rubric.write_text(CLI_RUBRIC)
     samples = tmp_path / "samples.jsonl"
@@ -822,6 +826,23 @@ def test_cli_snapshot(tmp_path, monkeypatch):
     out["report/fail_if_worse"] = run(
         "report", f"a={run_a}", f"b={run_b}", "--baseline", "a", "--fail-if-worse"
     )
+    run_down = tmp_path / "down.jsonl"
+    out["outage/file"] = run(
+        "grade", str(rubric), "-i", str(samples), "-j", "down:x", "-o", str(run_down)
+    )
+    out["outage/file/min_coverage"] = run(
+        "grade", str(rubric), "-i", str(samples), "-j", "down:x", "--min-coverage", "0.5"
+    )
+    out["outage/one/min_coverage"] = run(
+        "grade", str(rubric), "-r", "Paris.", "-j", "down:x", "--min-coverage", "0.5"
+    )
+    out["outage/one/fail_critical"] = run(
+        "grade", str(rubric), "-r", "Paris.", "-j", "down:x", "--on-error", "fail-critical"
+    )
+    out["outage/report"] = run(
+        "report", f"a={run_a}", f"down={run_down}", "--fail-if-worse", "--min-coverage", "0.5"
+    )
+    out["report/min_paired"] = run("report", f"a={run_a}", f"b={run_b}", "--min-paired", "5")
     out["validate"] = run("validate", str(rubric))
     out["lint"] = run("lint", str(rubric))
     out["presets"] = run("presets")

@@ -147,5 +147,15 @@ class GradeResult(BaseModel):
         return [r for r in self.criteria if r.verdict is Verdict.ERROR]
 
     @property
+    def critical_unknown(self) -> bool:
+        """True when a critical criterion could not be graded.
+
+        With ``on_error="exclude"``, the default, such a criterion can't gate the score,
+        so a high score may hide a critical failure. ``on_error="fail-critical"``
+        counts it as failed instead.
+        """
+        return any(r.critical and r.verdict is Verdict.ERROR for r in self.criteria)
+
+    @property
     def not_applicable(self) -> list[CriterionResult]:
         return [r for r in self.criteria if r.verdict is Verdict.NA]

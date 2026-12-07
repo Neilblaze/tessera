@@ -10,10 +10,12 @@ from tessera.errors import GradingError
 from tessera.results import CriterionResult, Verdict
 
 # what an ungraded criterion does to the score
-#   exclude  leave it out of both sums, coverage drops below 1
-#   fail     count it as the worst case, missed or penalty triggered
-#   raise    refuse to score at all
-ErrorPolicy = Literal["exclude", "fail", "raise"]
+#   exclude        leave it out of both sums, coverage drops below 1
+#   fail           count it as the worst case, missed or penalty triggered
+#   fail-critical  worst case for critical criteria, so they still gate, exclude the rest
+#   raise          refuse to score at all
+ErrorPolicy = Literal["exclude", "fail", "fail-critical", "raise"]
+ERROR_POLICIES: tuple[str, ...] = ("exclude", "fail", "fail-critical", "raise")
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,8 @@ class Score:
     max: float
     coverage: float = 1.0
     gated: bool = False
+    # False when nothing that could earn points was graded, the score is then 0
+    scorable: bool = True
 
 
 def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -38,7 +42,13 @@ def weighted_score(
     Critical criteria then multiply in, by ``v`` when positive and by ``1 - v`` when
     they are penalties, so a missed one takes the score to zero. N/A results are
     left out completely, they neither earn nor lower coverage.
+
+    Which of the two sums applies depends on the rubric, not on what got graded. A
+    rubric with positive criteria where none of them was graded scores 0, with
+    ``scorable`` False, rather than being scored as if it held only penalties.
     """
+    if on_error not in ERROR_POLICIES:
+        raise ValueError(f"on_error should be one of {', '.join(ERROR_POLICIES)}")
     items = [r for r in results if r.verdict is not Verdict.NA]
     graded: list[tuple[float, float]] = []
     gate = 1.0
@@ -47,7 +57,8 @@ def weighted_score(
         if r.verdict is Verdict.ERROR or value is None:
             if on_error == "raise":
                 raise GradingError(f"criterion {r.id!r} was not graded, {r.error or 'no value'}")
-            if on_error != "fail":
+            worst = on_error == "fail" or (on_error == "fail-critical" and r.critical)
+            if not worst:
                 continue
             value = 0.0 if r.weight > 0 else 1.0
         graded.append((r.weight, value))
@@ -57,11 +68,14 @@ def weighted_score(
     positive = sum(w for w, _ in graded if w > 0)
     negative = sum(-w for w, _ in graded if w < 0)
     raw = sum(w * v for w, v in graded)
-    if positive > 0:
-        score = raw / positive
+    scorable = True
+    if any(r.weight > 0 for r in items):
+        scorable = positive > 0
+        score = raw / positive if scorable else 0.0
     elif negative > 0:
         score = 1.0 + raw / negative
     else:
+        scorable = not any(r.weight < 0 for r in items)
         score = 0.0
     total = sum(abs(r.weight) for r in items)
     covered = sum(abs(w) for w, _ in graded)
@@ -72,6 +86,7 @@ def weighted_score(
         max=positive,
         coverage=coverage,
         gated=gate < 1.0,
+        scorable=scorable,
     )
 
 
@@ -101,8 +116,9 @@ def sectioned_score(
         weight = weights[name]
         present += weight
         coverage += weight * part.coverage
-        if part.coverage == 0:
-            # nothing in it could be graded, it lowers coverage but not the score
+        if part.coverage == 0 or not (part.scorable or part.gated):
+            # nothing in it that earns points was graded, it lowers coverage but not
+            # the score, unless a critical criterion in it gated
             continue
         scores[name] = part.score
         scored += weight
@@ -110,9 +126,19 @@ def sectioned_score(
         gated = gated or part.gated
     if not scored:
         return Score(
-            score=0.0, raw=0.0, max=0.0, coverage=coverage / present if present else 1.0
+            score=0.0,
+            raw=0.0,
+            max=0.0,
+            coverage=coverage / present if present else 1.0,
+            scorable=not present,
         ), scores
     return (
-        Score(score=raw / scored, raw=raw, max=scored, coverage=coverage / present, gated=gated),
+        Score(
+            score=raw / scored,
+            raw=raw,
+            max=scored,
+            coverage=coverage / present,
+            gated=gated,
+        ),
         scores,
     )

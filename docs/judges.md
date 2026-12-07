@@ -114,8 +114,12 @@ from tessera.judges import OpenAICompatible
 from tessera.judges.limits import CircuitBreaker
 
 breaker = CircuitBreaker(failures=5, cooldown=30)
-small = OpenAICompatible("qwen3-4b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker)
-large = OpenAICompatible("qwen3-8b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker)
+small = OpenAICompatible(
+    "qwen3-4b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker
+)
+large = OpenAICompatible(
+    "qwen3-8b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker
+)
 ```
 
 A circuit breaker stops calling a server once several requests in a row failed after their retries, because it couldn't be reached or kept saying it was busy. For `cooldown` seconds every call fails at once and the criterion is left ungraded, instead of each one waiting out its own timeout and retries. Then one call goes through to see whether the server is back. A request the server turned down, like one for a model it doesn't have, doesn't count. Give the judges that share a server the same breaker.

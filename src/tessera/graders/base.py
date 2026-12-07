@@ -48,6 +48,8 @@ class Grader(ABC):
     # decision models answer typed questions and write no text, only graders built
     # for them, or that hand the work to other graders, can take one
     takes_decision_models: ClassVar[bool] = False
+    # false for graders that score the rubric as a whole and give no per criterion results
+    per_criterion: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -178,6 +180,41 @@ class Grader(ABC):
                 criterion, error, raw=completion.text if completion else None, attempts=attempts
             )
         result = CriterionResult.from_level(criterion, parsed.value, parsed.reason)
+        return result.model_copy(update={"attempts": attempts})
+
+    async def judge_messages(
+        self, criterion: Criterion, messages: list[Message]
+    ) -> CriterionResult:
+        """Ask about ``criterion`` with prompts made elsewhere, a window of an agent run say.
+
+        The reply is read as a verdict, or as a level for a scaled criterion. Panels
+        built with ``panels="full"`` answer as a whole panel.
+        """
+        scale = criterion.scale
+        if scale is not None:
+            repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+            score, completion, attempts, error = await self.ask(
+                messages, lambda text: parse_score(text, scale.low, scale.high), repair
+            )
+            if score is None:
+                raw = completion.text if completion else None
+                return CriterionResult.failure(criterion, error, raw=raw, attempts=attempts)
+            rated = CriterionResult.from_level(criterion, score.value, score.reason)
+            return rated.model_copy(update={"attempts": attempts})
+
+        def parse(text: str) -> ParsedVerdict | None:
+            parsed = parse_verdict(text)
+            # an NA the rubric did not allow is no answer, ask again
+            if parsed is None or (parsed.label == "na" and not criterion.allow_na):
+                return None
+            return parsed
+
+        repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
+        verdict, completion, attempts, error = await self.ask(messages, parse, repair)
+        if verdict is None:
+            raw = completion.text if completion else None
+            return CriterionResult.failure(criterion, error, raw=raw, attempts=attempts)
+        result = CriterionResult.from_verdict(criterion, VERDICTS[verdict.label], verdict.reason)
         return result.model_copy(update={"attempts": attempts})
 
     async def ask(

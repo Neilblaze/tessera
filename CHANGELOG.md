@@ -23,6 +23,25 @@ flags and judge specs from 0.4.0 work as they did.
   holds no keys. `tessera.manifest.build()` makes one in code.
 - `Rubric.fingerprint()`, a hash of the criteria and section weights.
 
+### Panels
+
+- `panels="full"` on `Jury`, `Cascade` and `Debate`, or `TESSERA_PANELS=full`, makes
+  them answer agent runs, step labels, pairwise picks, blame and the like as the
+  panel they are. A Debate asked only its first debater about those, a Cascade
+  escalated only failed answers and a Jury voted without its method or a
+  confidence. That stays the default in 0.4 with a `FutureWarning`, and
+  `panels="full"` becomes the default in 0.5.
+- `Grader.judge_messages(criterion, messages)` asks about a criterion with prompts
+  made elsewhere, and panels answer it as a panel.
+- `Jury(quorum=...)` leaves a criterion ungraded when fewer jurors answered, and
+  then a juror that raises counts as failed instead of stopping the grade.
+  `Jury(timeout=...)` gives each juror that many seconds. `Jury(confidence="all")`
+  counts failed jurors against the confidence, so a Cascade escalates when most of
+  a jury failed.
+- A Jury's reason says how many jurors failed.
+- A grader that scores the whole rubric at once, like `Holistic`, is refused as a
+  juror or cascade stage when the panel is made. It used to fail on the first grade.
+
 ## 0.4.0 (2026-12-07)
 
 Decision models, and a pass over the places where a judge that failed, a reply in an

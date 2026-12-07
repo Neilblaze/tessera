@@ -12,20 +12,23 @@ The others' reasons are cut short so the prompt stays small enough for a 4b mode
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.graders.base import VERDICTS, Grader
-from tessera.graders.jury import Method, pool
+from tessera.graders.jury import Method, _winner, pool
+from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
 from tessera.graders.per_criterion import PerCriterion
-from tessera.judges import Judge, Message
+from tessera.judges import Completion, Judge, Message
 from tessera.parsing import ParsedScore, ParsedVerdict, parse_score, parse_verdict
 from tessera.results import CriterionResult, Verdict
 from tessera.scoring import ErrorPolicy
 from tessera.tokens import truncate_middle
 
 _SAID = {Verdict.MET: "YES", Verdict.UNMET: "NO", Verdict.NA: "NA"}
+T = TypeVar("T")
 
 
 def views(votes: Sequence[CriterionResult], own: int, *, reason_tokens: int = 60) -> str:
@@ -62,6 +65,12 @@ class Debate(Grader):
     ``method`` is how the last round is pooled, as for a jury. With ``stop_early``
     there is no next round once everyone gives the same answer, which on most rubrics
     is most criteria.
+
+    ``panels`` decides how the debate answers prompts made elsewhere. With ``"full"``
+    the windows of an agent run are debated like any criterion, and other prompts,
+    pairwise picks or blame say, go to every debater and the answers are put to a
+    vote. Up to 0.4.0 only the first debater answered those, which is still what
+    happens in legacy mode, see :mod:`tessera.graders.panels`.
     """
 
     def __init__(
@@ -73,6 +82,7 @@ class Debate(Grader):
         stop_early: bool = True,
         concurrency: int = 4,
         on_error: ErrorPolicy = "exclude",
+        panels: PanelMode | None = None,
     ) -> None:
         if isinstance(debaters, str) or len(debaters) < 2:
             raise ValueError("a debate needs at least two debaters")
@@ -82,6 +92,8 @@ class Debate(Grader):
             d if isinstance(d, Grader) else PerCriterion(d, concurrency=concurrency)
             for d in debaters
         ]
+        self.panels: PanelMode = panel_mode(panels)
+        self._chose_panels = explicit(panels)
         self.rounds = rounds
         self.stop_early = stop_early
         self.method: Method = method
@@ -183,3 +195,73 @@ class Debate(Grader):
             return previous.model_copy(update={"attempts": used})
         found = CriterionResult.from_verdict(criterion, VERDICTS[verdict.label], verdict.reason)
         return found.model_copy(update={"attempts": used})
+
+    async def judge_messages(
+        self, criterion: Criterion, messages: list[Message]
+    ) -> CriterionResult:
+        """With ``panels="full"`` the criterion is debated over ``messages``."""
+        if self.panels == "legacy":
+            self._warn()
+            return await super().judge_messages(criterion, messages)
+        votes = list(
+            await asyncio.gather(*(d.judge_messages(criterion, messages) for d in self.debaters))
+        )
+        attempts = sum(v.attempts for v in votes)
+        for _ in range(1, self.rounds):
+            if self.stop_early and settled(votes):
+                break
+            revised = await asyncio.gather(
+                *(
+                    self._revise(debater, criterion, messages, views(votes, index), votes[index])
+                    for index, debater in enumerate(self.debaters)
+                )
+            )
+            attempts += sum(v.attempts for v in revised)
+            votes = list(revised)
+        final = pool(criterion, votes, method=self.method)
+        return final.model_copy(update={"attempts": attempts})
+
+    async def _revise(
+        self,
+        debater: Grader,
+        criterion: Criterion,
+        messages: list[Message],
+        others: str,
+        previous: CriterionResult,
+    ) -> CriterionResult:
+        if not others:
+            return previous.model_copy(update={"attempts": 0})
+        found = await debater.judge_messages(criterion, prompts.with_views(messages, others))
+        if found.verdict is Verdict.ERROR:
+            return previous.model_copy(update={"attempts": found.attempts})
+        return found
+
+    async def ask(
+        self,
+        messages: list[Message],
+        parse: Callable[[str], T | None],
+        repair: str,
+        max_tokens: int | None = None,
+    ) -> tuple[T | None, Completion | None, int, str]:
+        """With ``panels="full"`` every debater answers and the answers go to a vote.
+
+        In legacy mode only the first debater answers, as up to 0.4.0.
+        """
+        if self.panels == "legacy":
+            self._warn()
+            return await super().ask(messages, parse, repair, max_tokens)
+        answers = await asyncio.gather(
+            *(d.ask(messages, parse, repair, max_tokens) for d in self.debaters)
+        )
+        calls = sum(a[2] for a in answers)
+        parsed = [(a[0], a[1], 1.0) for a in answers if a[0] is not None]
+        if not parsed:
+            return None, answers[-1][1], calls, answers[-1][3]
+        value, completion = _winner(parsed, full=True)
+        return value, completion, calls, ""
+
+    def _warn(self) -> None:
+        if not self._chose_panels:
+            warn_legacy(
+                "Debate", "asks only its first debater about agent runs, pairwise picks and blame"
+            )

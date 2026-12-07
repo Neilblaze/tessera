@@ -19,10 +19,9 @@ from dataclasses import dataclass
 from tessera import prompts
 from tessera.agents.trajectory import Trajectory, render_step
 from tessera.criterion import Criterion
-from tessera.graders.base import VERDICTS, Grader, assemble, run_check
+from tessera.graders.base import Grader, assemble, run_check
 from tessera.graders.per_criterion import PerCriterion
-from tessera.judges import Judge, Message
-from tessera.parsing import ParsedVerdict, parse_verdict
+from tessera.judges import Judge
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.tokens import estimate_messages, estimate_tokens
@@ -127,7 +126,7 @@ class TrajectoryGrader:
                 throughout=THROUGHOUT in criterion.tags,
             )
             async with gate:
-                result = await self._ask(criterion, messages)
+                result = await self.grader.judge_messages(criterion, messages)
             return result.model_copy(update={"span": (window.first, window.last)})
 
         async def on_answer(criterion: Criterion) -> CriterionResult:
@@ -147,22 +146,6 @@ class TrajectoryGrader:
             truncated=len(windows) > 1,
             sections=rubric.sections,
         )
-
-    async def _ask(self, criterion: Criterion, messages: list[Message]) -> CriterionResult:
-        repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
-
-        def parse(text: str) -> ParsedVerdict | None:
-            parsed = parse_verdict(text)
-            if parsed is None or (parsed.label == "na" and not criterion.allow_na):
-                return None
-            return parsed
-
-        parsed, completion, attempts, error = await self.grader.ask(messages, parse, repair)
-        if parsed is None:
-            raw = completion.text if completion else None
-            return CriterionResult.failure(criterion, error, raw=raw, attempts=attempts)
-        result = CriterionResult.from_verdict(criterion, VERDICTS[parsed.label], parsed.reason)
-        return result.model_copy(update={"attempts": attempts})
 
 
 def combine(criterion: Criterion, parts: list[CriterionResult]) -> CriterionResult:

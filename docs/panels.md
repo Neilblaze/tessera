@@ -22,7 +22,15 @@ Passing a list as `judge=` does the same, and so does repeating `-j` on the comm
 | `unanimous` | met only if everyone says so | lowest level |
 
 `confidence` on each result is the share of jurors that agreed with the outcome.
-Jurors that failed are left out of the vote. Each juror trims the response to its own context window.
+Jurors that failed are left out of the vote, and the reason says how many failed. Each juror trims the response to its own context window. A grader that scores the whole rubric at once, like `Holistic`, has nothing to vote on and can't be a juror.
+
+A vote between the one juror that answered isn't much of a vote. Three settings make a jury stricter about that.
+
+```python
+jury = Jury(jurors, quorum=2, timeout=30, confidence="all")
+```
+
+`quorum` is how many jurors have to answer a criterion for it to be graded. Below it the criterion is left ungraded, so `--min-coverage` and `on_error` treat it like any other failure. With a quorum, a juror that raises an exception counts as failed instead of stopping the grade. `timeout` is how many seconds each juror gets for its part of a call, after which it counts as failed. `confidence="all"` measures agreement against every juror rather than only those that answered, so one yes out of three jurors with two failing has confidence 1/3, not 1, and a cascade escalates it.
 
 ## Cascade
 
@@ -53,6 +61,21 @@ debate = Debate(["ollama:qwen3:4b", "ollama:gemma3:4b", "ollama:phi4-mini"], rou
 
 Debate stops as soon as everyone agrees, which on most rubrics is after the first round for most criteria, so the extra cost lands where the judges actually split.
 The others' reasons are cut short to keep prompts small.
+
+## Agent runs and other prompts
+
+Grading an agent run, labelling steps, pairwise comparisons, blame, grounding and MQM all build their own prompts instead of asking about a criterion against a response. Up to 0.4.0 a panel answered those with less than the whole panel. A debate asked only its first debater, a cascade escalated only the answers that failed, and a jury voted without its method or a confidence.
+
+```python
+from tessera.agents import TrajectoryGrader
+
+jury = Jury(jurors, panels="full")
+result = await TrajectoryGrader(jury).grade(rubric, run)
+```
+
+With `panels="full"` the windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts, like pairwise picks and blame, go to every juror or debater and are put to a vote, and a tie between jurors comes out the same whatever order they are in. `TESSERA_PANELS=full` turns this on for every panel.
+
+The old way is still the default in 0.4, with a `FutureWarning` the first time a panel answers that way, and `panels="full"` becomes the default in 0.5. Pass `panels="legacy"` to keep the old answers without the warning.
 
 ## Pairwise and ratings
 

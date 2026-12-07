@@ -18,6 +18,7 @@ from typing import TypeVar
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader, assemble, run_check
 from tessera.graders.decision import grader_for
+from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -32,7 +33,9 @@ class Cascade(Grader):
     ``threshold`` is the confidence a stage needs for its answer to stand, one number
     for every stage or one per stage except the last. The last stage always has the
     final say, unless it fails, then the best earlier answer is kept.
-    ``decided`` counts how many criteria each stage settled.
+    ``decided`` counts how many criteria each stage settled. ``panels`` decides how
+    the cascade answers prompts made elsewhere, like the windows of an agent run, see
+    :mod:`tessera.graders.panels`.
     """
 
     takes_decision_models = True
@@ -44,10 +47,19 @@ class Cascade(Grader):
         threshold: float | Sequence[float] = 0.75,
         concurrency: int = 4,
         on_error: ErrorPolicy = "exclude",
+        panels: PanelMode | None = None,
     ) -> None:
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
         self.stages = [grader_for(s, concurrency=concurrency) for s in stages]
+        holistic = [s for s in self.stages if not s.per_criterion]
+        if holistic:
+            raise TypeError(
+                f"{type(holistic[0]).__name__} gives one score for the whole rubric, "
+                "it can't be a cascade stage"
+            )
+        self.panels: PanelMode = panel_mode(panels)
+        self._chose_panels = explicit(panels)
         if isinstance(threshold, (int, float)):
             thresholds = [float(threshold)] * (len(self.stages) - 1)
         else:
@@ -155,6 +167,27 @@ class Cascade(Grader):
         self, criterion: Criterion, response: str, query: str | None = None
     ) -> CriterionResult:
         return (await self.judge_criteria([criterion], response, query=query))[0]
+
+    async def judge_messages(
+        self, criterion: Criterion, messages: list[Message]
+    ) -> CriterionResult:
+        """With ``panels="full"`` an unsure answer escalates, as in :meth:`grade`.
+
+        In legacy mode the answer goes through :meth:`ask`, as it did up to 0.4.0,
+        and only a failed answer escalates.
+        """
+        if self.panels == "legacy":
+            if not self._chose_panels:
+                warn_legacy("Cascade", "escalates agent run answers only when they fail")
+            return await super().judge_messages(criterion, messages)
+        history: list[CriterionResult] = []
+        last = len(self.stages) - 1
+        for index, stage in enumerate(self.stages):
+            result = await stage.judge_messages(criterion, messages)
+            history.append(result)
+            if index == last or self.sure(result, index):
+                return self._settle(history, index)
+        raise AssertionError("the last stage always settles")
 
     async def ask(
         self,

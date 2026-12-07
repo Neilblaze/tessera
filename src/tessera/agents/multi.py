@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -19,6 +20,9 @@ from tessera.agents.trajectory import Step, ToolCall, Trajectory
 _HANDOFF_TOOL = re.compile(r"^(?:transfer|handoff|hand_off|delegate|route)_?to_(?P<target>\w+)$")
 _GENERIC_HANDOFF = {"transfer_to_agent", "handoff", "delegate", "route_to_agent"}
 _TARGET_KEYS = ("agent_name", "agent", "target", "to", "name", "assistant")
+# what the agents sdk does to an agent's name to make its handoff tool name
+_NOT_NAME = re.compile(r"[^a-zA-Z0-9_]")
+_warned = False
 
 
 @dataclass(frozen=True)
@@ -46,11 +50,42 @@ def handoff_target(call: ToolCall) -> str | None:
     return None
 
 
-def handoffs(trajectory: Trajectory) -> list[Handoff]:
+def handoffs(trajectory: Trajectory, *, match_names: bool | None = None) -> list[Handoff]:
     """Every change of speaker, plus handoff tool calls and ``handoff_to`` metadata.
 
-    An explicit handoff followed by the target speaking counts once.
+    An explicit handoff followed by the target speaking counts once. Handoff tools
+    name their target the way a tool name allows, so the Agents SDK hands off to
+    ``Billing Agent`` with ``transfer_to_billing_agent``. ``match_names=True``
+    reads such a target as the one agent speaking in the run whose name, with
+    spaces and other characters a tool name can't hold turned into ``_`` and
+    lowercased, is the same. When no agent or more than one matches, the target
+    stays as it is.
+
+    ``None``, the default in 0.4, keeps the targets as they are, with a
+    ``FutureWarning`` the first time matching would have changed the result, and
+    ``False`` does the same without it. Matching becomes the default in 0.5.
     """
+    found = _handoffs(trajectory, match=False)
+    if match_names is False:
+        return found
+    matched = _handoffs(trajectory, match=True)
+    if match_names:
+        return matched
+    if matched != found:
+        _warn_names()
+    return found
+
+
+def _name_key(name: str) -> str:
+    return _NOT_NAME.sub("_", name).lower()
+
+
+def _handoffs(trajectory: Trajectory, *, match: bool) -> list[Handoff]:
+    names: dict[str, set[str]] = {}
+    if match:
+        for step in trajectory.steps:
+            if step.role == "assistant" and step.agent:
+                names.setdefault(_name_key(step.agent), set()).add(step.agent)
     out: list[Handoff] = []
     current: str | None = None
     pending: str | None = None
@@ -63,10 +98,30 @@ def handoffs(trajectory: Trajectory) -> list[Handoff]:
         target = step.metadata.get("handoff_to") if step.metadata else None
         for call in step.tool_calls:
             target = handoff_target(call) or target
+        if match and isinstance(target, str) and target:
+            speakers = names.get(_name_key(target), set())
+            # an exact name stays, and only one agent may match, no guessing
+            if target not in speakers and len(speakers) == 1:
+                target = next(iter(speakers))
         if isinstance(target, str) and target and target != current:
             out.append(Handoff(current, target, index, explicit=True))
             pending = target
     return out
+
+
+def _warn_names() -> None:
+    global _warned
+    if _warned:
+        return
+    _warned = True
+    warnings.warn(
+        "handoffs kept a handoff tool's target as the tool names it, as 0.4 does, though an "
+        "agent by that name with spaces or capitals speaks in the run, so the handoff counts "
+        "twice and adds an agent that doesn't exist. Pass match_names=True to read it as that "
+        "agent, which becomes the default in 0.5, or match_names=False to keep this",
+        FutureWarning,
+        stacklevel=3,
+    )
 
 
 @dataclass
@@ -78,9 +133,10 @@ class HandoffGraph:
     order: list[str] = field(default_factory=list)
 
     @classmethod
-    def of(cls, trajectory: Trajectory) -> HandoffGraph:
+    def of(cls, trajectory: Trajectory, *, match_names: bool | None = None) -> HandoffGraph:
+        """The graph of ``trajectory``, with ``match_names`` as in :func:`handoffs`."""
         graph = cls()
-        for h in handoffs(trajectory):
+        for h in handoffs(trajectory, match_names=match_names):
             graph.edges[(h.source, h.target)] += 1
         for step in trajectory.steps:
             if step.role == "assistant" and step.agent:
@@ -161,7 +217,8 @@ def find_loops(trajectory: Trajectory, *, min_repeats: int = 3) -> list[Loop]:
     found = find_period(calls, min_repeats)
     if found is not None:
         loops.append(Loop("tool_calls", found.unit, found.repeats, call_steps[found.start]))
-    order = HandoffGraph.of(trajectory).order
+    # the order of speakers doesn't depend on how handoff targets are read
+    order = HandoffGraph.of(trajectory, match_names=False).order
     cycle = find_period(order, min_repeats, max_period=3) if len(set(order)) > 1 else None
     if cycle is not None and len(cycle.unit) > 1:
         loops.append(Loop("agents", cycle.unit, cycle.repeats, _turn_step(trajectory, cycle.start)))
@@ -180,14 +237,41 @@ def _turn_step(trajectory: Trajectory, turn: int) -> int:
     return 1
 
 
-def by_agent(trajectory: Trajectory, agent: str) -> Trajectory:
-    """The part of a run one agent was responsible for, its turns and their tool results."""
-    keep: list[Step] = []
+def by_agent(trajectory: Trajectory, agent: str, *, context: int = 0) -> Trajectory:
+    """The part of a run one agent was responsible for, its turns and their tool results.
+
+    ``context`` also keeps up to that many steps right before each stretch of the
+    agent's part, like the user message it answers or the handoff that brought it
+    in. They are copies marked ``context_only`` in their metadata, which
+    :class:`~tessera.agents.StepGrader` and :class:`~tessera.agents.Blamer` show
+    but never label or blame.
+    """
+    if context < 0:
+        raise ValueError("context can't be negative")
+    kept: set[int] = set()
     calls: set[str] = set()
-    for step in trajectory.steps:
+    for index, step in enumerate(trajectory.steps):
         if step.role == "assistant" and step.agent == agent:
-            keep.append(step)
+            kept.add(index)
             calls.update(c.id for c in step.tool_calls if c.id)
         elif step.role == "tool" and (step.agent == agent or step.tool_call_id in calls):
+            kept.add(index)
+    extra: set[int] = set()
+    if context:
+        for index in kept:
+            # walk back from the start of each stretch, past system steps
+            before, took = index - 1, 0
+            while before >= 0 and took < context and before not in kept:
+                if trajectory.steps[before].role != "system":
+                    extra.add(before)
+                    took += 1
+                before -= 1
+    keep: list[Step] = []
+    for index, step in enumerate(trajectory.steps):
+        if index in kept:
             keep.append(step)
+        elif index in extra:
+            keep.append(
+                step.model_copy(update={"metadata": {**step.metadata, "context_only": True}})
+            )
     return Trajectory(steps=keep, task=trajectory.question, metadata={"agent": agent})

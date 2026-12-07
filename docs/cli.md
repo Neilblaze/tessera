@@ -29,7 +29,7 @@ With `-o`, each result is written as soon as its sample is graded, so a run you 
 
 `--stream` is for files too big to hold. The input is read as the graders free up, only running numbers are kept, and `-o` stays in the order samples finished. The summary has the same fields, with the interval for the mean from the normal approximation rather than the bootstrap. It works with `--resume` too.
 
-`--trajectories` grades agent runs. Rows holding a `trajectory` field, or the field named after the flag, are runs in any shape `from_any` reads, chat messages, Responses API items or a saved trajectory, and are graded step by step as in [Agents](agents.md). Other rows are graded as responses.
+`--trajectories` grades agent runs. Rows holding a `trajectory` field, or the field named after the flag, are runs in any shape `from_any` reads, chat messages, Responses API items or a saved trajectory, and are graded step by step as in [Agents](agents.md). Other rows are graded as responses. A run too long for one window is asked about window by window, and `--early-exit` stops asking about a criterion once a window settles it. The verdicts are the same with fewer judge calls, and the manifest records it.
 
 From Python, `stream` gives you the same results as they finish, and `iter_samples` reads a file one line at a time. `stream` reads and checks every sample before grading, unless you pass `lazy=True`.
 
@@ -73,6 +73,18 @@ tessera report old.jsonl new.jsonl --cluster task --no-worse-than 0.02 --holm
 | `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
 
 Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.
+
+## Sending results to a trace store
+
+`export` turns a results file into OpenTelemetry `gen_ai.evaluation.result` events, Phoenix annotations or Langfuse scores, one JSON document per line, linked to the traces and spans named by the `trace_id` and `span_id` each result carries from its input row. It writes to `-o`, or to stdout without it, and never sends anything.
+
+```bash
+tessera export graded.jsonl --to otel -o events.jsonl
+tessera export graded.jsonl --to phoenix --name support-v2 --threshold 0.8
+tessera export graded.jsonl --to langfuse --no-reasons -o scores.jsonl
+```
+
+`--name` names each sample's record and starts each criterion's, `tessera` by default, so give each rubric or judge its own. `--no-criteria` writes one record per sample, `--no-reasons` leaves out the judge's reasons, `--threshold` labels each sample `pass` or `fail`, and `--trace-key` and `--span-key` read the ids from other metadata keys. Stderr says how many records were written and how many samples had no id the format could use. It exits with status 1 when it wrote nothing. [Sending results to a trace store](export.md) has the details and how to send each file.
 
 ## As an MCP server
 

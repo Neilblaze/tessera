@@ -212,14 +212,21 @@ class Pairwise:
         rubric: Rubric | Sequence[str | Criterion] | None = None,
     ) -> PairwiseResult:
         """Compare ``a`` and ``b``, overall or on every criterion of ``rubric``."""
-        if rubric is None:
-            criteria = [Criterion(OVERALL, id="overall")]
-        elif isinstance(rubric, Rubric):
-            criteria = list(rubric.criteria)
-        else:
-            criteria = list(Rubric(list(rubric)).criteria)
+        criteria = _criteria(rubric)
+        return await self._compare(
+            a, b, query, criteria, asyncio.Semaphore(self.grader.concurrency)
+        )
+
+    async def _compare(
+        self,
+        a: str,
+        b: str,
+        query: str | None,
+        criteria: list[Criterion],
+        gate: asyncio.Semaphore,
+    ) -> PairwiseResult:
+        """:meth:`compare` with criterion comparisons held to ``gate``, which can be shared."""
         a, b, query = self.fit(criteria, a, b, query)
-        gate = asyncio.Semaphore(self.grader.concurrency)
 
         async def one(criterion: Criterion) -> tuple[PairVerdict, int]:
             async with gate:
@@ -233,6 +240,14 @@ class Pairwise:
             "a" if preference > self.margin else "b" if preference < -self.margin else "tie"
         )
         return PairwiseResult(winner, preference, verdicts, sum(n for _, n in found))
+
+
+def _criteria(rubric: Rubric | Sequence[str | Criterion] | None) -> list[Criterion]:
+    if rubric is None:
+        return [Criterion(OVERALL, id="overall")]
+    if isinstance(rubric, Rubric):
+        return list(rubric.criteria)
+    return list(Rubric(list(rubric)).criteria)
 
 
 async def compare(
@@ -254,18 +269,29 @@ async def round_robin(
     *,
     query: str | None = None,
     rubric: Rubric | Sequence[str | Criterion] | None = None,
+    concurrency: int | None = None,
 ) -> list[tuple[str, str, Winner]]:
     """Compare every pair of named responses to one request.
 
     Feed the result, over many requests, to :func:`tessera.metrics.matches_from` and
     then to a rating.
+
+    Each pair gets its own limit of ``grader.concurrency`` criteria in flight, so
+    many responses make many calls at once. ``concurrency`` shares one limit across
+    every pair instead, at most that many criterion comparisons at a time, which is
+    up to twice that many calls with ``swap``. The results are the same.
     """
     pairwise = judge if isinstance(judge, Pairwise) else Pairwise(judge)
     pairs = list(combinations(responses, 2))
-    found = await asyncio.gather(
-        *(
-            pairwise.compare(responses[a], responses[b], query=query, rubric=rubric)
-            for a, b in pairs
-        )
-    )
+    if concurrency is not None and concurrency < 1:
+        raise ValueError("concurrency must be at least 1")
+    gate = asyncio.Semaphore(concurrency) if concurrency is not None else None
+    criteria = _criteria(rubric) if gate is not None else []
+
+    async def one(a: str, b: str) -> PairwiseResult:
+        if gate is None:
+            return await pairwise.compare(responses[a], responses[b], query=query, rubric=rubric)
+        return await pairwise._compare(responses[a], responses[b], query, criteria, gate)
+
+    found = await asyncio.gather(*(one(a, b) for a, b in pairs))
     return [(a, b, result.winner) for (a, b), result in zip(pairs, found, strict=True)]

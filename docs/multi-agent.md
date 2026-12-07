@@ -18,6 +18,12 @@ print(graph.to_mermaid())
 
 A handoff is counted when a different agent speaks, or when a step calls a handoff tool. Tools named like `transfer_to_billing`, `handoff_to_x`, `delegate_to_x` and the generic `transfer_to_agent(agent_name=...)` are recognised. An explicit handoff followed by the target speaking counts once.
 
+A tool name can't hold spaces, so the Agents SDK hands off to `Billing Agent` by calling `transfer_to_billing_agent`. In 0.4 the target stays `billing_agent`, so when `Billing Agent` then speaks the handoff counts twice and the graph gains an agent that doesn't exist. `match_names=True` on `handoffs`, `HandoffGraph.of` and `swarm_stats` reads such a target as the agent speaking in the run whose name, lowercased and with spaces and punctuation turned into `_`, is the same. When no agent or more than one matches, the target stays as it is. Matching becomes the default in 0.5. Until then a run it would change gets a `FutureWarning`, and `match_names=False` keeps the 0.4 reading without one.
+
+```python
+graph = HandoffGraph.of(run, match_names=True)
+```
+
 ## Loops
 
 ```python
@@ -32,6 +38,8 @@ Two kinds are found. The same tool call with the same arguments repeated back to
 ## Grading one agent's part
 
 `by_agent(run, "billing")` cuts a run down to one agent's turns and the tool results those turns asked for. Grade it with a rubric written for that role.
+
+Those turns can be hard to judge on their own, since the question they answer or the handoff that brought the agent in is left out. `by_agent(run, "billing", context=2)` also keeps up to two steps before each stretch of the agent's turns, system prompts aside. Those steps carry `context_only` in their metadata, and `StepGrader` and `blame` show them to the judge but never label or blame them. The default, `context=0`, cuts the run as before.
 
 ## MAST failure modes
 
@@ -49,13 +57,14 @@ A clean run scores 1. The modes that only make sense with more than one agent al
 ## Which step broke it
 
 When a run failed, `blame` looks for the decisive mistake, the earliest step that would most likely have led to success had it gone right, and the agent that made it.
-It follows the three ways of asking from Zhang et al. 2025.
+It follows the ways of asking from Zhang et al. 2025.
 
 | Method | Calls | Needs |
 | --- | --- | --- |
 | `all_at_once` | 1 | the whole run in context |
 | `step_by_step` | up to one per agent step | the run up to each step |
 | `binary_search` | about $\log_2$ of the agent steps | half the remaining run at a time |
+| `hybrid` | 1, then up to one per step of the agent it names | both of the first two |
 
 `auto`, the default, picks all at once when the run fits and binary search when it doesn't, which is what makes this usable with a small judge on a long run. Telling it what should have happened helps a lot. When none of the judge's replies can be read, `step` and `agent` are `None` and the reason says so, rather than pointing at a guess.
 
@@ -65,6 +74,23 @@ from tessera.agents import blame
 found = await blame(run, "ollama:qwen3:4b", expected="refund ch_2, the later duplicate")
 found.step, found.agent, found.reason
 ```
+
+`found.asked` counts the questions put to the judge and `found.answered` the replies it could read. `found.unknown` is true when it could read none of them, and `found.guessed` when some went unanswered, like a halving binary search had to settle without a reply, so the step is less sure than it looks.
+
+A run too long to show whole can still send a prompt bigger than the judge's window, all at once on a run you asked it for, or binary search's first halvings when the steps are long. `bounded=True` keeps every prompt inside the window. The judge is first asked which stretch of the run, in windows that fit, holds the mistake, and the method then works inside that stretch. A window too small to show any of the run raises a `ValueError`. This becomes the default in 0.5. Until then a prompt too big still goes out as in 0.4, with a `FutureWarning` the first time, and `bounded=False` keeps that without the warning.
+
+```python
+found = await blame(run, "ollama:qwen3:4b", method="binary_search", bounded=True)
+```
+
+`hybrid` asks all at once first, then asks about the named agent's steps one at a time as step by step does, and takes the first one the judge says yes to. When none gets a yes the all at once answer stands, and when it named no agent every agent step is walked. Zhang et al. found it the most accurate at the exact step, about 12% of their hand-crafted runs against 4% to 8% for the other three, at about nine times the tokens of all at once. Even then the exact step is a long shot for a small judge, so ask for a few. `top_k=3` keeps walking until three steps got a yes, for `step_by_step` and `hybrid`, and `found.candidates` lists them with `found.step` first. Hybrid adds the all at once step when the walk didn't pick it. `auto` never picks hybrid.
+
+```python
+found = await blame(run, "ollama:qwen3:4b", method="hybrid", top_k=3)
+found.candidates  # (7, 12, 4)
+```
+
+To see the blamed step in a trace viewer, `blame_evaluation` in [tessera.export](export.md) turns a blame into a record on that step's span.
 
 ## Pipelines
 

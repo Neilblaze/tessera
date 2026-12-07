@@ -79,11 +79,17 @@ def balance(counts: Sequence[int]) -> float:
     return entropy / math.log(len(counts))
 
 
-def swarm_stats(trajectory: Trajectory, roster: Iterable[str] | None = None) -> SwarmStats:
+def swarm_stats(
+    trajectory: Trajectory,
+    roster: Iterable[str] | None = None,
+    *,
+    match_names: bool | None = None,
+) -> SwarmStats:
     """Work, talk and waste per agent in one run.
 
     ``roster`` lists every agent that could have taken part, so the ones that never
-    did show up in ``unused`` and pull ``balance`` down.
+    did show up in ``unused`` and pull ``balance`` down. ``match_names`` reads
+    handoff tool names as in :func:`~tessera.agents.handoffs`.
     """
     stats = SwarmStats()
     names = list(dict.fromkeys([*(roster or []), *trajectory.agents()]))
@@ -119,7 +125,7 @@ def swarm_stats(trajectory: Trajectory, roster: Iterable[str] | None = None) -> 
             if owner in stats.agents:
                 stats.agents[owner].tool_errors += 1
 
-    graph = HandoffGraph.of(trajectory)
+    graph = HandoffGraph.of(trajectory, match_names=match_names)
     stats.handoffs = sum(graph.edges.values())
     stats.bounces = graph.bounces()
     stats.loops = len(find_loops(trajectory))

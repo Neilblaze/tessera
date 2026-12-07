@@ -29,6 +29,8 @@ def test_example_run():
     assert stats.agents["refunds"].tool_calls == 1
     assert stats.duplicates == 0
     assert stats.balance < 1
+    # its handoff tools name the agents exactly, so matching changes nothing
+    assert swarm_stats(from_any(data), match_names=True) == swarm_stats(from_any(data))
 
 
 def test_duplicates_errors_and_tokens():

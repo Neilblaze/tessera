@@ -1,8 +1,11 @@
 import re
 
+import pytest
+
 from tessera import FunctionJudge, PerCriterion
 from tessera.agents import Step, ToolCall, Trajectory
 from tessera.agents.steps import StepGrader, parse_steps
+from tessera.errors import JudgeError
 
 
 def run(filler: int = 0) -> Trajectory:
@@ -104,3 +107,65 @@ async def test_failed_step_in_overlap_counts_once():
     assert [v.step for v in report.errors] == [17]
     steps = [v.step for v in report.verdicts]
     assert len(steps) == len(set(steps))
+
+
+async def test_coverage_and_calls():
+    judge, calls = labeller()
+    report = await StepGrader(PerCriterion(judge, context_window=1500), max_targets=4).grade(
+        run(filler=12)
+    )
+    assert report.coverage == 1.0
+    assert report.unlabelled == []
+    assert report.calls == len(calls) > 1
+    assert all(v.error is None for v in report.verdicts)
+
+
+async def test_a_dead_judge_leaves_every_step_unlabelled(caplog):
+    def dead(messages):
+        raise JudgeError("server down")
+
+    report = await StepGrader(FunctionJudge(dead)).grade(run())
+    assert report.coverage == 0.0
+    assert report.score == 0.0
+    assert report.calls == 1
+    assert len(report.unlabelled) == 3
+    assert all(v.error.startswith("judge failed") for v in report.verdicts)
+    assert "3 of 3 steps got no label" in caplog.text
+
+
+async def test_a_partial_reply_says_which_steps_it_left_out():
+    judge = FunctionJudge(lambda m: "S3: GOOD | fine")
+    report = await StepGrader(PerCriterion(judge, retries=0)).grade(run())
+    assert report.coverage == pytest.approx(1 / 3)
+    assert [v.error for v in report.verdicts] == [
+        None,
+        "the reply left this step out",
+        "the reply left this step out",
+    ]
+    assert report.calls == 1
+    unreadable = await StepGrader(PerCriterion(FunctionJudge(lambda m: "hmm"), retries=1)).grade(
+        run()
+    )
+    assert unreadable.calls == 2
+    assert {v.error for v in unreadable.verdicts} == {"could not read an answer from the reply"}
+
+
+async def test_no_steps_is_full_coverage():
+    report = await StepGrader(FunctionJudge(str)).grade(
+        Trajectory(steps=[Step(role="user", content="hi")])
+    )
+    assert report.verdicts == []
+    assert report.coverage == 1.0
+
+
+async def test_context_steps_are_shown_but_not_labelled():
+    judge, calls = labeller()
+    base = run()
+    steps = [
+        s.model_copy(update={"metadata": {"context_only": True}}) if i == 2 else s
+        for i, s in enumerate(base.steps)
+    ]
+    report = await StepGrader(judge).grade(Trajectory(steps=steps))
+    assert [v.step for v in report.verdicts] == [5, 7]
+    assert "[3] assistant" in calls[0]
+    assert "Label these steps: S5, S7" in calls[0]

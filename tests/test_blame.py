@@ -1,10 +1,19 @@
+import importlib
+import random
 import re
+import warnings
 
 import pytest
 
 from tessera import FunctionJudge, PerCriterion
-from tessera.agents import Step, ToolCall, Trajectory
-from tessera.agents.blame import Blamer, blame
+from tessera.agents import Step, ToolCall, Trajectory, by_agent, render_step
+from tessera.agents.blame import STEP_USER, Blamer, blame
+from tessera.errors import JudgeError
+from tessera.prompts import render
+from tessera.tokens import estimate_messages, estimate_tokens, use_estimator
+
+# the package hands out the blame function under the module's name
+blame_module = importlib.import_module("tessera.agents.blame")
 
 
 def failed_run(filler: int = 0) -> Trajectory:
@@ -99,3 +108,330 @@ async def test_no_agent_steps():
     found = await blame(Trajectory(steps=[Step(role="user", content="hi")]), FunctionJudge(str))
     assert found.step is None
     assert found.calls == 0
+
+
+# ---------------------------------------------------------------------------
+# bounded prompts, unknown answers, hybrid and top_k
+
+
+@pytest.fixture
+def fresh_warning(monkeypatch):
+    monkeypatch.setattr(blame_module, "_warned", False)
+
+
+def long_run(n: int = 800) -> Trajectory:
+    """A user message then ``n`` steps, agent turns on even steps and tool results on odd."""
+    steps = [Step(role="user", content="Settle the March refunds.")]
+    for i in range(2, n + 2):
+        if i % 2 == 0:
+            steps.append(
+                Step(role="assistant", agent="worker", content=f"checking refund {i} " * 8)
+            )
+        else:
+            steps.append(Step(role="tool", name="lookup", content=f"refund {i} looks fine " * 6))
+    return Trajectory(steps=steps)
+
+
+def window_oracle(target: int):
+    """Knows the mistake is at ``target`` and answers every blame question, windows too."""
+    sent = []
+
+    def fn(messages):
+        sent.append(messages)
+        content = messages[-1]["content"]
+        if "step: the number" in content:
+            return f"reason: there\nstep: {target}\nagent: none"
+        window = re.search(r"Is the decisive mistake one of steps (\d+) to (\d+)\?", content)
+        if window:
+            inside = int(window.group(1)) <= target <= int(window.group(2))
+            return f"reason: looked\nverdict: {'YES' if inside else 'NO'}"
+        asked = re.search(r"Is step (\d+) the decisive mistake", content)
+        if asked:
+            return "verdict: YES" if int(asked.group(1)) == target else "verdict: NO"
+        halves = re.search(r"Is it in steps (\d+) to (\d+), or in steps (\d+) to (\d+)", content)
+        first = int(halves.group(1)) <= target <= int(halves.group(2))
+        return f"reason: look there\nanswer: {'FIRST' if first else 'SECOND'}"
+
+    return FunctionJudge(fn), sent
+
+
+@pytest.mark.parametrize("target", [4, 500, 800])
+@pytest.mark.parametrize("method", ["auto", "all_at_once", "binary_search"])
+async def test_bounded_prompts_fit_the_window(target, method):
+    run = long_run()
+    judge, sent = window_oracle(target)
+    grader = PerCriterion(judge, context_window=4096)
+    found = await Blamer(grader, bounded=True).blame(run, method=method)
+    assert max(estimate_messages(m) for m in sent) <= grader.budget().prompt_tokens
+    assert found.step == target
+    assert found.candidates == (target,)
+    assert not found.guessed
+    assert found.calls < 40
+
+
+async def test_unbounded_prompts_overflow_and_warn_once(fresh_warning):
+    run = long_run()
+    judge, sent = window_oracle(500)
+    grader = PerCriterion(judge, context_window=4096)
+    with pytest.warns(FutureWarning, match="bounded=True") as caught:
+        found = await Blamer(grader).blame(run)
+        await Blamer(grader).blame(run)
+    assert len([w for w in caught if w.category is FutureWarning]) == 1
+    assert found.method == "binary_search"
+    assert found.step == 500
+    assert max(estimate_messages(m) for m in sent) > grader.budget().prompt_tokens
+
+
+async def test_bounded_false_and_runs_that_fit_stay_quiet(fresh_warning):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        judge, _ = window_oracle(500)
+        await Blamer(PerCriterion(judge, context_window=4096), bounded=False).blame(long_run())
+        run = failed_run(filler=40)
+        judge, _ = oracle(run)
+        await Blamer(PerCriterion(judge, context_window=2048)).blame(run)
+
+
+@pytest.mark.parametrize("method", ["auto", "all_at_once", "step_by_step", "binary_search"])
+async def test_runs_that_fit_send_the_same_prompts_bounded(method):
+    run = failed_run(filler=40)
+    prompts = []
+    for bounded in (None, True):
+        judge, calls = oracle(run)
+        await Blamer(PerCriterion(judge, context_window=2048), bounded=bounded).blame(
+            run, method=method
+        )
+        prompts.append(calls)
+    assert prompts[0] == prompts[1]
+
+
+async def test_bounded_needs_some_room():
+    judge, _ = window_oracle(500)
+    blamer = Blamer(PerCriterion(judge, context_window=400), bounded=True)
+    with pytest.raises(ValueError, match="too small"):
+        await blamer.blame(long_run(), method="binary_search")
+
+
+async def test_bounded_with_no_window_singled_out():
+    judge = FunctionJudge(lambda m: "reason: no\nverdict: NO")
+    found = await Blamer(PerCriterion(judge, context_window=4096), bounded=True).blame(
+        long_run(), method="all_at_once"
+    )
+    assert found.step is None
+    assert found.reason == "no part of the run was singled out"
+    assert not found.unknown
+    assert found.asked == found.answered > 1
+
+
+def dead(messages):
+    raise JudgeError("server down")
+
+
+@pytest.mark.parametrize("method", ["all_at_once", "step_by_step", "binary_search", "hybrid"])
+async def test_a_dead_judge_is_unknown(method):
+    found = await blame(failed_run(), FunctionJudge(dead), method=method)
+    assert found.step is None
+    assert found.unknown
+    assert found.guessed
+    assert found.answered == 0
+    assert found.asked >= 1
+
+
+async def test_bounded_dead_judge_is_unknown():
+    blamer = Blamer(PerCriterion(FunctionJudge(dead), context_window=4096), bounded=True)
+    found = await blamer.blame(long_run(), method="binary_search")
+    assert found.step is None
+    assert found.unknown
+    assert found.reason == "could not read an answer"
+
+
+async def test_binary_search_marks_guessed_halvings():
+    run = failed_run(filler=20)
+    replies = iter(["reason: early\nanswer: FIRST"])
+
+    def fn(messages):
+        reply = next(replies, None)
+        if reply is None:
+            raise JudgeError("server down")
+        return reply
+
+    found = await blame(run, FunctionJudge(fn), method="binary_search")
+    assert found.step is not None
+    assert found.answered == 1
+    assert found.asked > 1
+    assert found.guessed
+    assert not found.unknown
+
+
+async def test_a_clean_answer_is_neither_unknown_nor_guessed():
+    run = failed_run()
+    judge, _ = oracle(run)
+    found = await blame(run, judge, method="step_by_step")
+    assert (found.unknown, found.guessed) == (False, False)
+    assert found.asked == found.answered == found.calls
+
+
+async def test_hybrid_walks_the_named_agents_steps():
+    run = failed_run(filler=10)
+    target = culprit(run)
+    judge, calls = oracle(run)
+    found = await blame(run, judge, method="hybrid")
+    assert found.step == target
+    assert found.agent == "booker"
+    assert found.method == "hybrid"
+    assert found.candidates == (target,)
+    walked = len(calls)
+    judge, calls = oracle(run)
+    assert (await blame(run, judge, method="step_by_step")).step == target
+    assert walked < len(calls)
+
+
+async def test_hybrid_without_an_agent_walks_every_step():
+    run = Trajectory(steps=[s.model_copy(update={"agent": None}) for s in failed_run().steps])
+    target = culprit(run)
+    asked = []
+
+    def fn(messages):
+        content = messages[-1]["content"]
+        if "step: the number" in content:
+            return "reason: somewhere\nstep: 2\nagent: none"
+        step = int(re.search(r"Is step (\d+) the", content).group(1))
+        asked.append(step)
+        return "verdict: YES" if step == target else "verdict: NO"
+
+    found = await blame(run, FunctionJudge(fn), method="hybrid")
+    assert asked == [2, 3, target]
+    assert found.step == target
+    assert found.candidates == (target, 2)
+
+
+async def test_hybrid_keeps_the_all_at_once_step_when_no_step_is_confirmed():
+    run = failed_run()
+
+    def fn(messages):
+        if "step: the number" in messages[-1]["content"]:
+            return "reason: that booking\nstep: 5\nagent: booker"
+        return "verdict: NO"
+
+    found = await blame(run, FunctionJudge(fn), method="hybrid")
+    assert found.step == 5
+    assert found.reason == "that booking"
+    assert found.candidates == (5,)
+    assert found.calls == 3
+
+
+async def test_top_k_keeps_asking():
+    run = failed_run(filler=6)
+    yes = {3, 6, 8, 9}
+
+    def fn(messages):
+        step = int(re.search(r"Is step (\d+) the", messages[-1]["content"]).group(1))
+        return "reason: hmm\nverdict: YES" if step in yes else "verdict: NO"
+
+    found = await blame(run, FunctionJudge(fn), method="step_by_step", top_k=3)
+    assert found.step == 3
+    assert found.candidates == (3, 6, 8)
+    one = await blame(run, FunctionJudge(fn), method="step_by_step")
+    assert one.candidates == (3,)
+    assert one.calls == 2
+    with pytest.raises(ValueError, match="top_k"):
+        await blame(run, FunctionJudge(fn), method="step_by_step", top_k=0)
+
+
+async def test_context_steps_are_shown_but_never_blamed():
+    run = failed_run(filler=3)
+    part = by_agent(run, "booker", context=2)
+    kept = [s for s in part.steps if s.metadata.get("context_only")]
+    assert [s.agent for s in kept] == ["planner", "planner"]
+    asked = []
+
+    def fn(messages):
+        content = messages[-1]["content"]
+        asked.append(int(re.search(r"Is step (\d+) the", content).group(1)))
+        assert "checking option 2" in content
+        return "verdict: NO"
+
+    await blame(part, FunctionJudge(fn), method="step_by_step")
+    assert [part.steps[i - 1].agent for i in asked] == ["booker", "booker"]
+
+
+# ---------------------------------------------------------------------------
+# the faster step by step walk sends the prompts the old one did
+
+
+def old_step_by_step(blamer: Blamer, run: Trajectory, failure: str | None) -> list[str]:
+    """The loop 0.4.1 ran, kept here to check the new one against."""
+    candidates = [i for i, s in enumerate(run.steps, 1) if s.role == "assistant"]
+    context = blamer._context(run, failure, None)
+    shown = [i for i, s in enumerate(run.steps, 1) if s.role != "system"]
+    out = []
+    for step in candidates:
+        visible = [i for i in shown if i <= step]
+        room = blamer._room(STEP_USER, context, step=str(step))
+        while len(visible) > 1 and estimate_tokens(blamer._render(run, visible, 10**9)) > room:
+            visible = visible[1:]
+        text = blamer._render(run, visible, room)
+        out.append(render(STEP_USER, context=context, transcript=text, step=str(step)))
+    return out
+
+
+def random_run(
+    rng: random.Random, n: int, sizes: tuple[int, ...] = (1, 5, 20, 80, 300)
+) -> Trajectory:
+    words = ["refund", "order", "4417", "ch_2", '{"id": 7}', "def f(x):", "ok", "Ünïcode"]
+    steps = [Step(role="user", content="Refund the duplicate charge on order 4417.")]
+    for _ in range(n):
+        role = rng.choice(["assistant", "assistant", "tool", "system", "user"])
+        text = " ".join(rng.choice(words) for _ in range(rng.choice(sizes)))
+        if role == "assistant":
+            calls = [ToolCall(name="refund", arguments={"id": rng.randint(1, 99)})]
+            agent = rng.choice([None, "triage", "billing"])
+            steps.append(
+                Step(role=role, agent=agent, content=text, tool_calls=calls[: rng.randint(0, 1)])
+            )
+        else:
+            steps.append(Step(role=role, content=text))
+    return Trajectory(steps=steps)
+
+
+@pytest.mark.parametrize("estimator", ["v1", "v2"])
+async def test_step_by_step_prompts_are_unchanged(estimator):
+    rng = random.Random(f"walk-{estimator}")
+    before = use_estimator(estimator)
+    # the old loop is slow, more so under v2, so the one long run, past step 100, has
+    # short steps
+    count = 24 if estimator == "v1" else 12
+    sizes = [(n, (1, 5, 20, 80, 200)) for n in (rng.randint(3, 24) for _ in range(count))]
+    try:
+        for n, size in [*sizes, (110, (1, 3, 8))]:
+            run = random_run(rng, n, size)
+            failure = rng.choice([None, "it refunded the wrong charge"])
+            sent: list[str] = []
+
+            def fn(messages, sent=sent):
+                sent.append(messages[-1]["content"])
+                return "verdict: NO"
+
+            # the smallest leaves less room than one long step needs, so it gets cut too
+            window = rng.choice([560, 700, 900, 1500, 4096])
+            blamer = Blamer(PerCriterion(FunctionJudge(fn), context_window=window))
+            await blamer.blame(run, method="step_by_step", failure=failure)
+            assert sent == old_step_by_step(blamer, run, failure)
+    finally:
+        use_estimator(before)
+
+
+async def test_step_by_step_renders_each_step_about_once(monkeypatch):
+    rendered = []
+
+    def counting(index, step, max_tokens=300):
+        rendered.append(index)
+        return render_step(index, step, max_tokens)
+
+    monkeypatch.setattr(blame_module, "render_step", counting)
+    run = long_run(400)
+    judge = FunctionJudge(lambda m: "verdict: NO")
+    found = await Blamer(PerCriterion(judge, context_window=4096)).blame(run, method="step_by_step")
+    assert found.step is None
+    assert found.asked == 200
+    assert len(rendered) <= 2 * len(run.steps)

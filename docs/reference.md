@@ -86,6 +86,8 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.Pairwise
 
+::: tessera.pairwise.round_robin
+
 ::: tessera.runs.compare_runs
 
 ::: tessera.runs.delta
@@ -104,9 +106,49 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.metrics.ppi_mean
 
+## Exporting
+
+::: tessera.export.evaluations
+
+::: tessera.export.Evaluation
+
+::: tessera.export.Link
+
+::: tessera.export.link_of
+
+::: tessera.export.step_evaluations
+
+::: tessera.export.blame_evaluation
+
+::: tessera.export.to_otel
+
+::: tessera.export.to_phoenix
+
+::: tessera.export.to_langfuse
+
+::: tessera.export.write_jsonl
+
 ## Agents
 
 ::: tessera.agents.Trajectory
+
+::: tessera.agents.TrajectoryGrader
+
+::: tessera.agents.StepGrader
+
+::: tessera.agents.StepReport
+
+::: tessera.agents.StepVerdict
+
+::: tessera.agents.Blamer
+
+::: tessera.agents.Blame
+
+::: tessera.agents.HandoffGraph
+
+::: tessera.agents.handoffs
+
+::: tessera.agents.by_agent
 
 ::: tessera.agents.RubricTool
 

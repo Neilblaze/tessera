@@ -6,6 +6,9 @@ first step that went wrong, which is usually where to start reading a failed run
 
 The run is walked in windows that fit the judge, and each window asks for a label
 on several steps at once so a long run doesn't cost one call per step.
+
+A step the judge gave no label is left out of the score, so read the score
+together with :attr:`StepReport.coverage`.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import asyncio
 import re
 from dataclasses import dataclass, field
 
+from tessera import observe
 from tessera.agents.trajectory import Trajectory, render_step
 from tessera.graders.base import Grader
 from tessera.graders.per_criterion import PerCriterion
@@ -50,26 +54,48 @@ _LINE = re.compile(
 )
 _GOOD = {"good", "ok", "okay", "fine", "yes"}
 
+_log = observe.get_logger("agents")
+
 
 @dataclass(frozen=True)
 class StepVerdict:
+    """The label for one step. ``ok`` is None when it got none, and ``error`` says why."""
+
     step: int
     ok: bool | None
     reason: str = ""
     agent: str | None = None
+    error: str | None = None
 
 
 @dataclass
 class StepReport:
+    """Step labels for a run, and the judge calls they took."""
+
     verdicts: list[StepVerdict] = field(default_factory=list)
+    calls: int = 0
 
     @property
     def judged(self) -> list[StepVerdict]:
         return [v for v in self.verdicts if v.ok is not None]
 
     @property
+    def unlabelled(self) -> list[StepVerdict]:
+        """Steps that were asked about and got no label."""
+        return [v for v in self.verdicts if v.ok is None]
+
+    @property
+    def coverage(self) -> float:
+        """Share of the steps asked about that got a label, 1 when none were asked."""
+        return len(self.judged) / len(self.verdicts) if self.verdicts else 1.0
+
+    @property
     def score(self) -> float:
-        """Share of judged steps that were good."""
+        """Share of judged steps that were good.
+
+        Steps without a label are left out, and a run where no step got one scores
+        0, so read it together with :attr:`coverage`.
+        """
         judged = self.judged
         return sum(1 for v in judged if v.ok) / len(judged) if judged else 0.0
 
@@ -133,7 +159,13 @@ class StepGrader:
     def plan(self, trajectory: Trajectory) -> list[tuple[list[int], list[int]]]:
         """Windows as ``(steps shown, steps to label)`` pairs."""
         shown = [i for i, s in enumerate(trajectory.steps, 1) if s.role != "system"]
-        targets = {i for i in shown if trajectory.steps[i - 1].role == "assistant"}
+        # steps by_agent kept for context are shown but never labelled
+        targets = {
+            i
+            for i in shown
+            if trajectory.steps[i - 1].role == "assistant"
+            and not trajectory.steps[i - 1].metadata.get("context_only")
+        }
         empty = estimate_messages(self.messages(trajectory, [], []))
         room = self.grader.budget(64 + 40 * self.max_targets).prompt_tokens - empty
         cost = {
@@ -168,7 +200,7 @@ class StepGrader:
     async def grade(self, trajectory: Trajectory) -> StepReport:
         gate = asyncio.Semaphore(self.grader.concurrency)
 
-        async def run(steps: list[int], targets: list[int]) -> list[StepVerdict]:
+        async def run(steps: list[int], targets: list[int]) -> tuple[list[StepVerdict], int]:
             wanted = set(targets)
             repair = render(STEP_REPAIR, example=_example(targets))
 
@@ -176,26 +208,43 @@ class StepGrader:
                 return parse_steps(text, wanted) or None
 
             async with gate:
-                parsed, _, _, _ = await self.grader.ask(
+                parsed, _, calls, error = await self.grader.ask(
                     self.messages(trajectory, steps, targets),
                     parse,
                     repair,
                     max_tokens=self.grader.max_tokens + 40 * len(targets),
                 )
             labels = parsed or {}
-            return [
+            # a failed ask says why, a reply that was read but skipped a step left it out
+            missing = (
+                "the reply left this step out"
+                if parsed is not None
+                else error or "could not read an answer"
+            )
+            verdicts = [
                 StepVerdict(
                     step=i,
                     ok=labels[i][0] if i in labels else None,
                     reason=labels[i][1] if i in labels else "",
                     agent=trajectory.steps[i - 1].agent,
+                    error=None if i in labels else missing,
                 )
                 for i in targets
             ]
+            return verdicts, calls
 
         parts = await asyncio.gather(*(run(s, t) for s, t in self.plan(trajectory)))
-        verdicts = [v for part in parts for v in part]
-        return StepReport(verdicts=sorted(verdicts, key=lambda v: v.step))
+        verdicts = [v for part, _ in parts for v in part]
+        report = StepReport(
+            verdicts=sorted(verdicts, key=lambda v: v.step), calls=sum(n for _, n in parts)
+        )
+        if report.coverage < 1:
+            _log.warning(
+                "%d of %d steps got no label, the score counts only the rest",
+                len(report.unlabelled),
+                len(report.verdicts),
+            )
+        return report
 
 
 def _example(targets: list[int]) -> str:

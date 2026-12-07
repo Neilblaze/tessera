@@ -41,6 +41,7 @@ nav:
       - Command line: cli.md
       - Seeing what a run did: observability.md
       - Plugins: plugins.md
+      - Sending results to a trace store: export.md
   - Agents:
       - Grading agent runs: agents.md
       - Multi agent runs: multi-agent.md

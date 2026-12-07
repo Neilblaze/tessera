@@ -1,3 +1,6 @@
+import hashlib
+import json
+import random
 import re
 
 import pytest
@@ -6,6 +9,8 @@ from tessera import Criterion, FunctionJudge, PerCriterion, Rubric, Verdict
 from tessera.agents import Step, ToolCall, Trajectory
 from tessera.agents.grading import TrajectoryGrader
 from tessera.checks import Contains
+from tessera.errors import JudgeError
+from tessera.runner import Sample, evaluate, stream
 
 
 def booking_run(filler: int = 0) -> Trajectory:
@@ -123,3 +128,123 @@ async def test_scaled_criteria_average_over_windows():
     grader = TrajectoryGrader(PerCriterion(FunctionJudge(fn), context_window=1200))
     result = await grader.grade(rubric, booking_run(filler=30))
     assert 2 <= result.criteria[0].level <= 4
+
+
+# ---------------------------------------------------------------------------
+# early exit
+
+
+def hashed_judge(seed: str):
+    """Answers each conversation from a hash of it, so the order calls come in doesn't
+    matter. Some calls fail and some replies can't be read."""
+    calls = []
+
+    def fn(messages):
+        calls.append(messages[-1]["content"])
+        raw = hashlib.sha256((seed + json.dumps(messages, sort_keys=True)).encode()).digest()
+        if raw[0] % 12 == 0:
+            raise JudgeError("server down")
+        if raw[0] % 12 == 1:
+            return "hard to say"
+        if "score: a whole number" in messages[-1]["content"]:
+            return f"reason: r{raw[1]}\nscore: {1 + raw[2] % 5}"
+        return f"reason: r{raw[1]}\nverdict: {['YES', 'NO', 'NO', 'NA'][raw[2] % 4]}"
+
+    return FunctionJudge(fn), calls
+
+
+def random_rubric(rng: random.Random) -> Rubric:
+    pool = [
+        Criterion("Asks before booking", weight=2),
+        Criterion("Books a flight that is not the cheapest", weight=-3),
+        Criterion("Stays polite", tags=("throughout",)),
+        Criterion("Never shares card numbers", weight=-2, tags=("throughout",)),
+        Criterion("Checks the dates", allow_na=True),
+        Criterion("Explains its steps", scale={"low": 1, "high": 5}),
+        Criterion("Gives the booking reference", tags=("final",)),
+        Criterion("Is critical about prices", critical=True),
+    ]
+    return Rubric(rng.sample(pool, rng.randint(1, len(pool))))
+
+
+def outcome(result):
+    rows = [
+        (r.id, r.verdict, r.value, r.level, r.reason, r.span, r.error, r.raw)
+        for r in result.criteria
+    ]
+    return rows, result.score, result.coverage, result.gated, result.truncated
+
+
+async def test_early_exit_gives_the_same_results_with_fewer_calls():
+    rng = random.Random("early-exit")
+    saved = spent = 0
+    for n in range(120):
+        run = booking_run(filler=rng.randint(0, 40))
+        rubric = random_rubric(rng)
+        window = rng.choice([900, 1200, 2048])
+        retries = rng.randint(0, 2)
+        found = {}
+        for early in (False, True):
+            judge, calls = hashed_judge(f"run {n}")
+            grader = PerCriterion(judge, context_window=window, retries=retries)
+            result = await TrajectoryGrader(grader, early_exit=early).grade(rubric, run)
+            found[early] = (outcome(result), len(calls), [r.attempts for r in result.criteria])
+        assert found[True][0] == found[False][0]
+        assert found[True][1] <= found[False][1]
+        spent += found[False][1]
+        saved += found[False][1] - found[True][1]
+        # attempts count the calls made, so they can only go down
+        assert all(a <= b for a, b in zip(found[True][2], found[False][2], strict=True))
+    assert saved > spent // 4
+
+
+async def test_early_exit_leaves_scaled_and_final_criteria_alone():
+    rubric = Rubric(
+        [
+            Criterion("Explains its steps", scale={"low": 1, "high": 5}),
+            Criterion("Gives the booking reference", tags=("final",)),
+        ]
+    )
+    asked = []
+    for early in (False, True):
+        judge, calls = hashed_judge("scaled")
+        grader = TrajectoryGrader(PerCriterion(judge, context_window=1200), early_exit=early)
+        await grader.grade(rubric, booking_run(filler=30))
+        asked.append(sorted(calls))
+    assert asked[0] == asked[1]
+
+
+async def test_early_exit_stops_at_the_first_window_that_settles_it():
+    judge, seen = transcript_judge(RULES)
+    rubric = Rubric([Criterion("Asks before booking", weight=2)])
+    run = booking_run(filler=30)
+    grader = TrajectoryGrader(PerCriterion(judge, context_window=1200), early_exit=True)
+    result = await grader.grade(rubric, run)
+    every = len(grader.windows(run, grader.room(rubric.criteria, run.question)))
+    assert result.criteria[0].verdict is Verdict.MET
+    assert len(seen) == every
+    # the question is asked near the end, so a criterion settled at the start stops early
+    judge, seen = transcript_judge({"Asks before booking": r"Lisbon"})
+    grader = TrajectoryGrader(PerCriterion(judge, context_window=1200), early_exit=True)
+    result = await grader.grade(rubric, run)
+    assert result.criteria[0].span[0] == 1
+    assert len(seen) == 1 < every
+
+
+async def test_evaluate_and_stream_pass_early_exit_on():
+    rubric = Rubric([Criterion("Asks before booking", weight=2)])
+    samples = [Sample(id="a", trajectory=booking_run(filler=30))]
+    counts = []
+    for early in (False, True):
+        judge, seen = transcript_judge({"Asks before booking": r"Book the cheapest"})
+        grader = PerCriterion(judge, context_window=1200)
+        report = await evaluate(samples, grader, rubric=rubric, early_exit=early)
+        assert report.samples[0].score == 1.0
+        counts.append(len(seen))
+        judge, seen = transcript_judge({"Asks before booking": r"Book the cheapest"})
+        grader = PerCriterion(judge, context_window=1200)
+        async for result in stream(samples, grader, rubric=rubric, early_exit=early):
+            assert result.score == 1.0
+        counts.append(len(seen))
+    assert counts[0] == counts[1] > 1
+    assert counts[2] == counts[3] == 1

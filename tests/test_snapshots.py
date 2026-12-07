@@ -496,6 +496,46 @@ async def test_components_snapshot():
     check_snapshot("components", out)
 
 
+# the booking run twelve times over, too long for a small window
+LONG_TRAJECTORY = Trajectory(
+    task=TRAJECTORY.task,
+    steps=[TRAJECTORY.steps[0], *TRAJECTORY.steps[1:] * 12],
+    final_answer=TRAJECTORY.final_answer,
+)
+
+
+async def test_agent_tools_snapshot():
+    """The prompts and results of what agent tools do when asked to, not by default."""
+    out: dict[str, Any] = {}
+    for seed in ("a", "b"):
+        for method in ("auto", "all_at_once", "binary_search", "hybrid"):
+            judge = Oracle(seed)
+            blamer = Blamer(PerCriterion(judge, context_window=1024), bounded=True)
+            blame = await blamer.blame(LONG_TRAJECTORY, method=method, failure="booked for four")
+            out[f"blame/bounded/{seed}/{method}"] = {"result": plain(blame), "calls": calls(judge)}
+
+        judge = Oracle(seed)
+        blame = await Blamer(judge).blame(TRAJECTORY, method="hybrid", top_k=2)
+        out[f"blame/hybrid/{seed}"] = {"result": plain(blame), "calls": calls(judge)}
+        judge = Oracle(seed)
+        blame = await Blamer(judge).blame(TRAJECTORY, method="step_by_step", top_k=3)
+        out[f"blame/top_k/{seed}"] = {"result": plain(blame), "calls": calls(judge)}
+
+        judge = Oracle(seed)
+        grader = TrajectoryGrader(PerCriterion(judge, context_window=1024), early_exit=True)
+        graded = await grader.grade(TRAJECTORY_RUBRIC, LONG_TRAJECTORY)
+        out[f"trajectory/early_exit/{seed}"] = {"result": plain(graded), "calls": calls(judge)}
+
+    judge = Oracle("g", garbage=2)
+    report = await StepGrader(PerCriterion(judge, context_window=1024)).grade(LONG_TRAJECTORY)
+    out["steps/garbage"] = {
+        "result": plain(report),
+        "coverage": plain(report.coverage),
+        "calls": calls(judge),
+    }
+    check_snapshot("agent_tools", out)
+
+
 # ---------------------------------------------------------------------------
 # scoring rules
 

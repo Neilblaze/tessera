@@ -102,6 +102,12 @@ $$P(i \text{ beats } j) = \frac{p_i}{p_i + p_j}$$
 
 and reports it on the Elo scale. It doesn't depend on the order of the matches, unlike Elo, which is also there.
 
+`round_robin` compares every pair at once, and each pair gets its own limit of the grader's `concurrency` criteria in flight, so six responses with a concurrency of 2 can have 60 calls going at the same time. `concurrency=4` shares one limit across every pair instead, at most four criterion comparisons at a time, which is up to eight calls since each is asked in both orders. The results are the same. To cap the requests one server sees from everything in the process, give the judge a `max_in_flight`, see [Busy and broken servers](judges.md#busy-and-broken-servers).
+
+```python
+await round_robin(outputs, "ollama:qwen3:4b", query=prompt, concurrency=4)
+```
+
 ## Is the judge any good
 
 Grade a few dozen samples by hand and compare before trusting a judge with a rubric.

@@ -206,25 +206,30 @@ class Report(BaseModel):
         like ``/dev/stdout`` or a pipe is written through, the way it always was.
         """
         lines = [sample.model_dump_json(exclude_none=True) + "\n" for sample in self.samples]
-        target = Path(path)
-        if not _replaceable(target):
-            _write_through(target, lines)
-            return
-        temp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            handle = temp.open("x", encoding="utf-8")
-        except OSError:
-            # a folder we can't add a file to, but the file itself may be writable
-            _write_through(target, lines)
-            return
-        try:
-            with handle:
-                handle.writelines(lines)
-            if target.exists():
-                shutil.copymode(target, temp)
-            os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
+        _write_lines(path, lines)
+
+
+def _write_lines(path: str | Path, lines: Sequence[str]) -> None:
+    """Write ``lines`` to ``path`` the way :meth:`Report.to_jsonl` does."""
+    target = Path(path)
+    if not _replaceable(target):
+        _write_through(target, lines)
+        return
+    temp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        handle = temp.open("x", encoding="utf-8")
+    except OSError:
+        # a folder we can't add a file to, but the file itself may be writable
+        _write_through(target, lines)
+        return
+    try:
+        with handle:
+            handle.writelines(lines)
+        if target.exists():
+            shutil.copymode(target, temp)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _groups_of(samples: Iterable[SampleResult], key: str) -> list[str]:
@@ -251,7 +256,7 @@ def _replaceable(target: Path) -> bool:
     return stat.S_ISREG(found.st_mode) and found.st_nlink == 1
 
 
-def _write_through(target: Path, lines: list[str]) -> None:
+def _write_through(target: Path, lines: Sequence[str]) -> None:
     with target.open("w", encoding="utf-8") as f:
         f.writelines(lines)
 
@@ -413,11 +418,12 @@ async def _grade_one(
     fail_fast: bool,
     min_coverage: float | None = None,
     usage: bool = False,
+    early_exit: bool = False,
 ) -> SampleResult:
     if not usage:
-        return await _graded(sample, grader, rubric, fail_fast, min_coverage)
+        return await _graded(sample, grader, rubric, fail_fast, min_coverage, early_exit)
     with observe.track_usage() as counted:
-        found = await _graded(sample, grader, rubric, fail_fast, min_coverage)
+        found = await _graded(sample, grader, rubric, fail_fast, min_coverage, early_exit)
     return found.model_copy(update={"usage": counted})
 
 
@@ -427,6 +433,7 @@ async def _graded(
     rubric: Rubric | None,
     fail_fast: bool,
     min_coverage: float | None,
+    early_exit: bool = False,
 ) -> SampleResult:
     used = sample.rubric or rubric
     assert used is not None
@@ -434,7 +441,8 @@ async def _graded(
         if sample.trajectory is not None:
             from tessera.agents.grading import TrajectoryGrader
 
-            result = await TrajectoryGrader(grader).grade(used, sample.trajectory)
+            runs = TrajectoryGrader(grader, early_exit=early_exit)
+            result = await runs.grade(used, sample.trajectory)
         else:
             result = await grader.grade(used, sample.response, query=sample.query)
     except TesseraError as exc:
@@ -463,6 +471,7 @@ async def _finished(
     fail_fast: bool,
     min_coverage: float | None = None,
     usage: bool = False,
+    early_exit: bool = False,
 ) -> AsyncGenerator[tuple[int, SampleResult], None]:
     # a fixed pool of workers, so a big file doesn't turn into a big pile of waiting tasks
     queue: asyncio.Queue[tuple[int, SampleResult] | BaseException | None] = asyncio.Queue()
@@ -472,7 +481,9 @@ async def _finished(
     async def worker() -> None:
         try:
             for n, sample in order:
-                found = await _grade_one(sample, grader, rubric, fail_fast, min_coverage, usage)
+                found = await _grade_one(
+                    sample, grader, rubric, fail_fast, min_coverage, usage, early_exit
+                )
                 await queue.put((n, found))
         except Exception as exc:
             await queue.put(exc)
@@ -507,12 +518,14 @@ async def stream(
     min_coverage: float | None = None,
     usage: bool = False,
     lazy: bool = False,
+    early_exit: bool = False,
 ) -> AsyncGenerator[SampleResult, None]:
     """Grade samples and yield each result as soon as it is done.
 
     Results come in the order they finish, not the order they went in. Close the
     stream early, with ``contextlib.aclosing`` for example, and the samples still in
-    flight are cancelled. ``min_coverage`` and ``usage`` work as in :func:`evaluate`.
+    flight are cancelled. ``min_coverage``, ``usage`` and ``early_exit`` work as in
+    :func:`evaluate`.
 
     Every sample is read and checked before anything is graded. With ``lazy`` they
     are read as the graders free up instead, so a file too big to hold, from
@@ -528,7 +541,7 @@ async def stream(
     else:
         items = _prepare(samples, rubric, parallel)
     # close the inner generator here, not whenever it gets collected
-    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage, early_exit)
     async with aclosing(running) as found:
         async for _, result in found:
             yield result
@@ -544,6 +557,7 @@ async def evaluate(
     on_result: Callable[[SampleResult], None] | None = None,
     min_coverage: float | None = None,
     usage: bool = False,
+    early_exit: bool = False,
 ) -> Report:
     """Grade every sample with ``grader``.
 
@@ -560,11 +574,15 @@ async def evaluate(
 
     With ``usage`` each result carries the judge calls, tokens and time its sample
     took, and :meth:`Report.usage` adds them up.
+
+    ``early_exit`` is passed to the :class:`~tessera.agents.TrajectoryGrader` that
+    grades samples holding an agent run. It stops asking about a criterion once a
+    window settles it, which gives the same verdicts with fewer calls.
     """
     _check_coverage(min_coverage)
     items = _prepare(samples, rubric, parallel)
     results: list[SampleResult | None] = [None] * len(items)
-    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage, early_exit)
     async with aclosing(running) as found:
         async for n, result in found:
             results[n] = result

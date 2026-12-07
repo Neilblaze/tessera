@@ -197,3 +197,36 @@ def test_holistic_with_decision_models_still_makes_a_panel(monkeypatch):
     )
     with pytest.raises(ValueError, match="nothing to vote on"):
         make_grader(args)
+
+
+def test_grade_early_exit(tmp_path, monkeypatch):
+    from tessera import manifest
+
+    seen = []
+
+    def fn(messages):
+        seen.append(messages[-1]["content"])
+        return "verdict: YES" if "step 0 " in messages[-1]["content"] else "verdict: NO"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(fn, name=spec))
+    chat = [{"role": "user", "content": "Plan my week."}]
+    chat += [{"role": "assistant", "content": f"step {i} " * 40} for i in range(30)]
+    data = tmp_path / "in.jsonl"
+    data.write_text(json.dumps({"id": "a", "trajectory": {"messages": chat}}) + "\n")
+    rubric = tmp_path / "rubric.yaml"
+    rubric.write_text("criteria:\n  - requirement: Makes a plan\n")
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric), "-i", str(data), "-j", "f:m", "--trajectories"]
+    args += ["--context-window", "1200", "-o", str(out_file), "--manifest"]
+    assert run(*args)[0] == 0
+    every = len(seen)
+    assert "early_exit" not in json.loads(manifest.sidecar(out_file).read_text())["grader"]
+    seen.clear()
+    code, out = run(*args, "--early-exit")
+    assert code == 0
+    assert json.loads(out)["mean"] == 1.0
+    assert len(seen) == 1 < every
+    assert json.loads(manifest.sidecar(out_file).read_text())["grader"]["early_exit"] is True
+    seen.clear()
+    assert run(*args[:-1], "--stream", "--early-exit")[0] == 0
+    assert len(seen) == 1

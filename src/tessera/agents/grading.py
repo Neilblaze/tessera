@@ -45,6 +45,13 @@ class TrajectoryGrader:
     Wraps an ordinary grader for the judge, retries and error policy. ``overlap``
     is how many steps each window repeats from the one before, so a mistake that
     spans a boundary is still seen whole.
+
+    ``early_exit`` asks about a criterion one window after another and stops at
+    the first window that settles it, a YES for most criteria and a NO for
+    ``throughout`` ones. Verdicts, reasons and spans come out the same with fewer
+    judge calls, and only ``attempts`` differs. Scaled and ``final`` criteria are
+    asked as before. With fewer criteria than the grader's concurrency a run can
+    take longer, since one criterion's windows are no longer asked at once.
     """
 
     def __init__(
@@ -53,12 +60,14 @@ class TrajectoryGrader:
         *,
         max_step_tokens: int = 300,
         overlap: int = 1,
+        early_exit: bool = False,
     ) -> None:
         if overlap < 0:
             raise ValueError("overlap can't be negative")
         self.grader = grader if isinstance(grader, Grader) else PerCriterion(grader)
         self.max_step_tokens = max_step_tokens
         self.overlap = overlap
+        self.early_exit = early_exit
 
     def room(self, criteria: Sequence[Criterion], task: str | None) -> int:
         """Tokens left for transcript text once the prompt around it is counted."""
@@ -134,6 +143,15 @@ class TrajectoryGrader:
                 return await self.grader.judge_one(criterion, answer, task)
 
         async def judge(criterion: Criterion) -> CriterionResult:
+            if self.early_exit and criterion.scale is None and len(windows) > 1:
+                # combine takes the first decisive window anyway, so stop there
+                decisive = Verdict.UNMET if THROUGHOUT in criterion.tags else Verdict.MET
+                walked: list[CriterionResult] = []
+                for window in windows:
+                    walked.append(await on_window(criterion, window))
+                    if walked[-1].verdict is decisive:
+                        break
+                return combine(criterion, walked)
             parts = await asyncio.gather(*(on_window(criterion, w) for w in windows))
             return combine(criterion, list(parts))
 

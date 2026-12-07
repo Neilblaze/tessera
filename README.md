@@ -190,11 +190,14 @@ tessera grade rubric.yaml -i answers.jsonl -o new.jsonl -j llamacpp:any
 tessera grade rubric.yaml -i answers.jsonl -j laya:auto --cache decisions.sqlite
 tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
 tessera presets
+tessera export new.jsonl --to otel -o events.jsonl
 tessera mcp
 ```
 
 Repeat `-j` to have several judges vote. `tessera mcp` serves grading as tools over
-MCP, so an agent can check its own drafts. The
+MCP, so an agent can check its own drafts. `tessera export` writes results as
+OpenTelemetry events, Phoenix annotations or Langfuse scores on the traces they came
+from. The
 [command line page](https://github.com/Neilblaze/tessera/blob/main/docs/cli.md) has
 the rest.
 

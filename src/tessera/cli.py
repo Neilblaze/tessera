@@ -223,6 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
         "as chat messages, response items or a saved trajectory",
     )
     grade.add_argument(
+        "--early-exit",
+        action="store_true",
+        help="for agent runs too long for one window, stop asking about a criterion once a "
+        "window settles it. Same verdicts, fewer judge calls",
+    )
+    grade.add_argument(
         "--row-rubrics",
         choices=ROW_RUBRICS,
         help="what to do with rows of --input that carry their own rubric. allow grades them "
@@ -296,10 +302,54 @@ def build_parser() -> argparse.ArgumentParser:
         "validate", parents=[common], help="load a rubric and show what tessera sees"
     )
     validate.add_argument("rubric", help="rubric file or preset:NAME")
+
+    exported = sub.add_parser(
+        "export",
+        parents=[common],
+        help="turn graded results into OpenTelemetry events, Phoenix annotations or Langfuse "
+        "scores, as a jsonl file. Sends nothing",
+    )
+    exported.add_argument("results", type=Path, help="jsonl file written by grade -o")
+    exported.add_argument("--to", required=True, choices=EXPORTS, help="the format to write")
+    exported.add_argument(
+        "-o", "--output", type=Path, help="write the records here, stdout when not given"
+    )
+    exported.add_argument(
+        "--name",
+        default="tessera",
+        help="name of each sample's record, and the start of "
+        "each criterion's. tessera by default, give each rubric or judge its own",
+    )
+    exported.add_argument(
+        "--no-criteria", action="store_true", help="one record per sample, none per criterion"
+    )
+    exported.add_argument(
+        "--no-reasons",
+        action="store_true",
+        help="leave out the judge's reasons and error texts, which can quote the graded text",
+    )
+    exported.add_argument(
+        "--threshold", type=float, help="label each sample pass or fail by this score"
+    )
+    exported.add_argument(
+        "--trace-key",
+        action="append",
+        metavar="KEY",
+        help="the result's metadata key holding the trace id, repeat to try several. "
+        "trace_id, traceId and context.trace_id by default",
+    )
+    exported.add_argument(
+        "--span-key",
+        action="append",
+        metavar="KEY",
+        help="the metadata key holding the span id, repeat to try several. span_id, spanId "
+        "and context.span_id by default",
+    )
     return parser
 
 
 ROW_RUBRICS = ("allow", "ignore", "error")
+EXPORTS = ("otel", "phoenix", "langfuse")
 
 
 def _no_judge(messages: object) -> str:
@@ -510,6 +560,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
                 on_result=progress,
                 min_coverage=args.min_coverage,
                 usage=usage,
+                early_exit=bool(getattr(args, "early_exit", False)),
             )
         finally:
             progress.close()
@@ -772,6 +823,7 @@ async def _grade_stream(
             min_coverage=args.min_coverage,
             usage=usage,
             lazy=True,
+            early_exit=bool(getattr(args, "early_exit", False)),
         )
         async with aclosing(found) as results:
             async for result in results:
@@ -852,6 +904,9 @@ def _write_manifest(
         seconds=time.perf_counter() - clock,
         options={k: v for k, v in options.items() if v is not None},
     )
+    if getattr(args, "early_exit", False):
+        # agent runs get a TrajectoryGrader around the grader, this is its setting
+        found["grader"]["early_exit"] = True
     manifest.write(path, finite(found))
 
 
@@ -1075,6 +1130,69 @@ def run_presets(args: argparse.Namespace, out: TextIO) -> int:
     return 0
 
 
+def run_export(args: argparse.Namespace, out: TextIO) -> int:
+    """Write the results in ``args.results`` in another format, to a file or ``out``."""
+    from datetime import datetime, timezone
+
+    from tessera import export
+
+    if args.threshold is not None and not 0 <= args.threshold <= 1:
+        raise ValueError("--threshold is a score, between 0 and 1")
+    samples = list(load_results(args.results).values())
+    # the results file's time, so exporting it twice gives the same records
+    moment = args.results.stat().st_mtime_ns
+    seconds, micros = divmod(moment // 1000, 1_000_000)
+    stamp = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=micros)
+    trace_keys = tuple(args.trace_key or export.TRACE_KEYS)
+    span_keys = tuple(args.span_key or export.SPAN_KEYS)
+    records: list[dict[str, Any]] = []
+    events = unlinked = valueless = 0
+    for sample in samples:
+        found = export.evaluations(
+            sample,
+            name=args.name,
+            criteria=not args.no_criteria,
+            threshold=args.threshold,
+            reasons=not args.no_reasons,
+            trace_keys=trace_keys,
+            span_keys=span_keys,
+        )
+        link = export.link_of(sample.metadata, trace_keys=trace_keys, span_keys=span_keys)
+        if args.to == "otel":
+            unlinked += link.trace_id is None
+            events += len(found)
+            records.append(export.to_otel(found, time_unix_nano=moment))
+        elif args.to == "phoenix":
+            unlinked += link.trace_id is None and link.span_id is None
+            records += export.to_phoenix(found)
+        else:
+            items = export.to_langfuse(found, timestamp=stamp.isoformat().replace("+00:00", "Z"))
+            if link.trace_id is None:
+                unlinked += 1
+            else:
+                valueless += len(found) - len(items)
+            records += items
+    if args.output:
+        export.write_jsonl(args.output, records)
+    else:
+        out.writelines(export.dumps(r) + "\n" for r in records)
+    total = len(samples)
+    if args.to == "otel":
+        note = f"wrote {events} events for {total} samples"
+        if unlinked:
+            note += f", {unlinked} of them with no usable trace id, so not attached to a trace"
+    else:
+        what = "annotations" if args.to == "phoenix" else "scores"
+        ids = "trace or span id" if args.to == "phoenix" else "trace id"
+        note = f"wrote {len(records)} {what} for {total} samples"
+        if unlinked:
+            note += f", {unlinked} samples had no usable {ids} and were left out"
+        if valueless:
+            note += f", {valueless} records with no value, N/A, errors or not graded, were left out"
+    print(f"tessera: {note}", file=sys.stderr)
+    return 0 if records else 1
+
+
 def _start_logging(args: argparse.Namespace) -> logging.Handler | None:
     """A stderr handler on the tessera logger for -v and --debug, None without them."""
     verbose = getattr(args, "verbose", 0) or 0
@@ -1109,6 +1227,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
 def _run(args: argparse.Namespace, out: TextIO | None) -> int:
     stream = out or sys.stdout
     try:
+        if args.command == "export":
+            return run_export(args, stream)
         if args.command == "validate":
             return run_validate(args, stream)
         if args.command == "presets":

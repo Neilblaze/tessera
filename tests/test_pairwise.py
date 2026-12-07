@@ -1,9 +1,10 @@
+import asyncio
 import re
 
 import pytest
 
 from tessera import Criterion, FunctionJudge, Pairwise, PerCriterion, Rubric, compare
-from tessera.pairwise import parse_winner
+from tessera.pairwise import parse_winner, round_robin
 
 
 def shown(content):
@@ -94,6 +95,31 @@ async def test_long_responses_get_equal_room():
     a, b = seen[0]
     assert len(a) < 2500
     assert b.count("b") == 300
+
+
+async def test_round_robin_can_share_one_limit():
+    in_flight = peak = 0
+
+    async def fn(messages):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.001)
+        in_flight -= 1
+        a, b = shown(messages[-1]["content"])
+        return "winner: A" if len(a) > len(b) else "winner: B"
+
+    responses = {f"r{i}": "x" * (i + 1) for i in range(6)}
+    rubric = ["Is detailed", "Is complete", "Is on topic"]
+    found = await round_robin(responses, FunctionJudge(fn), rubric=rubric)
+    unlimited, peak = peak, 0
+    shared = await round_robin(responses, FunctionJudge(fn), rubric=rubric, concurrency=2)
+    assert shared == found
+    assert len(found) == 15
+    # two criteria at a time, each asked both ways round
+    assert peak <= 4 < unlimited
+    with pytest.raises(ValueError, match="at least 1"):
+        await round_robin(responses, FunctionJudge(fn), concurrency=0)
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,17 @@ from typing import Any, TextIO, cast
 from tessera import manifest, observe, presets
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
-from tessera.graders import Batched, Decision, Grader, Holistic, Jury, PerCriterion
+from tessera.graders import (
+    Batched,
+    Cascade,
+    Debate,
+    Decision,
+    Grader,
+    Holistic,
+    Jury,
+    Logprob,
+    PerCriterion,
+)
 from tessera.judges import (
     FunctionJudge,
     HTTPJudge,
@@ -27,7 +37,9 @@ from tessera.judges import (
     is_decision_spec,
 )
 from tessera.judges.limits import CircuitBreaker
+from tessera.judges.ollama import Ollama
 from tessera.lint import lint
+from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.runner import UNEXPECTED, Report, Sample, SampleResult, evaluate, load_samples
@@ -38,7 +50,9 @@ GRADERS: dict[str, type[Grader]] = {
     "per-criterion": PerCriterion,
     "batched": Batched,
     "holistic": Holistic,
+    "logprob": Logprob,
 }
+PANELS = ("jury", "cascade", "debate")
 
 _MARKS = {Verdict.MET: "met", Verdict.UNMET: "unmet", Verdict.NA: "n/a", Verdict.ERROR: "error"}
 
@@ -84,6 +98,32 @@ def build_parser() -> argparse.ArgumentParser:
         "judges vote",
     )
     grade.add_argument("-g", "--grader", choices=sorted(GRADERS), default="per-criterion")
+    grade.add_argument(
+        "--panel",
+        choices=PANELS,
+        default="jury",
+        help="how several judges work together, jury votes, cascade asks them in order and "
+        "moves on when unsure, debate lets them argue. jury by default",
+    )
+    grade.add_argument(
+        "--threshold",
+        type=float,
+        default=0.75,
+        help="confidence a cascade stage needs for its answer to stand, 0.75 by default",
+    )
+    grade.add_argument(
+        "--tune",
+        action="store_true",
+        help="apply what tessera knows about each judge model, thinking off where it is "
+        "optional and a big enough context window on ollama, as the MCP server does",
+    )
+    grade.add_argument(
+        "--num-ctx", type=int, help="context window to ask ollama judges for, in tokens"
+    )
+    grade.add_argument("--temperature", type=float, help="judge sampling temperature, 0 by default")
+    grade.add_argument(
+        "--retries", type=int, help="repair prompts for a reply that can't be read, 2 by default"
+    )
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
     grade.add_argument("--context-window", type=int)
     grade.add_argument("--concurrency", type=int, default=4)
@@ -218,13 +258,46 @@ def _limits(args: argparse.Namespace) -> Callable[[Judge], Judge]:
     return apply
 
 
+def _grader_options(args: argparse.Namespace, on_error: ErrorPolicy) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "concurrency": args.concurrency,
+        "context_window": args.context_window,
+        "on_error": on_error,
+    }
+    for name in ("temperature", "retries"):
+        value = getattr(args, name, None)
+        if value is not None:
+            options[name] = value
+    return options
+
+
+def _chat_judge(args: argparse.Namespace, spec: str) -> Judge:
+    judge = from_spec(spec)
+    num_ctx = getattr(args, "num_ctx", None)
+    if num_ctx is not None:
+        if num_ctx < 1:
+            raise ValueError("--num-ctx should be a positive number of tokens")
+        if isinstance(judge, Ollama):
+            judge.num_ctx = num_ctx
+    if getattr(args, "tune", False):
+        judge = tune(judge)
+    return judge
+
+
 def make_grader(args: argparse.Namespace) -> Grader:
     cache = Cache(args.cache) if args.cache else None
     cls = GRADERS[args.grader]
     on_error = cast(ErrorPolicy, getattr(args, "on_error", "exclude"))
+    options = _grader_options(args, on_error)
     limit = _limits(args)
     graders: list[Grader] = []
-    for spec in args.judge or []:
+    specs = args.judge or []
+    if len(specs) > 1 and not cls.per_criterion:
+        raise ValueError(
+            f"-g {args.grader} gives one score for the whole rubric, so several judges have "
+            "nothing to vote on. Pass one judge, or another grader"
+        )
+    for spec in specs:
         # decision models get their own grader whatever --grader says
         if is_decision_spec(spec):
             model = decision_model(spec, cache=cache)
@@ -238,30 +311,22 @@ def make_grader(args: argparse.Namespace) -> Grader:
                 )
             )
             continue
-        judge: Judge = limit(from_spec(spec))
+        judge: Judge = limit(_chat_judge(args, spec))
         if cache is not None:
             judge = CachedJudge(judge, cache)
-        graders.append(
-            cls(
-                judge,
-                concurrency=args.concurrency,
-                context_window=args.context_window,
-                on_error=on_error,
-            )
-        )
+        graders.append(cls(judge, **options))
     if not graders:
         # a rubric made only of checks never calls the judge, so a stub is enough
-        stub = FunctionJudge(_no_judge, "none")
-        graders.append(
-            cls(
-                stub,
-                concurrency=args.concurrency,
-                context_window=args.context_window,
-                on_error=on_error,
-            )
-        )
+        graders.append(cls(FunctionJudge(_no_judge, "none"), **options))
     if len(graders) == 1:
         return graders[0]
+    panel = getattr(args, "panel", "jury")
+    if panel == "cascade":
+        return Cascade(
+            graders, threshold=args.threshold, concurrency=args.concurrency, on_error=on_error
+        )
+    if panel == "debate":
+        return Debate(graders, concurrency=args.concurrency, on_error=on_error)
     return Jury(graders, concurrency=args.concurrency, on_error=on_error)
 
 
@@ -325,6 +390,15 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
         samples = _row_rubrics(load_samples(args.input), args.rubric, args.row_rubrics)
+        if not args.judge:
+            judged = next(
+                (s for s in samples if s.rubric and any(c.check is None for c in s.rubric)),
+                None,
+            )
+            if judged is not None:
+                raise TesseraError(
+                    f"row {judged.id!r} carries a rubric that needs a judge, pass --judge"
+                )
         progress = Progress(len(samples), args.output)
         try:
             report = await evaluate(
@@ -417,11 +491,19 @@ def _write_manifest(
     options = {
         "grader": args.grader,
         "judges": list(args.judge or []),
+        "panel": args.panel if len(args.judge or []) > 1 else None,
+        "threshold": args.threshold if args.panel == "cascade" else None,
         "parallel": args.parallel,
         "concurrency": args.concurrency,
         "on_error": args.on_error,
         "min_coverage": args.min_coverage,
         "row_rubrics": args.row_rubrics,
+        "tune": args.tune or None,
+        "num_ctx": args.num_ctx,
+        "temperature": args.temperature,
+        "retries": args.retries,
+        "max_in_flight": args.max_in_flight,
+        "circuit_breaker": args.circuit_breaker,
         "cache": str(args.cache) if args.cache else None,
         "output": str(args.output) if args.output else None,
     }

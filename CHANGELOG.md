@@ -23,6 +23,21 @@ flags and judge specs from 0.4.0 work as they did.
   holds no keys. `tessera.manifest.build()` makes one in code.
 - `Rubric.fingerprint()`, a hash of the criteria and section weights.
 
+### Command line and MCP
+
+- `tessera grade --tune` applies the model profiles to each judge, as the MCP server
+  does, and `--num-ctx`, `--temperature` and `--retries` set those for the judges.
+- `tessera grade -g logprob`, and `--panel cascade` or `--panel debate` for several
+  judges, with `--threshold` for the cascade. Several judges still make a jury by
+  default.
+- `tessera grade` stops before grading when a row's own rubric needs a judge and
+  none was given. Each such row used to fail on its own while the command exited 0.
+  Several judges with `-g holistic` are refused with a message instead of crashing.
+- `Holistic(run_checks=True)` runs the checks in Python and lets a critical one gate
+  the score, instead of leaving every check to the judge.
+- The MCP `grade` tool takes `min_coverage`, and gives a null score with an `error`
+  when less than that share of the rubric could be graded.
+
 ### Busy and broken servers
 
 - `max_in_flight` on HTTP judges caps the requests in flight to one server, shared by

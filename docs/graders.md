@@ -17,6 +17,8 @@ All of the chat graders retry replies they can't read with a short repair prompt
 
 Pick one with `grader=`.
 
+`Holistic` hands the judge every criterion, checks included, so a check is only as good as the judge's reading of it and a critical one can't gate the score. `Holistic(judge, run_checks=True)` runs the checks in Python like the other graders, sends the judge only the rest, and scores the weighted mean of the two, where the judge's score carries the weight of the criteria it read. A failed critical check then gates the score.
+
 When a `Batched` call fails outright, each of its criteria is asked again on its own, which during an outage means several more calls that fail the same way. `Batched(..., fallback="unreadable")` leaves those criteria ungraded at once, and only asks again one at a time when the reply couldn't be read or the prompt was too long for the server.
 
 ```python

@@ -7,7 +7,11 @@ tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
 tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g batched
 ```
 
-Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
+Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When such a rubric needs a judge and none was given, the command stops before grading anything. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
+
+Repeat `-j` to have several judges grade together. They vote as a jury by default, `--panel cascade` asks them in order and only moves on when unsure, with `--threshold` as the confidence that's enough, and `--panel debate` lets them argue. `-g` picks how each judge is asked, `per-criterion`, `batched`, `holistic` or `logprob`.
+
+The command line leaves judges as they are unless you say otherwise. `--tune` applies what tessera knows about each model, as the MCP server always does, so thinking goes off where it's optional and Ollama gets a context window big enough to grade in. `--num-ctx` sets that window for Ollama judges yourself, and `--temperature` and `--retries` set the sampling temperature and how many repair prompts a reply that can't be read gets.
 
 A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, a sample that couldn't be graded at all counts as below it, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
 
@@ -82,5 +86,7 @@ Whoever calls these tools may be a model that has read untrusted text, so the se
 | `TESSERA_MCP_VERBOSE_ERRORS` | `1` returns the full error text, which can include what the judge's server sent back |
 
 A spec a call picked through `*` never gets an API key from the environment sent anywhere but that provider's own host. `TESSERA_JUDGE` and the specs you list by name follow the usual [key rules](judges.md), since you chose them. Errors come back as a short kind, like `judge failed`.
+
+`grade` takes a `min_coverage` as well. When less than that share of the rubric's weight could be graded, its `score` is `null` and `error` says why, so an agent can't mistake a judge outage for a verdict.
 
 `check_grounding` returns the `score`, the `unsupported` sentences, how many were `checked`, the `unchecked` ones the judge gave no readable answer for, and the `coverage`. When there were sentences but none got an answer, the score is 0 rather than 1.

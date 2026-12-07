@@ -179,8 +179,14 @@ def summarise(result: GradeResult) -> dict[str, Any]:
 
 
 async def grade(
-    rubric: str, response: str, query: str | None = None, judge: Judge | str | None = None
+    rubric: str,
+    response: str,
+    query: str | None = None,
+    judge: Judge | str | None = None,
+    min_coverage: float | None = None,
 ) -> dict[str, Any]:
+    if min_coverage is not None and not 0 <= min_coverage <= 1:
+        raise ValueError("min_coverage is a share of the criteria weight, between 0 and 1")
     _check_chars(response, query)
     found = load_rubric(rubric)
     asked = sum(1 for c in found.criteria if c.check is None)
@@ -189,7 +195,12 @@ async def grade(
     result = await found.grade(
         response, judge=pick_judge(judge) if needs_judge else None, query=query
     )
-    return summarise(result)
+    out = summarise(result)
+    if min_coverage is not None and result.coverage < min_coverage:
+        # too little was graded for the score to mean anything
+        out["score"] = None
+        out["error"] = f"coverage {result.coverage:.2f} is below {min_coverage:g}"
+    return out
 
 
 async def compare(
@@ -242,15 +253,20 @@ def build_server() -> Any:
     server = FastMCP("tessera", instructions=INSTRUCTIONS)
 
     async def grade_tool(
-        rubric: str, response: str, query: str | None = None, judge: str | None = None
+        rubric: str,
+        response: str,
+        query: str | None = None,
+        judge: str | None = None,
+        min_coverage: float | None = None,
     ) -> dict[str, Any]:
         """Grade a response against a rubric and return the score and what was missed.
 
         rubric is a preset name like rag-answer, a path to a rubric file, or the rubric
         itself as YAML. query is the question the response answers. Leave judge out to
-        use the server's own judge.
+        use the server's own judge. With min_coverage, between 0 and 1, score is null
+        when less than that share of the rubric's weight could be graded.
         """
-        return await grade(rubric, response, query, judge)
+        return await grade(rubric, response, query, judge, min_coverage)
 
     async def compare_tool(
         a: str,

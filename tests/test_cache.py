@@ -317,3 +317,50 @@ def test_transformers_settings_go_into_the_key():
         "template_kwargs": {"enable_thinking": False},
         "system_suffix": "/no_think",
     }
+
+
+# keys 0.4.1 wrote, so a change to how keys are made can't slip by
+
+GOLDEN_MESSAGES = [{"role": "system", "content": "be strict"}, {"role": "user", "content": "hi"}]
+GOLDEN_OPTIONS = {"temperature": 0.0, "max_tokens": 200}
+
+
+def golden_key(judge, **options):
+    return CachedJudge(judge, Cache(None), **options).key(GOLDEN_MESSAGES, GOLDEN_OPTIONS)
+
+
+def test_keys_are_the_ones_0_4_1_wrote():
+    from tessera.judges import from_spec
+
+    remote = OpenAICompatible("any", base_url="http://gpu-1:8080/v1")
+    remote.fold_system = True
+    tuned = Ollama("qwen3:4b", think=False, num_ctx=8192)
+    tuned.system_suffix = "/no_think"
+    assert golden_key(remote) == "7b2eb90ce8ad7ea288072dac78f37207127a9b1b5fb35e039ffea6aac4455a7c"
+    assert (
+        golden_key(remote, key_version=1)
+        == "c1f54174feb9f76deab807fbc11ff352ba9ad984ea93caf8a92a7ea3cbe49ca6"
+    )
+    assert golden_key(tuned) == "97e31e7231015fccca028cdbd9514cc65e83ed485279b4e8659f1e296cc2292e"
+    assert (
+        golden_key(from_spec("vllm:m"))
+        == "59ab31c22d9330e1576ef988c232987a6b80f8ebff71958ff9d7030f5bb2a634"
+    )
+    assert (
+        golden_key(from_spec("vllm:m@http://gpu:8000/v1"))
+        == "bf7b4c84c732fc88485b701325782e496976a39b4aa1aada8fc9b71e615f5063"
+    )
+    assert (
+        golden_key(FunctionJudge(lambda m: "x", "f"))
+        == "7278bd58fbf1255425d334cc85501852d81995455f1cd4bf98b03aa76a0dc871"
+    )
+
+
+def test_decision_model_keys_are_the_ones_0_4_1_wrote():
+    from tessera.judges import SystemOne
+
+    model = SystemOne("jev-latest", api_key="k")
+    payload = model.payload({"response": "r"}, {"c0": {"type": "noul", "instructions": "x"}})
+    assert model._cache_key(payload) == (
+        "systemone:f84d985ca097ce99f70431396ec3875de966f3a127a3d14bff3b3626bf91fe89"
+    )

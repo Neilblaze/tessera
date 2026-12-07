@@ -7,6 +7,8 @@ A trailing ``@url`` points at a server somewhere other than the default port.
     vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-box:8000/v1
     llamacpp:any
     openrouter:qwen/qwen3-8b
+
+Other packages can add providers, see :mod:`tessera.plugins`.
 """
 
 from __future__ import annotations
@@ -14,7 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from tessera.judges.base import Judge
+from tessera import plugins
+from tessera.judges.base import Judge, judge_kind
 from tessera.judges.keys import env_key, same_host
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
@@ -23,6 +26,12 @@ from tessera.judges.systemone import DECISION_PROVIDERS
 
 @dataclass(frozen=True)
 class Provider:
+    """Where an OpenAI compatible provider lives and which variable holds its key.
+
+    A judge provider plugin can be one of these, and its specs then work like the
+    built in providers', keys and caching included.
+    """
+
     base_url: str
     # environment variable holding the api key, if the server wants one
     key_env: str | None = None
@@ -45,6 +54,11 @@ PROVIDERS: dict[str, Provider] = {
 
 ALIASES = {"llama.cpp": "llamacpp", "llama-cpp": "llamacpp", "lm-studio": "lmstudio"}
 OLLAMA_URL = "http://localhost:11434"
+
+
+def built_in_providers() -> set[str]:
+    """Every provider name tessera knows without plugins, aliases and decision models too."""
+    return {"ollama", "transformers", *PROVIDERS, *ALIASES, *DECISION_PROVIDERS}
 
 
 def default_urls() -> set[str]:
@@ -89,8 +103,30 @@ def from_spec(spec: str, *, forward_keys: bool | None = None, **options: Any) ->
         return local
     known = PROVIDERS.get(provider)
     if known is None:
-        names = ", ".join(sorted(["ollama", "transformers", *PROVIDERS]))
-        raise ValueError(f"unknown judge provider {provider!r}, try one of {names}")
+        found = plugins.find(plugins.JUDGES, provider, _is_provider)
+        if found is None:
+            names = ", ".join(
+                sorted({"ollama", "transformers", *PROVIDERS, *plugins.names(plugins.JUDGES)})
+            )
+            reason = plugins.why(plugins.JUDGES, provider)
+            raise ValueError(
+                f"unknown judge provider {provider!r}, try one of {names}"
+                + (f". {reason[:1].upper()}{reason[1:]}" if reason else "")
+            )
+        if not isinstance(found, Provider):
+            return _from_factory(provider, found, model, url, forward_keys, options)
+        known = found
+    return _openai_compatible(provider, known, model, url, forward_keys, options)
+
+
+def _openai_compatible(
+    provider: str,
+    known: Provider,
+    model: str,
+    url: str | None,
+    forward_keys: bool | None,
+    options: dict[str, Any],
+) -> Judge:
     options.setdefault("base_url", url or known.base_url)
     if known.key_env and "api_key" not in options:
         target = str(options["base_url"])
@@ -100,6 +136,42 @@ def from_spec(spec: str, *, forward_keys: bool | None = None, **options: Any) ->
         options["api_key"] = key
     judge = OpenAICompatible(model, **options)
     judge.home_url = known.base_url
+    return judge
+
+
+def _is_provider(found: Any) -> str | None:
+    if isinstance(found, Provider):
+        if not isinstance(found.base_url, str) or not found.base_url.startswith(
+            ("http://", "https://")
+        ):
+            return f"its base_url {found.base_url!r} is not an http address"
+        return None
+    if callable(found):
+        return None
+    return f"{type(found).__name__} is neither a Provider nor a function that makes a judge"
+
+
+def _from_factory(
+    provider: str,
+    factory: Any,
+    model: str,
+    url: str | None,
+    forward_keys: bool | None,
+    options: dict[str, Any],
+) -> Judge:
+    judge: Judge = factory(model, url, forward_keys=forward_keys, **options)
+    if not isinstance(getattr(judge, "name", None), str) or not callable(
+        getattr(judge, "complete", None)
+    ):
+        raise TypeError(
+            f"the {provider!r} judge plugin made a {type(judge).__name__}, which is not a "
+            "judge. A judge has a name and an async complete method"
+        )
+    if judge_kind(judge) == "decision":
+        raise TypeError(
+            f"the {provider!r} judge plugin made a decision model, judge plugins make chat "
+            "judges. Pass a decision model to tessera.Decision in code instead"
+        )
     return judge
 
 

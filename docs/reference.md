@@ -38,9 +38,23 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.graders.Guardian
 
+## Judges
+
+::: tessera.judges.JudgeWrapper
+
+::: tessera.judges.Provider
+
 ## Decision models
 
 ::: tessera.SystemOne
+
+::: tessera.judges.DecisionModel
+
+## Checks and plugins
+
+::: tessera.checks.BaseCheck
+
+::: tessera.plugins.register
 
 ## Runs
 

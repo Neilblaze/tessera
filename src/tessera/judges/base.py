@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, TypedDict, cast, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast, runtime_checkable
+
+if TYPE_CHECKING:
+    from tessera.judges.systemone import Answers
 
 Role = Literal["system", "user", "assistant"]
+JudgeKind = Literal["chat", "decision"]
+# how deep innermost looks, a guard against a wrapper that wraps itself
+MAX_WRAPPERS = 32
 
 
 class Message(TypedDict):
@@ -35,6 +41,72 @@ class Judge(Protocol):
     name: str
 
     async def complete(self, messages: Sequence[Message], **options: Any) -> Completion: ...
+
+
+def judge_kind(judge: object) -> JudgeKind:
+    """``"decision"`` for a model that answers typed questions, ``"chat"`` otherwise.
+
+    It reads the judge's ``kind`` attribute. Judges without one write text.
+    """
+    return "decision" if getattr(judge, "kind", None) == "decision" else "chat"
+
+
+def judge_identity(judge: Any) -> dict[str, Any]:
+    """What besides its name tells this judge's answers apart, from ``cache_identity``."""
+    found = getattr(judge, "cache_identity", None)
+    if not callable(found):
+        return {}
+    identity = found()
+    return dict(identity) if isinstance(identity, dict) else {}
+
+
+class JudgeWrapper:
+    """Base for a judge that wraps another judge, to log calls or redact text, say.
+
+    It passes on the inner judge's name, kind, context window and cache identity,
+    so caches, run manifests and the checks that keep decision models away from
+    chat graders see through it. Override ``complete``, or ``decide`` for a
+    decision model, and call the inner judge from there. A wrapper that changes
+    what the judge sees, such as one that rewrites prompts, adds an entry of its
+    own to ``cache_identity`` so cached replies from before don't come back.
+    """
+
+    def __init__(self, judge: Judge) -> None:
+        self.judge = judge
+        self.name = judge.name
+
+    @property
+    def kind(self) -> JudgeKind:
+        return judge_kind(self.judge)
+
+    @property
+    def context_window(self) -> int | None:
+        return getattr(self.judge, "context_window", None)
+
+    @property
+    def max_questions(self) -> int:
+        # raises AttributeError around a chat judge, so hasattr says no
+        found: int = cast(Any, self.judge).max_questions
+        return found
+
+    def cache_identity(self) -> dict[str, Any]:
+        return judge_identity(self.judge)
+
+    async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
+        return await self.judge.complete(messages, **options)
+
+    async def decide(self, state: Any, questions: Mapping[str, Mapping[str, Any]]) -> Answers:
+        answers: Answers = await cast(Any, self.judge).decide(state, questions)
+        return answers
+
+
+def innermost(judge: Any) -> Any:
+    """The judge inside any number of :class:`JudgeWrapper` layers."""
+    for _ in range(MAX_WRAPPERS):
+        if not isinstance(judge, JudgeWrapper):
+            break
+        judge = judge.judge
+    return judge
 
 
 GenerateFn = Callable[..., str | Completion | Awaitable[str | Completion]]

@@ -6,10 +6,12 @@ Run ``tessera mcp`` and point an MCP client at it over stdio. The judge comes fr
 Whoever calls the tools may be a model reading untrusted text, so the server only
 uses judges its operator set up. A tool's ``judge`` argument has to match
 ``TESSERA_JUDGE`` or be listed in ``TESSERA_MCP_JUDGES``, a comma separated list.
-``*`` in that list lets any spec through except ones with an ``@url``, which also
-need ``TESSERA_MCP_ALLOW_URLS=1``, and ``transformers:`` ones, which have to be
-listed by name. Specs that came in this way never get an env API key sent to a
-host other than the provider's own.
+``*`` in that list lets any spec for a provider tessera ships through except ones
+with an ``@url``, which also need ``TESSERA_MCP_ALLOW_URLS=1``, and
+``transformers:`` ones, which have to be listed by name, as do specs for plugin
+providers. Specs that came in this way never get an env API key sent to a host
+other than the provider's own. A rubric a call passes in can only use a plugin's
+check type when ``TESSERA_MCP_CHECKS`` lists it.
 
 Each call is capped on criteria, characters and grounding claims, see
 :data:`LIMITS`. Errors come back as a short kind, like ``judge failed``, without
@@ -26,10 +28,10 @@ from typing import Any
 
 import yaml
 
-from tessera import presets
+from tessera import plugins, presets
 from tessera.grounding import GroundingChecker, sentences
 from tessera.judges import Judge, decision_model, from_spec, is_decision_spec
-from tessera.judges.spec import parse_spec
+from tessera.judges.spec import built_in_providers, parse_spec
 from tessera.pairwise import Pairwise
 from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
@@ -82,7 +84,17 @@ def _check_chars(*texts: str | None) -> None:
 
 
 def load_rubric(spec: str) -> Rubric:
-    """A rubric from a preset name, a rubric file path, or YAML or JSON text."""
+    """A rubric from a preset name, a rubric file path, or YAML or JSON text.
+
+    Check types from plugins are refused, before the plugin is imported, unless
+    ``TESSERA_MCP_CHECKS`` lists them.
+    """
+    allowed = _listed("TESSERA_MCP_CHECKS")
+    with plugins.only(plugins.CHECKS, allowed, "list it in TESSERA_MCP_CHECKS to allow it"):
+        return _read_rubric(spec)
+
+
+def _read_rubric(spec: str) -> Rubric:
     spec = spec.strip()
     if spec.startswith("preset:"):
         return Rubric.load(spec)
@@ -118,6 +130,12 @@ def allow_spec(spec: str) -> None:
             "TESSERA_JUDGE, or have the operator add it to TESSERA_MCP_JUDGES"
         )
     provider, _, url = parse_spec(spec)
+    if provider not in built_in_providers():
+        # a plugin is code the operator installed, but * shouldn't reach all of it
+        raise ValueError(
+            f"judge provider {provider!r} doesn't ship with tessera, so * doesn't cover it. "
+            "Have the operator list the spec in TESSERA_MCP_JUDGES"
+        )
     if url and not _flag("TESSERA_MCP_ALLOW_URLS"):
         raise ValueError("judge urls are off on this server, TESSERA_MCP_ALLOW_URLS=1 allows them")
     if provider == "transformers":

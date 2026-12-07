@@ -35,6 +35,12 @@ and an advisory go out together and you get credit unless you'd rather not.
   are on the [command line page](docs/cli.md#as-an-mcp-server).
 - Rubric files are parsed with `yaml.safe_load`, so loading one can't run code. Python
   check functions are only ever created from Python, never from a file.
+- Plugins are installed code with the same trust as any package you install. A check
+  type or judge provider a plugin offers runs when a rubric or a spec names it, rubric
+  files and the `rubric` field of a jsonl row included. The MCP server reaches none
+  unless its operator lists it in `TESSERA_MCP_JUDGES` or `TESSERA_MCP_CHECKS`, and
+  `TESSERA_PLUGINS=0` turns entry point plugins off for hosts that should load none.
+  See [plugins](docs/plugins.md).
 - Text being graded can try to talk the judge into a verdict. Small judges are easier
   to fool than big ones. Don't use a tessera score as the only gate on anything that
   matters.

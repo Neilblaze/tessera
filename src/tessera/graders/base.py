@@ -12,11 +12,11 @@ from typing import Any, ClassVar, Literal, TypeVar
 
 from tessera import observe, prompts
 from tessera._sync import run_sync
-from tessera.checks import FunctionCheck, Outcome
+from tessera.checks import BUILT_IN_CHECKS, FunctionCheck, Outcome
 from tessera.criterion import Criterion
 from tessera.errors import ContextLengthError, ContextOverflowError, JudgeError
 from tessera.judges import Completion, Judge, Message, resolve
-from tessera.judges.systemone import SystemOne
+from tessera.judges.base import judge_kind
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
 from tessera.profiles import for_judge
 from tessera.results import CriterionResult, GradeResult, Verdict
@@ -81,7 +81,7 @@ class Grader(ABC):
         if retries < 0:
             raise ValueError("retries can't be negative")
         self.judge = resolve(judge)
-        if isinstance(self.judge, SystemOne) and not self.takes_decision_models:
+        if judge_kind(self.judge) == "decision" and not self.takes_decision_models:
             raise TypeError(
                 f"{self.judge.name} is a decision model and writes no text, grade with "
                 f"Decision instead of {type(self).__name__}"
@@ -416,7 +416,9 @@ def run_check(criterion: Criterion, response: str) -> CriterionResult:
     try:
         outcome = criterion.check.run(response)
     except Exception as exc:
-        if isinstance(criterion.check, FunctionCheck):
+        check = criterion.check
+        if isinstance(check, FunctionCheck) or not isinstance(check, BUILT_IN_CHECKS):
+            # your own function or a plugin's check, a bug there leaves the criterion ungraded
             return CriterionResult.failure(criterion, f"check raised {exc!r}", attempts=0)
         # the built in checks only raise on something in the response, so a response
         # that breaks one gets the worst outcome rather than dropping out of the score

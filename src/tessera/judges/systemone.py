@@ -15,6 +15,7 @@ and so does any server that copies it.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -23,7 +24,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import httpx
 
@@ -96,6 +97,23 @@ def _count(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+@runtime_checkable
+class DecisionModel(Protocol):
+    """What :class:`~tessera.Decision` needs from a decision model.
+
+    ``decide`` asks every question in one request and returns :class:`Answers`,
+    and ``max_questions`` is how many one request may hold. A decision model also
+    sets ``kind = "decision"``, which is how graders tell it from a chat judge.
+    :class:`SystemOne` is one. Write your own for a decision API that doesn't
+    speak System One.
+    """
+
+    name: str
+    max_questions: int
+
+    async def decide(self, state: Any, questions: Mapping[str, Mapping[str, Any]]) -> Answers: ...
+
+
 class SystemOne(HTTPJudge):
     """Client for a decision model behind ``POST /v1/systemone``.
 
@@ -104,6 +122,8 @@ class SystemOne(HTTPJudge):
     is handled. ``long_context`` sends TypeSafe's header that lifts Jev's limits to
     262k tokens. Pass a :class:`~tessera.cache.Cache` to keep replies on disk.
     """
+
+    kind: ClassVar[str] = "decision"
 
     def __init__(
         self,
@@ -160,6 +180,15 @@ class SystemOne(HTTPJudge):
 
     async def decide(self, state: Any, questions: Mapping[str, Mapping[str, Any]]) -> Answers:
         """Ask every question in ``questions`` about ``state`` in one request."""
+        return (await self._decide(state, questions, self.cache))[0]
+
+    async def _decide(
+        self, state: Any, questions: Mapping[str, Mapping[str, Any]], cache: Cache | None
+    ) -> tuple[Answers, bool]:
+        """``decide`` with the replies kept in ``cache``, and whether it was a hit.
+
+        ``CachedJudge`` calls this with its own cache, so both share entries.
+        """
         if not questions:
             raise ValueError("ask at least one question")
         if len(questions) > self.max_questions:
@@ -167,12 +196,12 @@ class SystemOne(HTTPJudge):
                 f"{len(questions)} questions in one request, {self.name} takes {self.max_questions}"
             )
         payload = self.payload(state, questions)
-        key = self._cache_key(payload) if self.cache is not None else ""
-        if self.cache is not None:
-            hit = self.cache.get(key)
+        key = self._cache_key(payload) if cache is not None else ""
+        if cache is not None:
+            hit = await asyncio.to_thread(cache.get, key)
             if hit is not None:
                 observe.note_call(self.name, 0.0, cached=True)
-                return read_reply(json.loads(hit.text), questions, latency_ms=0.0)
+                return read_reply(json.loads(hit.text), questions, latency_ms=0.0), True
         started = time.perf_counter()
         try:
             data = await self._post(self.path, payload)
@@ -183,9 +212,10 @@ class SystemOne(HTTPJudge):
             observe.note_error()
             raise
         observe.note_call(self.name, elapsed / 1000)
-        if self.cache is not None:
-            self.cache.put(key, Completion(text=json.dumps(data), model=answers.model))
-        return answers
+        if cache is not None:
+            reply = Completion(text=json.dumps(data), model=answers.model)
+            await asyncio.to_thread(cache.put, key, reply)
+        return answers, False
 
     def _cache_key(self, payload: Mapping[str, Any]) -> str:
         blob = json.dumps(

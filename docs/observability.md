@@ -102,7 +102,8 @@ It holds:
 - when the run started and finished, and how long it took
 - the grader and its settings, with every juror or stage of a panel
 - each judge's kind, model, scheme and host, the settings that change its answers,
-  and cache hits and misses
+  and cache hits and misses, and the wrappers around it
+- the [plugins](plugins.md) the run used, with their versions, when it used any
 - a fingerprint of the rubric, of tessera's prompt templates and of the input file
 - the git branch and commit of the folder the run started in
 - how many samples were graded, failed or incomplete, and the errors by kind

@@ -8,6 +8,9 @@ In a rubric file a check is a small mapping.
 
     - requirement: Keeps it under 100 words
       check: {type: length, unit: words, max: 100}
+
+Other packages can add check types, subclasses of :class:`BaseCheck`, see
+:mod:`tessera.plugins`.
 """
 
 from __future__ import annotations
@@ -31,7 +34,16 @@ class Outcome:
     reason: str = ""
 
 
-class _Check(BaseModel):
+class BaseCheck(BaseModel):
+    """Base for checks. One of your own sets a ``type`` and both methods.
+
+    ``type`` is a ``Literal`` with the check's name as its default, which is how
+    rubric files name it. ``run`` looks at the whole response and returns an
+    :class:`Outcome`, and ``describe`` is the requirement text for a criterion
+    that has none. Offer it as a plugin and rubric files can use it like a built in
+    check, see :mod:`tessera.plugins`.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     def run(self, response: str) -> Outcome:
@@ -41,7 +53,11 @@ class _Check(BaseModel):
         raise NotImplementedError
 
 
-class Contains(_Check):
+# the old private name, for code that imported it
+_Check = BaseCheck
+
+
+class Contains(BaseCheck):
     """Passes when the response contains ``text``, or any or all of a list."""
 
     type: Literal["contains"] = "contains"
@@ -67,7 +83,7 @@ class Contains(_Check):
         return f"Contains{joined}{', '.join(map(repr, self.needles))}"
 
 
-class Regex(_Check):
+class Regex(BaseCheck):
     """Passes when ``pattern`` matches anywhere in the response."""
 
     type: Literal["regex"] = "regex"
@@ -116,7 +132,7 @@ def count(text: str, unit: str) -> int:
     raise ValueError(f"unknown unit {unit!r}")
 
 
-class Length(_Check):
+class Length(BaseCheck):
     """Passes when the response length in ``unit`` falls inside ``min`` and ``max``."""
 
     type: Literal["length"] = "length"
@@ -148,7 +164,7 @@ class Length(_Check):
         return f"At least {self.min} {self.unit}"
 
 
-class Json(_Check):
+class Json(BaseCheck):
     """Passes when the response is a JSON object, optionally with some keys present.
 
     A fenced block or a little text around the object is tolerated unless ``strict``.
@@ -179,7 +195,7 @@ class Json(_Check):
         return f"Is a JSON object{suffix}"
 
 
-class StartsWith(_Check):
+class StartsWith(BaseCheck):
     type: Literal["starts_with"] = "starts_with"
     text: str
     case_sensitive: bool = False
@@ -194,7 +210,7 @@ class StartsWith(_Check):
         return f"Starts with {self.text!r}"
 
 
-class EndsWith(_Check):
+class EndsWith(BaseCheck):
     type: Literal["ends_with"] = "ends_with"
     text: str
     case_sensitive: bool = False
@@ -213,7 +229,7 @@ class EndsWith(_Check):
 _BULLET = re.compile(r"^[^\S\n]*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
 
 
-class Bullets(_Check):
+class Bullets(BaseCheck):
     """Counts markdown bullet and numbered list items."""
 
     type: Literal["bullets"] = "bullets"
@@ -229,7 +245,7 @@ class Bullets(_Check):
         return f"Has between {self.min or 0} and {self.max or 'any number of'} list items"
 
 
-class Case(_Check):
+class Case(BaseCheck):
     """Passes when every letter in the response is lower case, or upper case."""
 
     type: Literal["case"] = "case"
@@ -246,7 +262,7 @@ class Case(_Check):
 CheckFn = Callable[[str], "bool | float | Outcome"]
 
 
-class FunctionCheck(_Check):
+class FunctionCheck(BaseCheck):
     """Any Python function of the response. Can't be saved to a rubric file."""
 
     type: Literal["function"] = "function"
@@ -269,6 +285,44 @@ Check = Annotated[
     Contains | Regex | Length | Json | StartsWith | EndsWith | Bullets | Case | FunctionCheck,
     Field(discriminator="type"),
 ]
+
+BUILT_IN_CHECKS: tuple[type[BaseCheck], ...] = (
+    Contains,
+    Regex,
+    Length,
+    Json,
+    StartsWith,
+    EndsWith,
+    Bullets,
+    Case,
+    FunctionCheck,
+)
+BUILT_IN_TYPES = frozenset(str(c.model_fields["type"].default) for c in BUILT_IN_CHECKS)
+
+
+def is_plugin_check(value: Any) -> bool:
+    """True for a check object of a type that doesn't ship with tessera."""
+    if not isinstance(value, BaseCheck) or isinstance(value, BUILT_IN_CHECKS):
+        return False
+    kind = getattr(value, "type", None)
+    return isinstance(kind, str) and kind not in BUILT_IN_TYPES
+
+
+def plugin_problem(name: str) -> Callable[[Any], str | None]:
+    """What is wrong with a class offered as the check type ``name``, for plugins."""
+
+    def problem(found: Any) -> str | None:
+        if not isinstance(found, type) or not issubclass(found, BaseCheck):
+            return "it is not a subclass of tessera.checks.BaseCheck"
+        if issubclass(found, BUILT_IN_CHECKS):
+            return f"it is a built in check, {found.__name__}"
+        field = found.model_fields.get("type")
+        tag = field.default if field is not None else None
+        if tag != name:
+            return f"its type is {tag!r}, it should be {name!r}"
+        return None
+
+    return problem
 
 
 def coerce(value: Any) -> Any:

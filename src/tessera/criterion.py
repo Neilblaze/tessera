@@ -5,11 +5,24 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from typing import Any
+from collections.abc import Mapping
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    TypeAdapter,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
-from tessera.checks import Check, coerce
+from tessera import plugins
+from tessera.checks import BUILT_IN_TYPES, Check, coerce, is_plugin_check, plugin_problem
 
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 
@@ -54,6 +67,32 @@ class Scale(BaseModel):
 _CHECK: TypeAdapter[Check] = TypeAdapter(Check)
 
 
+def _load_check(value: Any) -> Any:
+    """A check object from a mapping or an object, with plugin types found by name."""
+    if is_plugin_check(value):
+        return value
+    if isinstance(value, Mapping):
+        kind = value.get("type")
+        if isinstance(kind, str) and kind not in BUILT_IN_TYPES:
+            found = plugins.find(plugins.CHECKS, kind, plugin_problem(kind))
+            if found is not None:
+                return found.model_validate(dict(value))
+            reason = plugins.why(plugins.CHECKS, kind)
+            if reason:
+                raise PydanticCustomError(
+                    "check_plugin",
+                    "check type {kind} is not available, {reason}",
+                    {"kind": repr(kind), "reason": reason},
+                )
+    # anything else gets the errors it always got
+    return _CHECK.validate_python(value)
+
+
+def _keep_plugin_check(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+    # a plugin's check isn't in the union, and was validated when it was made
+    return value if is_plugin_check(value) else handler(value)
+
+
 class Criterion(BaseModel):
     """One requirement with a weight.
 
@@ -79,7 +118,7 @@ class Criterion(BaseModel):
     scale: Scale | None = None
     critical: bool = False
     allow_na: bool = False
-    check: Check | None = None
+    check: Annotated[SerializeAsAny[Check] | None, WrapValidator(_keep_plugin_check)] = None
     section: str | None = None
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
@@ -94,7 +133,7 @@ class Criterion(BaseModel):
             return data
         data = dict(data)
         if data.get("check") is not None:
-            check = _CHECK.validate_python(coerce(data["check"]))
+            check = _load_check(coerce(data["check"]))
             data["check"] = check
             if not data.get("requirement"):
                 data["requirement"] = check.describe()

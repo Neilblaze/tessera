@@ -40,6 +40,7 @@ nav:
       - Models: models.md
       - Command line: cli.md
       - Seeing what a run did: observability.md
+      - Plugins: plugins.md
   - Agents:
       - Grading agent runs: agents.md
       - Multi agent runs: multi-agent.md

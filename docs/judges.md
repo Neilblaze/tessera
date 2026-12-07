@@ -29,6 +29,8 @@ A hosted provider's key goes to that provider. If an `@url` points it somewhere 
 
 Decision models such as Jev, Clef and Laya have specs of their own, `jev:`, `cloudflare:`, `laya:` and `systemone:`, and a grader of their own. See [Decision models](decision-models.md).
 
+Other packages can add providers of their own, so `acme:model` works once the package that offers `acme` is installed. The names above always mean what they say here, a plugin can't take them. See [Plugins](plugins.md).
+
 There is a runnable example for each local server in [`examples/servers`](https://github.com/Neilblaze/tessera/tree/main/examples/servers), with the command that starts it.
 
 ## Judge objects
@@ -53,6 +55,36 @@ from tessera import FunctionJudge
 
 judge = FunctionJudge(lambda messages: "reason: fine\nverdict: YES")
 ```
+
+## Wrapping a judge
+
+To do something around every call, like logging it or taking email addresses out of the text, wrap the judge in a subclass of `JudgeWrapper` and override `complete`.
+
+```python
+import re
+
+from tessera import Ollama
+from tessera.judges import JudgeWrapper
+
+EMAIL = re.compile(r"\S+@\S+")
+
+
+class NoEmails(JudgeWrapper):
+    async def complete(self, messages, **options):
+        clean = [{**m, "content": EMAIL.sub("[email]", m["content"])} for m in messages]
+        return await self.judge.complete(clean, **options)
+
+    def cache_identity(self):
+        # the judge sees other text than the prompt, so cached replies are kept apart
+        return {**super().cache_identity(), "no_emails": True}
+
+
+judge = NoEmails(Ollama("qwen3:4b"))
+```
+
+A `JudgeWrapper` passes on the inner judge's name, context window, cache identity and kind. That is how the cache keeps two servers apart, how a run manifest knows where the judge was, and how graders know a [decision model](decision-models.md) from a chat judge. A wrapper you write from scratch hides all of that, so a cache can mix up replies from two servers, and a decision model inside it fails every criterion instead of being refused. Subclass `JudgeWrapper`, or pass on `cache_identity` and `kind` yourself. A wrapper that changes what the judge sees, like the one above, adds an entry of its own to `cache_identity`.
+
+Run manifests describe the judge inside and list the wrappers around it under `wrappers`.
 
 ## Finding out what is running
 
@@ -139,3 +171,5 @@ judge = CachedJudge(Ollama("qwen3:4b"), "judge-cache.sqlite")
 ```
 
 On the command line, `--cache judge-cache.sqlite` does the same.
+
+A `FunctionJudge` is known to the cache by its name alone, so give each one you cache a name of its own. Two functions both called `function`, the default, share replies. Around a `SystemOne` client `CachedJudge` keeps its decisions, in the same entries `SystemOne(cache=...)` and `--cache` use, see [Decision models](decision-models.md).

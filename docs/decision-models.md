@@ -83,7 +83,7 @@ from tessera import Cascade, Decision
 cascade = Cascade([Decision("laya:auto"), "ollama:qwen3:8b"], threshold=0.9)
 ```
 
-Juries take decision models too. The other graders refuse them, since they need a judge that writes text.
+Juries take decision models too. The other graders refuse them, wrapped in `CachedJudge` or not, since they need a judge that writes text.
 
 ## Checking one against people
 
@@ -122,3 +122,38 @@ Pass `cache=Cache("decisions.sqlite")` to keep replies on disk while you tune a 
 ```bash
 tessera grade rubric.yaml -i answers.jsonl -j jev:jev-latest --cache decisions.sqlite
 ```
+
+`CachedJudge` works around a client as well, and keeps its replies in the same entries, so a file written one way answers the other. It counts its hits and misses as it does for chat judges, and `rubric.grade`, `Jury` and `Cascade` grade it with `Decision`.
+
+```python
+from tessera.cache import CachedJudge
+
+model = CachedJudge(SystemOne("jev-latest", api_key="..."), "decisions.sqlite")
+result = await rubric.grade(answer, judge=model)
+```
+
+A wrapper that subclasses [`JudgeWrapper`](judges.md#wrapping-a-judge) says it holds a decision model, so chat graders still refuse it and `Decision` still takes it.
+
+## Other decision APIs
+
+`Decision` takes any object with what it needs, described by `DecisionModel`. It has a `name`, `max_questions` for how many questions one request may hold, an async `decide(state, questions)` that returns `Answers`, and `kind = "decision"`, which is how graders tell it from a chat judge. The answers have the shape System One sends, a `noul` probability for yes or no questions and `probabilities` for choices and scores.
+
+```python
+from tessera import Decision
+from tessera.judges import Answers
+
+
+class MyModel:
+    kind = "decision"
+    name = "my-model"
+    max_questions = 32
+
+    async def decide(self, state, questions):
+        found = await my_client.ask(state, questions)
+        return Answers(model=self.name, answers=found)
+
+
+grader = Decision(MyModel())
+```
+
+Such a model brings its own cache, `CachedJudge` only knows how to key System One requests.

@@ -4,8 +4,9 @@ Two runs can only be compared when they were graded the same way. The manifest
 says what that way was: tessera's version, the grader and its settings, which
 judges it called and where, fingerprints of the rubric, the prompt templates and
 the input file, the git commit of the folder the run started in, the token
-estimator, timing, and what went wrong how often. It never holds API keys, headers
-or the text that was graded, and judge addresses are cut down to their scheme and host.
+estimator, the plugins it used, timing, and what went wrong how often. It never
+holds API keys, headers or the text that was graded, and judge addresses are cut
+down to their scheme and host.
 
 ``tessera grade --manifest`` writes one, :func:`build` makes one in code.
 """
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from tessera import tokens
+from tessera import plugins, tokens
 
 if TYPE_CHECKING:
     from tessera.graders.base import Grader
@@ -101,6 +102,23 @@ def describe_judge(judge: Any) -> dict[str, Any]:
             "misses": judge.misses,
             "key_version": judge.key_version,
         }
+        return inner
+    from tessera.judges.base import MAX_WRAPPERS, JudgeWrapper
+
+    wrappers: list[str] = []
+    while isinstance(judge, JudgeWrapper) and not isinstance(judge, CachedJudge):
+        if len(wrappers) == MAX_WRAPPERS:
+            break
+        wrappers.append(type(judge).__name__)
+        judge = judge.judge
+    if wrappers:
+        # the judge underneath says what answers, the wrappers what was done around it
+        if isinstance(judge, JudgeWrapper) and not isinstance(judge, CachedJudge):
+            # wrapped deeper than anyone would, likely around itself, so stop here
+            inner = {"type": type(judge).__name__, "name": getattr(judge, "name", None)}
+        else:
+            inner = describe_judge(judge)
+        inner["wrappers"] = [*wrappers, *inner.get("wrappers", [])]
         return inner
     out: dict[str, Any] = {"type": type(judge).__name__, "name": getattr(judge, "name", None)}
     model = getattr(judge, "model", None)
@@ -274,6 +292,10 @@ def build(
             out["rubric"]["source"] = rubric_source
     out["prompts"] = prompts_fingerprint()
     out["tokens"] = tokens.estimator_name()
+    used = plugins.used()
+    if used:
+        # a plugin's code is part of how the run was graded
+        out["plugins"] = used
     if input_path is not None:
         out["input"] = {"path": str(input_path), "sha256": file_fingerprint(input_path)}
     git = git_state()

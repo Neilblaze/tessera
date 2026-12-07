@@ -17,12 +17,14 @@ import os
 import sqlite3
 import threading
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from tessera import observe
-from tessera.judges.base import Completion, Judge, Message
+from tessera.judges.base import Completion, Judge, JudgeWrapper, Message, judge_kind
+from tessera.judges.base import judge_identity as judge_identity
+from tessera.judges.systemone import Answers, SystemOne
 
 _SCHEMA = """
 create table if not exists replies (
@@ -63,15 +65,6 @@ def cache_key(
         payload["identity"] = identity
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
-def judge_identity(judge: Any) -> dict[str, Any]:
-    """What besides its name tells this judge's answers apart, from ``cache_identity``."""
-    found = getattr(judge, "cache_identity", None)
-    if not callable(found):
-        return {}
-    identity = found()
-    return dict(identity) if isinstance(identity, dict) else {}
 
 
 def _sha(text: str) -> str:
@@ -228,7 +221,7 @@ class Cache:
             self._db.close()
 
 
-class CachedJudge:
+class CachedJudge(JudgeWrapper):
     """Wraps a judge and answers repeated prompts from a ``Cache``.
 
     Sampled calls, with a temperature above zero, skip the cache unless
@@ -239,6 +232,9 @@ class CachedJudge:
     ``cache_identity`` on the HTTP judges. ``key_version=1`` leaves the settings out,
     as keys were before 0.4, to keep hitting entries an older version wrote for a
     judge with such settings.
+
+    Around a :class:`~tessera.judges.SystemOne` client it caches ``decide`` too, see
+    :meth:`decide`. Other decision models bring their own cache.
     """
 
     def __init__(
@@ -251,20 +247,17 @@ class CachedJudge:
     ) -> None:
         if key_version not in KEY_VERSIONS:
             raise ValueError(f"key_version should be one of {KEY_VERSIONS}")
-        self.judge = judge
-        self.name = judge.name
+        if judge_kind(judge) == "decision" and not isinstance(judge, SystemOne):
+            raise TypeError(
+                f"CachedJudge caches chat judges and SystemOne clients, give {judge.name} "
+                "its own cache"
+            )
+        super().__init__(judge)
         self.cache = cache if isinstance(cache, Cache) else Cache(cache or ".tessera-cache.sqlite")
         self.cache_sampled = cache_sampled
         self.key_version = key_version
         self.hits = 0
         self.misses = 0
-
-    @property
-    def context_window(self) -> int | None:
-        return getattr(self.judge, "context_window", None)
-
-    def cache_identity(self) -> dict[str, Any]:
-        return judge_identity(self.judge)
 
     def key(self, messages: Sequence[Message], options: dict[str, Any]) -> str:
         identity = judge_identity(self.judge) if self.key_version >= 2 else None
@@ -287,3 +280,21 @@ class CachedJudge:
         completion = await self.judge.complete(messages, **options)
         await asyncio.to_thread(self.cache.put, key, completion, logprobs=wants)
         return completion
+
+    async def decide(self, state: Any, questions: Mapping[str, Mapping[str, Any]]) -> Answers:
+        """A SystemOne client's answers, from the cache when it has them.
+
+        Entries are keyed the way ``SystemOne(cache=...)`` and ``tessera grade
+        --cache`` key them, so all three share a file. ``key_version`` and
+        ``cache_sampled`` are for chat judges and don't apply here.
+        """
+        if not isinstance(self.judge, SystemOne):
+            raise TypeError(f"{self.name} is not a decision model, it has no decide")
+        answers, hit = await self.judge._decide(state, questions, self.cache)
+        if hit:
+            self.hits += 1
+            _log.debug("hit for %s decisions", self.name)
+        else:
+            self.misses += 1
+            _log.debug("miss for %s decisions", self.name)
+        return answers

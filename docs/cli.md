@@ -95,8 +95,9 @@ Whoever calls these tools may be a model that has read untrusted text, so the se
 | Variable | What it does |
 | --- | --- |
 | `TESSERA_JUDGE` | the judge every call uses by default |
-| `TESSERA_MCP_JUDGES` | other specs a call may pick, comma separated. `*` allows any spec except ones with an `@url` and `transformers:` ones |
+| `TESSERA_MCP_JUDGES` | other specs a call may pick, comma separated. `*` allows any spec for a provider tessera ships except ones with an `@url` and `transformers:` ones. Specs for [plugin](plugins.md) providers have to be listed |
 | `TESSERA_MCP_ALLOW_URLS` | `1` lets `*` cover specs with an `@url` |
+| `TESSERA_MCP_CHECKS` | check types from plugins that a call's rubric may use, comma separated, none by default |
 | `TESSERA_MCP_MAX_CRITERIA` | criteria per call, 50 by default, `0` for no cap |
 | `TESSERA_MCP_MAX_CHARS` | characters of text per call, 100000 by default |
 | `TESSERA_MCP_MAX_CLAIMS` | sentences per grounding check, 200 by default |

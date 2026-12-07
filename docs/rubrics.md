@@ -81,6 +81,8 @@ rubric = Rubric(
 
 Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`, `bullets` and `case`. A plain function that takes the response and returns a bool or a float works too. A rubric made only of checks can be graded without a judge. A built in check that raises on a response, like `json` on one nested deeper than Python follows, counts as failed, or as hit for a penalty. When your own function raises, the criterion is left ungraded instead, the same as a judge error.
 
+Other packages can add check types, and a rubric file names them by their `type` like a built in one, `{type: wordlist, words: [refund, return]}` say. Such a file only loads where the package that offers the type is installed, with this version of tessera or a newer one. A check type of your own is a subclass of `tessera.checks.BaseCheck`, which also works in Python without being a plugin, see [Plugins](plugins.md). When one raises, the criterion is left ungraded, as for your own function.
+
 ## Presets
 
 A few rubrics ship with tessera as starting points. Load one with `Rubric.load("preset:rag-answer")`, or print it with `tessera presets rag-answer` and edit the copy.

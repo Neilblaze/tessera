@@ -6,17 +6,18 @@ import asyncio
 import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 from tessera.criterion import Criterion, Scale
 from tessera.errors import JudgeError
 from tessera.graders.base import FitPolicy, Grader
 from tessera.graders.per_criterion import PerCriterion
 from tessera.judges import Judge, Message
+from tessera.judges.base import judge_kind
 from tessera.judges.systemone import (
     MAX_SCORE_LEVELS,
     Answers,
-    SystemOne,
+    DecisionModel,
     decision_model,
     distribution,
     is_decision_spec,
@@ -36,8 +37,9 @@ class Decision(Grader):
     Yes or no criteria become ``noul`` questions, and the value is the model's
     probability that the criterion holds. Criteria that allow N/A become a three way
     ``choice``. Scaled criteria become a ``score`` over their levels and land on the
-    expected level. ``model`` is a :class:`~tessera.judges.SystemOne` client or a
-    spec like ``"jev:jev-latest"`` or ``"laya:auto"``.
+    expected level. ``model`` is a :class:`~tessera.judges.SystemOne` client, a
+    spec like ``"jev:jev-latest"`` or ``"laya:auto"``, or any other
+    :class:`~tessera.judges.DecisionModel`.
 
     A rubric with more criteria than the server takes at once is split over several
     requests, ``concurrency`` of them at a time.
@@ -47,18 +49,18 @@ class Decision(Grader):
 
     def __init__(
         self,
-        model: SystemOne | str,
+        model: DecisionModel | str,
         *,
         concurrency: int = 4,
         context_window: int | None = None,
         fit: FitPolicy = "truncate",
         on_error: ErrorPolicy = "exclude",
     ) -> None:
-        client = decision_model(model) if isinstance(model, str) else model
-        if not isinstance(client, SystemOne):
-            raise TypeError("Decision needs a SystemOne client or a decision model spec")
+        client: DecisionModel = decision_model(model) if isinstance(model, str) else model
+        if judge_kind(client) != "decision" or not callable(getattr(client, "decide", None)):
+            raise TypeError("Decision needs a decision model or a decision model spec")
         super().__init__(
-            client,
+            cast(Judge, client),
             concurrency=concurrency,
             context_window=context_window,
             fit=fit,
@@ -175,8 +177,8 @@ def grader_for(judge: Grader | Judge | str, *, concurrency: int = 4) -> Grader:
     """``judge`` as a grader, Decision for decision models and PerCriterion otherwise."""
     if isinstance(judge, Grader):
         return judge
-    if isinstance(judge, SystemOne) or (isinstance(judge, str) and is_decision_spec(judge)):
-        return Decision(judge, concurrency=concurrency)
+    if judge_kind(judge) == "decision" or (isinstance(judge, str) and is_decision_spec(judge)):
+        return Decision(cast("DecisionModel | str", judge), concurrency=concurrency)
     return PerCriterion(judge, concurrency=concurrency)
 
 

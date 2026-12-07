@@ -458,6 +458,9 @@ _SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
 def _loads(raw: str) -> Any:
     try:
         return json.loads(raw)
+    except RecursionError:
+        # nested deeper than python will follow, as good as unreadable
+        return None
     except ValueError:
         pass
     fixed = raw.translate(_SMART_QUOTES)
@@ -468,5 +471,5 @@ def _loads(raw: str) -> Any:
         fixed = fixed.replace("'", '"')
     try:
         return json.loads(fixed)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None

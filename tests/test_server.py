@@ -69,7 +69,13 @@ async def test_compare_and_grounding_tools():
         ["Returns within 30 days."],
         judge=FunctionJudge(lambda m: "verdict: YES"),
     )
-    assert found == {"score": 1.0, "unsupported": [], "checked": 1}
+    assert found == {
+        "score": 1.0,
+        "unsupported": [],
+        "checked": 1,
+        "unchecked": [],
+        "coverage": 1.0,
+    }
 
 
 def test_presets_tool():

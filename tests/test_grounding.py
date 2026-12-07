@@ -88,8 +88,13 @@ async def test_unreadable_and_empty():
     judge = PerCriterion(FunctionJudge(lambda m: "hmm"), retries=0)
     result = await GroundingChecker(judge).check("Returns are accepted within 30 days.", DOC)
     assert result.claims[0].supported is None
-    assert result.score == 1.0
-    assert (await GroundingChecker(judge).check("ok", DOC)).claims == []
+    # nothing was checked, so nothing vouches for the text
+    assert result.score == 0.0
+    assert result.coverage == 0.0
+    assert result.unchecked == ["Returns are accepted within 30 days."]
+    empty = await GroundingChecker(judge).check("ok", DOC)
+    assert empty.claims == []
+    assert (empty.score, empty.coverage, empty.unchecked) == (1.0, 1.0, [])
     nothing = await GroundingChecker(judge).check("Returns are accepted within 30 days.", "  ")
     assert nothing.claims[0].supported is False
 

@@ -171,6 +171,10 @@ def load_samples(
                 row = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{path} line {n} is not valid json, {exc}") from exc
+            except RecursionError as exc:
+                raise ValueError(f"{path} line {n} nests too deep to read") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"{path} line {n} is not a json object")
             samples.append(sample_from_row(row, n, id_key, response_key, query_key, rubric_key))
     return samples
 

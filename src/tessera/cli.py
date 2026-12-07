@@ -20,7 +20,7 @@ from tessera.judges import FunctionJudge, Judge, decision_model, from_spec, is_d
 from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.runner import Report, SampleResult, evaluate, load_samples
+from tessera.runner import Report, Sample, SampleResult, evaluate, load_samples
 from tessera.runs import compare_runs, delta, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
@@ -85,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="what a criterion the judge failed on does to the score, exclude leaves it out, "
         "fail counts it as failed, fail-critical does that only for critical ones",
     )
+    grade.add_argument(
+        "--row-rubrics",
+        choices=ROW_RUBRICS,
+        help="what to do with rows of --input that carry their own rubric. allow grades them "
+        "with it, ignore grades every row with the rubric given here, error refuses the file. "
+        "allow when not given, with a note on stderr",
+    )
 
     sub.add_parser(
         "mcp", parents=[common], help="run an MCP server over stdio, needs the mcp extra"
@@ -129,6 +136,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate.add_argument("rubric", help="rubric file or preset:NAME")
     return parser
+
+
+ROW_RUBRICS = ("allow", "ignore", "error")
 
 
 def _no_judge(messages: object) -> str:
@@ -236,7 +246,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         if needs_judge and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
-        samples = load_samples(args.input)
+        samples = _row_rubrics(load_samples(args.input), args.rubric, args.row_rubrics)
         progress = Progress(len(samples), args.output)
         try:
             report = await evaluate(
@@ -286,6 +296,29 @@ def finite(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [finite(v) for v in value]
     return value
+
+
+def _row_rubrics(samples: list[Sample], rubric: str, mode: str | None) -> list[Sample]:
+    """Applies --row-rubrics, rows with their own rubric would otherwise grade with it."""
+    own = [s for s in samples if s.rubric is not None]
+    if not own:
+        return samples
+    if mode == "error":
+        raise ValueError(
+            f"{len(own)} rows carry their own rubric, the first is {own[0].id!r}. "
+            "Pass --row-rubrics allow to grade them with it, or ignore to use "
+            f"{rubric} for every row"
+        )
+    if mode == "ignore":
+        return [s.model_copy(update={"rubric": None}) for s in samples]
+    if mode is None:
+        print(
+            f"tessera: {len(own)} of {len(samples)} rows carry their own rubric and are graded "
+            f"with it, not {rubric}. --row-rubrics ignore grades every row with {rubric}, "
+            "error refuses such files, allow keeps this without the note",
+            file=sys.stderr,
+        )
+    return samples
 
 
 def _warn_ungraded(report: Report) -> None:

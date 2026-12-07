@@ -155,15 +155,29 @@ class GroundingResult:
 
     @property
     def score(self) -> float:
-        """Share of the checked sentences that are supported, 1 for nothing to check."""
+        """Share of the checked sentences that are supported.
+
+        1 when there was nothing to check, and 0 when there were sentences but the
+        judge answered for none of them, see ``coverage``.
+        """
         checked = self.checked
         if not checked:
-            return 1.0
+            return 0.0 if self.claims else 1.0
         return sum(bool(c.supported) for c in checked) / len(checked)
 
     @property
     def unsupported(self) -> list[str]:
         return [c.claim for c in self.claims if c.supported is False]
+
+    @property
+    def unchecked(self) -> list[str]:
+        """Sentences the judge gave no readable answer for."""
+        return [c.claim for c in self.claims if c.supported is None]
+
+    @property
+    def coverage(self) -> float:
+        """Share of the sentences that got an answer, 1 when there were none."""
+        return len(self.checked) / len(self.claims) if self.claims else 1.0
 
     @property
     def calls(self) -> int:

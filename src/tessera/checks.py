@@ -94,7 +94,9 @@ class Regex(_Check):
         return f"Matches /{self.pattern}/"
 
 
-_SENTENCE_END = re.compile(r"[.!?。！？]+(?:\s+|$)")
+# the lookbehind starts a match only at the first mark of a run, which keeps a long
+# run of marks with no space after it linear instead of quadratic
+_SENTENCE_END = re.compile(r"(?<![.!?。！？])[.!?。！？]+(?=\s|$)\s*")
 
 
 def count(text: str, unit: str) -> int:
@@ -161,7 +163,7 @@ class Json(_Check):
         if self.strict:
             try:
                 obj = json.loads(response)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return Outcome(0.0, "not valid json")
         else:
             obj = extract_json(response)
@@ -207,7 +209,8 @@ class EndsWith(_Check):
         return f"Ends with {self.text!r}"
 
 
-_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
+# leading space stays on its own line, so blank lines are not rescanned from every start
+_BULLET = re.compile(r"^[^\S\n]*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
 
 
 class Bullets(_Check):

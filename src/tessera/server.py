@@ -222,6 +222,8 @@ async def check_grounding(
         "score": round(found.score, 4),
         "unsupported": found.unsupported,
         "checked": len(found.checked),
+        "unchecked": found.unchecked,
+        "coverage": round(found.coverage, 4),
     }
 
 

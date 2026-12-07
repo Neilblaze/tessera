@@ -7,7 +7,7 @@ tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
 tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g batched
 ```
 
-Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
+Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
 
 A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
 
@@ -70,3 +70,5 @@ Whoever calls these tools may be a model that has read untrusted text, so the se
 | `TESSERA_MCP_VERBOSE_ERRORS` | `1` returns the full error text, which can include what the judge's server sent back |
 
 A spec that a call picked never gets an API key from the environment sent anywhere but that provider's own host. Errors come back as a short kind, like `judge failed`.
+
+`check_grounding` returns the `score`, the `unsupported` sentences, how many were `checked`, the `unchecked` ones the judge gave no readable answer for, and the `coverage`. When there were sentences but none got an answer, the score is 0 rather than 1.

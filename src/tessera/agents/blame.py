@@ -207,6 +207,7 @@ class Blamer:
         lo, hi = 0, len(candidates) - 1
         calls = 0
         reason = ""
+        asked = answered = 0
         while lo < hi:
             mid = (lo + hi) // 2
             first, last = candidates[lo], candidates[hi]
@@ -224,15 +225,20 @@ class Blamer:
                 self._messages(user), _parse_half, "Answer again. answer: FIRST or SECOND"
             )
             calls += used
+            asked += 1
             if parsed is None:
                 # no answer, assume the earlier half, mistakes tend to come early
                 hi = mid
                 continue
+            answered += 1
             half, reason = parsed
             if half == 1:
                 hi = mid
             else:
                 lo = mid + 1
+        if asked and not answered:
+            # every step of the search was a guess, so there is no finding
+            return Blame(None, None, "could not read an answer", "binary_search", calls)
         step = candidates[lo]
         return Blame(step, trajectory.steps[step - 1].agent, reason, "binary_search", calls)
 

@@ -79,7 +79,7 @@ rubric = Rubric(
 )
 ```
 
-Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`, `bullets` and `case`. A plain function that takes the response and returns a bool or a float works too. A rubric made only of checks can be graded without a judge.
+Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_with`, `bullets` and `case`. A plain function that takes the response and returns a bool or a float works too. A rubric made only of checks can be graded without a judge. A built in check that raises on a response, like `json` on one nested deeper than Python follows, counts as failed, or as hit for a penalty. When your own function raises, the criterion is left ungraded instead, the same as a judge error.
 
 ## Presets
 

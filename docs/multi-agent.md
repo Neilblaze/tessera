@@ -57,7 +57,7 @@ It follows the three ways of asking from Zhang et al. 2025.
 | `step_by_step` | up to one per agent step | the run up to each step |
 | `binary_search` | about $\log_2$ of the agent steps | half the remaining run at a time |
 
-`auto`, the default, picks all at once when the run fits and binary search when it doesn't, which is what makes this usable with a small judge on a long run. Telling it what should have happened helps a lot.
+`auto`, the default, picks all at once when the run fits and binary search when it doesn't, which is what makes this usable with a small judge on a long run. Telling it what should have happened helps a lot. When none of the judge's replies can be read, `step` and `agent` are `None` and the reason says so, rather than pointing at a guess.
 
 ```python
 from tessera.agents import blame

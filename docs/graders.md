@@ -17,6 +17,8 @@ All of the chat graders retry replies they can't read with a short repair prompt
 
 Pick one with `grader=`.
 
+When a `Batched` call fails outright, each of its criteria is asked again on its own, which during an outage means several more calls that fail the same way. `Batched(..., fallback="unreadable")` leaves those criteria ungraded at once, and only asks again one at a time when the reply couldn't be read or the prompt was too long for the server.
+
 ```python
 from tessera import Batched
 

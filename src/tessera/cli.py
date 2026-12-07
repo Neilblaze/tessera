@@ -10,7 +10,7 @@ import math
 import sys
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO, cast
 
@@ -18,7 +18,15 @@ from tessera import manifest, observe, presets
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
 from tessera.graders import Batched, Decision, Grader, Holistic, Jury, PerCriterion
-from tessera.judges import FunctionJudge, Judge, decision_model, from_spec, is_decision_spec
+from tessera.judges import (
+    FunctionJudge,
+    HTTPJudge,
+    Judge,
+    decision_model,
+    from_spec,
+    is_decision_spec,
+)
+from tessera.judges.limits import CircuitBreaker
 from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -81,6 +89,19 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument("--concurrency", type=int, default=4)
     grade.add_argument("--parallel", type=int, default=4, help="samples in flight at once")
     grade.add_argument("--cache", type=Path, help="sqlite file to cache judge replies in")
+    grade.add_argument(
+        "--max-in-flight",
+        type=int,
+        help="most requests in flight to one judge server at a time, whatever --parallel, "
+        "--concurrency and the number of judges add up to",
+    )
+    grade.add_argument(
+        "--circuit-breaker",
+        type=int,
+        metavar="FAILURES",
+        help="stop calling a judge server for 30s after this many requests in a row failed "
+        "after their retries, so an outage doesn't cost a timeout per criterion",
+    )
     grade.add_argument("--json", action="store_true", help="print the result as json")
     grade.add_argument(
         "--min-score",
@@ -175,15 +196,39 @@ def _no_judge(messages: object) -> str:
     raise TesseraError("this rubric needs a judge, pass --judge")
 
 
+def _limits(args: argparse.Namespace) -> Callable[[Judge], Judge]:
+    """What --max-in-flight and --circuit-breaker do to each judge made from a spec."""
+    in_flight = getattr(args, "max_in_flight", None)
+    failures = getattr(args, "circuit_breaker", None)
+    if in_flight is not None and in_flight < 1:
+        raise ValueError("--max-in-flight should be at least 1")
+    if failures is not None and failures < 1:
+        raise ValueError("--circuit-breaker should be at least 1")
+    breakers: dict[str, CircuitBreaker] = {}
+
+    def apply(judge: Judge) -> Judge:
+        if isinstance(judge, HTTPJudge):
+            if in_flight is not None:
+                judge.max_in_flight = in_flight
+            if failures is not None:
+                # judges on the same server share one breaker
+                judge.breaker = breakers.setdefault(judge.base_url, CircuitBreaker(failures))
+        return judge
+
+    return apply
+
+
 def make_grader(args: argparse.Namespace) -> Grader:
     cache = Cache(args.cache) if args.cache else None
     cls = GRADERS[args.grader]
     on_error = cast(ErrorPolicy, getattr(args, "on_error", "exclude"))
+    limit = _limits(args)
     graders: list[Grader] = []
     for spec in args.judge or []:
         # decision models get their own grader whatever --grader says
         if is_decision_spec(spec):
             model = decision_model(spec, cache=cache)
+            limit(model)
             graders.append(
                 Decision(
                     model,
@@ -193,7 +238,7 @@ def make_grader(args: argparse.Namespace) -> Grader:
                 )
             )
             continue
-        judge: Judge = from_spec(spec)
+        judge: Judge = limit(from_spec(spec))
         if cache is not None:
             judge = CachedJudge(judge, cache)
         graders.append(

@@ -113,6 +113,12 @@ def describe_judge(judge: Any) -> dict[str, Any]:
     window = getattr(judge, "context_window", None)
     if isinstance(window, int):
         out["context_window"] = window
+    limiter = judge.limiter() if callable(getattr(judge, "limiter", None)) else None
+    if limiter is not None:
+        out["max_in_flight"] = limiter.limit
+    breaker = getattr(judge, "breaker", None)
+    if breaker is not None:
+        out["circuit_breaker"] = {"failures": breaker.failures, "cooldown": breaker.cooldown}
     return out
 
 

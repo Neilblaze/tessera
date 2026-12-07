@@ -15,6 +15,7 @@ import httpx
 from tessera import observe
 from tessera.errors import ContextLengthError, JudgeError, RetryableJudgeError
 from tessera.judges.base import Message, shape_messages
+from tessera.judges.limits import CircuitBreaker, Limiter
 
 # 529 is how TypeSafe says it is overloaded
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
@@ -26,7 +27,14 @@ _log = observe.get_logger("judge")
 
 
 class HTTPJudge:
-    """Shared plumbing for judges that talk to a server over HTTP."""
+    """Shared plumbing for judges that talk to a server over HTTP.
+
+    ``max_in_flight`` caps the requests in flight to this judge's server, shared
+    with every judge that has the same address and cap, or pass a
+    :class:`~tessera.judges.limits.Limiter` to share one on purpose. ``breaker`` stops
+    calling the server for a while after it failed several times in a row. Both are
+    off by default, see :mod:`tessera.judges.limits`.
+    """
 
     def __init__(
         self,
@@ -38,6 +46,8 @@ class HTTPJudge:
         max_retries: int = 3,
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        max_in_flight: int | Limiter | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         self.model = model
         self.name = model
@@ -54,6 +64,10 @@ class HTTPJudge:
         # chat template workarounds, usually set by profiles.tune
         self.fold_system = False
         self.system_suffix = ""
+        if isinstance(max_in_flight, int) and max_in_flight < 1:
+            raise ValueError("max_in_flight should be at least 1")
+        self.max_in_flight = max_in_flight
+        self.breaker = breaker
 
     def cache_identity(self) -> dict[str, Any]:
         """Settings besides the model name that change the answer, where not at default.
@@ -120,11 +134,45 @@ class HTTPJudge:
     async def __aexit__(self, *exc: object) -> None:
         await self.aclose()
 
+    def limiter(self) -> Limiter | None:
+        """The limiter requests to this judge's server wait on, if there is one."""
+        if self.max_in_flight is None or isinstance(self.max_in_flight, Limiter):
+            return self.max_in_flight
+        return Limiter.shared(self.base_url, self.max_in_flight)
+
     async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         url = self.base_url + path
+        breaker = self.breaker
+        if breaker is None:
+            return await self._send(url, payload)
+        breaker.check(url)
+        try:
+            result = await self._send(url, payload)
+        except RetryableJudgeError:
+            # still unreachable, or still busy, after every retry
+            breaker.failed(url)
+            raise
+        except JudgeError:
+            # the server answered, it just didn't like the request
+            breaker.succeeded()
+            raise
+        except BaseException:
+            breaker.released()
+            raise
+        breaker.succeeded()
+        return result
+
+    async def _request(self, url: str, payload: dict[str, Any]) -> httpx.Response:
+        limiter = self.limiter()
+        if limiter is None:
+            return await self._http().post(url, json=payload)
+        async with limiter.slot():
+            return await self._http().post(url, json=payload)
+
+    async def _send(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self._http().post(url, json=payload)
+                response = await self._request(url, payload)
             except httpx.TransportError as exc:
                 error = RetryableJudgeError(self.redact(f"could not reach {url}: {exc}"))
             else:

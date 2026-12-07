@@ -10,6 +10,7 @@ import httpx
 from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message
 from tessera.judges.http import HTTPJudge
+from tessera.judges.limits import CircuitBreaker, Limiter
 
 
 class OpenAICompatible(HTTPJudge):
@@ -31,6 +32,8 @@ class OpenAICompatible(HTTPJudge):
         transport: httpx.AsyncBaseTransport | None = None,
         context_window: int | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        max_in_flight: int | Limiter | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         self.context_window = context_window
         # sent with every request, vllm style chat_template_kwargs go here
@@ -43,6 +46,8 @@ class OpenAICompatible(HTTPJudge):
             max_retries=max_retries,
             headers=headers,
             transport=transport,
+            max_in_flight=max_in_flight,
+            breaker=breaker,
         )
 
     def cache_identity(self) -> dict[str, Any]:

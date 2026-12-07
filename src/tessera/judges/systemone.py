@@ -32,6 +32,7 @@ from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message
 from tessera.judges.http import HTTPJudge
 from tessera.judges.keys import env_key, same_host
+from tessera.judges.limits import CircuitBreaker, Limiter
 
 if TYPE_CHECKING:
     from tessera.cache import Cache
@@ -119,6 +120,8 @@ class SystemOne(HTTPJudge):
         long_context: bool = False,
         max_questions: int = MAX_QUESTIONS,
         cache: Cache | None = None,
+        max_in_flight: int | Limiter | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         if max_questions < 1:
             raise ValueError("max_questions must be at least 1")
@@ -133,6 +136,8 @@ class SystemOne(HTTPJudge):
             max_retries=max_retries,
             headers=merged,
             transport=transport,
+            max_in_flight=max_in_flight,
+            breaker=breaker,
         )
         self.name = model or "auto"
         self.path = path if path.startswith("/") else "/" + path

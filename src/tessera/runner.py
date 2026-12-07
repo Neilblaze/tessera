@@ -400,9 +400,10 @@ async def evaluate(
     """Grade every sample with ``grader``.
 
     ``parallel`` caps how many samples are in flight. Each of them can still make up
-    to ``grader.concurrency`` judge calls at once, so keep the product reasonable for
-    a local server. A sample that fails to grade is recorded with its error unless
-    ``fail_fast`` is set. ``on_result`` sees each result as it finishes, the report
+    to ``grader.concurrency`` judge calls at once, and a panel makes that many per
+    juror or stage, so keep the product reasonable for a local server, or give the
+    judges a ``max_in_flight``. A sample that fails to grade is recorded with its
+    error unless ``fail_fast`` is set. ``on_result`` sees each result as it finishes, the report
     keeps the input order.
 
     ``min_coverage`` is the share of a rubric's weight that has to be graded for a

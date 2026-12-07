@@ -23,6 +23,17 @@ flags and judge specs from 0.4.0 work as they did.
   holds no keys. `tessera.manifest.build()` makes one in code.
 - `Rubric.fingerprint()`, a hash of the criteria and section weights.
 
+### Busy and broken servers
+
+- `max_in_flight` on HTTP judges caps the requests in flight to one server, shared by
+  every judge with the same address and cap, and `Limiter` shares one on purpose.
+  `tessera grade --max-in-flight N` sets it for every judge.
+- `CircuitBreaker` stops calling a server for a while after several requests in a
+  row failed after their retries, so an outage costs seconds rather than a timeout
+  per criterion. `tessera grade --circuit-breaker N` gives each server one.
+- `Batched(fallback="unreadable")` leaves a batch the judge failed on ungraded
+  instead of asking each of its criteria again on its own.
+
 ### Panels
 
 - `panels="full"` on `Jury`, `Cascade` and `Debate`, or `TESSERA_PANELS=full`, makes

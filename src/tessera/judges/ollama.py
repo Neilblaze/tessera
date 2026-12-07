@@ -10,6 +10,7 @@ import httpx
 from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message
 from tessera.judges.http import HTTPJudge
+from tessera.judges.limits import CircuitBreaker, Limiter
 
 
 class Ollama(HTTPJudge):
@@ -30,9 +31,17 @@ class Ollama(HTTPJudge):
         timeout: float = 300.0,
         max_retries: int = 2,
         transport: httpx.AsyncBaseTransport | None = None,
+        max_in_flight: int | Limiter | None = None,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         super().__init__(
-            model, base_url=host, timeout=timeout, max_retries=max_retries, transport=transport
+            model,
+            base_url=host,
+            timeout=timeout,
+            max_retries=max_retries,
+            transport=transport,
+            max_in_flight=max_in_flight,
+            breaker=breaker,
         )
         self.num_ctx = num_ctx
         self.think = think

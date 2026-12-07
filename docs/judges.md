@@ -93,6 +93,23 @@ Many small models think before they answer. That helps on hard criteria and cost
 
 Small judges drift from the format. They wrap JSON in code fences, bold the answer, restate the instructions or show an example before they answer, and sometimes change their mind halfway. Tessera collects every answer it can find in a reply, JSON objects and `verdict:` or `score:` lines alike, and the one written last wins. A lone YES, NO or number on the last line is the fallback. A reply with nothing readable gets a repair prompt, and after the retries the criterion is left ungraded. Before 0.4 any JSON object beat answer lines wherever it stood; `TESSERA_PARSER=legacy` brings that back.
 
+## Busy and broken servers
+
+A run can send a server far more requests at once than `parallel` suggests. Each sample in flight makes up to `concurrency` calls, each juror of a panel makes its own, and retries add more. `max_in_flight` caps the requests in flight to one server, shared by every judge with the same address and cap.
+
+```python
+from tessera.judges import OpenAICompatible
+from tessera.judges.limits import CircuitBreaker
+
+breaker = CircuitBreaker(failures=5, cooldown=30)
+small = OpenAICompatible("qwen3-4b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker)
+large = OpenAICompatible("qwen3-8b", base_url="http://gpu:8000/v1", max_in_flight=8, breaker=breaker)
+```
+
+A circuit breaker stops calling a server once several requests in a row failed after their retries, because it couldn't be reached or kept saying it was busy. For `cooldown` seconds every call fails at once and the criterion is left ungraded, instead of each one waiting out its own timeout and retries. Then one call goes through to see whether the server is back. A request the server turned down, like one for a model it doesn't have, doesn't count. Give the judges that share a server the same breaker.
+
+On the command line, `--max-in-flight 8` and `--circuit-breaker 5` do the same for every judge, with one breaker per server. Both are off unless you ask.
+
 ## Caching
 
 While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls. Token probabilities are kept too, so `Logprob`, `Guardian` and cascades give the same result from the cache as they did live.

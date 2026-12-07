@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from typing import Literal
 
 from tessera import observe, prompts
 from tessera.criterion import Criterion
-from tessera.errors import JudgeError
+from tessera.errors import ContextLengthError, JudgeError
 from tessera.graders.base import VERDICTS, FitPolicy, Grader
 from tessera.judges import Judge, Message
 from tessera.parsing import ParsedVerdict, parse_batch, split_reasoning
@@ -20,6 +21,8 @@ _TOKENS_PER_ANSWER = 40
 
 _log = observe.get_logger("grader")
 
+Fallback = Literal["always", "unreadable"]
+
 
 class Batched(Grader):
     """Packs up to ``max_criteria`` criteria into each judge call.
@@ -27,6 +30,12 @@ class Batched(Grader):
     Far fewer calls than per criterion grading. Small models drop lines now and then,
     so any criterion missing from the reply gets asked again on its own. Batches also
     stay inside the judge's context window, so a long response means smaller batches.
+
+    When the batch call itself fails, each of its criteria is asked on its own too,
+    which during an outage means several failed calls instead of one. With
+    ``fallback="unreadable"`` a batch the judge failed on leaves its criteria
+    ungraded at once, and only a reply that couldn't be read, or a prompt the
+    server found too long, is asked again one criterion at a time.
     """
 
     def __init__(
@@ -41,9 +50,12 @@ class Batched(Grader):
         fit: FitPolicy = "truncate",
         retries: int = 2,
         on_error: ErrorPolicy = "exclude",
+        fallback: Fallback = "always",
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
+        if fallback not in ("always", "unreadable"):
+            raise ValueError(f"fallback should be always or unreadable, got {fallback!r}")
         super().__init__(
             judge,
             concurrency=concurrency,
@@ -54,6 +66,7 @@ class Batched(Grader):
             on_error=on_error,
         )
         self.max_criteria = max_criteria
+        self.fallback: Fallback = fallback
         self._batch_tokens = max_tokens
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
@@ -123,8 +136,11 @@ class Batched(Grader):
         except JudgeError as exc:
             if self.on_error == "raise":
                 raise
-            # fall back to one call per criterion, those record their own errors
             name = self.judge.name
+            if self.fallback == "unreadable" and not isinstance(exc, ContextLengthError):
+                _log.warning("batch of %d failed on %s, %s", len(chunk), name, exc)
+                return [CriterionResult.failure(c, f"judge failed, {exc}") for c in chunk]
+            # fall back to one call per criterion, those record their own errors
             _log.warning("batch of %d failed on %s, asking one by one, %s", len(chunk), name, exc)
         else:
             answer, _ = split_reasoning(completion.text)

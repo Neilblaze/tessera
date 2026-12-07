@@ -26,10 +26,12 @@ and an advisory go out together and you get credit unless you'd rather not.
   says a lot about the data you graded. Treat it like that data.
 - `tessera mcp` takes requests from whatever model drives it, and that model may have
   read text written to steer it. The server only uses the judges you set up in
-  `TESSERA_JUDGE` and `TESSERA_MCP_JUDGES`, never sends an env key to a host a call
-  picked, caps the size of each call, and returns short error kinds rather than what a
+  `TESSERA_JUDGE` and `TESSERA_MCP_JUDGES`, never sends an env key to a host you didn't
+  name yourself, caps the size of each call, and returns short error kinds rather than what a
   server sent back. The rubric argument can still name a rubric file on disk, so run
-  the server as a user that can't read anything you wouldn't grade with. The settings
+  the server as a user that can't read anything you wouldn't grade with. A rubric a
+  call passes in can also carry `regex` checks, and Python's regex engine has no time
+  limit, so a pathological pattern can stall the server until it is restarted. The settings
   are on the [command line page](docs/cli.md#as-an-mcp-server).
 - Rubric files are parsed with `yaml.safe_load`, so loading one can't run code. Python
   check functions are only ever created from Python, never from a file.

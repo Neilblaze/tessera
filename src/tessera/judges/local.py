@@ -55,6 +55,17 @@ class Transformers:
         self.system_suffix = system_suffix
         self._lock = threading.Lock()
 
+    def cache_identity(self) -> dict[str, Any]:
+        """Settings that change the answer where not at default, like thinking on or off."""
+        found: dict[str, Any] = {}
+        if self.template_kwargs:
+            found["template_kwargs"] = self.template_kwargs
+        if self.fold_system:
+            found["fold_system"] = True
+        if self.system_suffix:
+            found["system_suffix"] = self.system_suffix
+        return found
+
     def _load(self) -> tuple[Any, Any]:
         if self._model is not None and self._tokenizer is not None:
             return self._tokenizer, self._model

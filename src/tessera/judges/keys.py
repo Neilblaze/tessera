@@ -4,7 +4,8 @@ A provider's key, like ``OPENAI_API_KEY``, is read from the environment and alwa
 goes to that provider. When a spec's ``@url`` or a ``base_url`` points somewhere
 else, the key only goes along when asked to, with ``forward_keys=True`` or
 ``TESSERA_FORWARD_KEYS=1``. Until 0.5 it still goes along when nothing was said,
-with a ``FutureWarning``. ``TESSERA_FORWARD_KEYS=0`` stops that now.
+with a ``FutureWarning``. ``TESSERA_FORWARD_KEYS=0`` stops that now. Keys for
+servers you run yourself, laya and systemone, always follow their ``@url``.
 """
 
 from __future__ import annotations
@@ -57,12 +58,15 @@ def env_key(
     """The key from ``key_env`` that may go to ``url``, or None.
 
     ``home`` is where the provider lives. ``warn`` is off for servers people run
-    themselves, where pointing ``@url`` at your own box is the normal setup.
+    themselves, where pointing ``@url`` at your own box is the normal setup. Their
+    keys follow the ``@url`` whatever ``TESSERA_FORWARD_KEYS`` says, and only
+    ``forward_keys=False`` holds them back, as the MCP server does for specs a call
+    picked.
     """
     key = os.environ.get(key_env) or None
     if key is None or same_host(url, home):
         return key
-    choice = forward_keys_setting(forward_keys)
+    choice = forward_keys_setting(forward_keys) if warn else forward_keys
     if choice is False:
         return None
     if choice is None and warn:

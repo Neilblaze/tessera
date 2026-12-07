@@ -232,3 +232,88 @@ def test_key_without_identity_is_unchanged():
     payload = {"model": "m", "messages": messages, "options": {"temperature": 0}}
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     assert cache_key("m", messages, {"temperature": 0}) == hashlib.sha256(blob.encode()).hexdigest()
+
+
+# files that can't be used the usual way
+
+
+def replies_only(path, text="verdict: YES"):
+    """A cache file as 0.3 wrote it, replies only."""
+    db = sqlite3.connect(path)
+    db.execute(
+        "create table replies (key text primary key, model text, text text not null, "
+        "reasoning text, finish_reason text, prompt_tokens integer, completion_tokens integer)"
+    )
+    db.execute("insert into replies values ('k', 'm', ?, null, null, null, null)", (text,))
+    db.commit()
+    db.close()
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file modes")
+def test_a_read_only_old_file_still_answers(tmp_path):
+    path = tmp_path / "old.sqlite"
+    replies_only(path)
+    path.chmod(0o444)
+    try:
+        cache = Cache(path)
+        assert cache.get("k").text == "verdict: YES"
+        assert cache.get("k", logprobs=True) is None
+        with pytest.warns(UserWarning, match="judge cache write failed"):
+            cache.put("k2", Completion(text="x"), logprobs=True)
+        assert len(cache) == 1
+    finally:
+        path.chmod(0o644)
+
+
+def test_a_file_that_is_not_a_database_is_left_alone(tmp_path):
+    path = tmp_path / "junk.sqlite"
+    path.write_bytes(b"not a database " * 100)
+    with pytest.warns(UserWarning, match="judge cache open failed"):
+        cache = Cache(path)
+    cache.put("k", Completion(text="x"))
+    assert cache.get("k").text == "x"
+    assert path.read_bytes() == b"not a database " * 100
+
+
+def test_a_missing_folder_warns(tmp_path):
+    with pytest.warns(UserWarning, match="judge cache open failed"):
+        cache = Cache(tmp_path / "nope" / "c.sqlite")
+    assert cache.get("k") is None
+    assert not (tmp_path / "nope").exists()
+
+
+def test_memory_name_leaves_no_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cache = Cache(":memory:")
+    cache.put("k", Completion(text="x"))
+    assert cache.get("k").text == "x"
+    assert list(tmp_path.iterdir()) == []
+
+
+# a spec's @url counts against its own provider's address
+
+
+def test_spec_urls_count_against_their_own_provider():
+    from tessera.judges import from_spec
+
+    assert from_spec("llamacpp:any").cache_identity() == {}
+    assert from_spec("llamacpp:any@http://localhost:8080/v1").cache_identity() == {}
+    moved = from_spec("llamacpp:any@http://localhost:8000/v1").cache_identity()
+    assert moved == {"base_url": "http://localhost:8000/v1"}
+    assert from_spec("vllm:m").cache_identity() == {}
+    assert from_spec("ollama:q").cache_identity() == {}
+    assert from_spec("ollama:q@http://localhost:8080").cache_identity() == {
+        "base_url": "http://localhost:8080"
+    }
+
+
+def test_transformers_settings_go_into_the_key():
+    from tessera.judges.local import Transformers
+
+    assert Transformers("org/model").cache_identity() == {}
+    tuned = Transformers("org/model", template_kwargs={"enable_thinking": False})
+    tuned.system_suffix = "/no_think"
+    assert tuned.cache_identity() == {
+        "template_kwargs": {"enable_thinking": False},
+        "system_suffix": "/no_think",
+    }

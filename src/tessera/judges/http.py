@@ -46,6 +46,8 @@ class HTTPJudge:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        # where the provider lives when no @url is given, set by from_spec
+        self.home_url: str | None = None
         # chat template workarounds, usually set by profiles.tune
         self.fold_system = False
         self.system_suffix = ""
@@ -59,7 +61,12 @@ class HTTPJudge:
         from tessera.judges.spec import default_urls
 
         found: dict[str, Any] = {}
-        if self.base_url not in default_urls():
+        if self.home_url is not None:
+            moved = self.base_url != self.home_url.rstrip("/")
+        else:
+            # made by hand, any provider's usual address keeps the key it had
+            moved = self.base_url not in default_urls()
+        if moved:
             found["base_url"] = self.base_url
         if self.fold_system:
             found["fold_system"] = True

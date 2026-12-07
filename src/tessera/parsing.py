@@ -226,12 +226,14 @@ def parse_verdict(text: str) -> ParsedVerdict | None:
     if _legacy():
         return _legacy_verdict(text)
     found: list[tuple[int, ParsedVerdict]] = []
+    # lines inside an object that answered are part of that answer, while an object
+    # that didn't, say {"verdict": "Yes, it does"}, is read line by line as before
     spans = []
     for start, end, obj in json_objects(text):
-        spans.append((start, end))
         verdict = _verdict_in(obj)
         if verdict is not None:
             found.append((start, verdict))
+            spans.append((start, end))
     for match in _VERDICT_LINE.finditer(text):
         if _inside(match.start(), spans) or _ECHO.match(match.group("rest")):
             continue
@@ -312,9 +314,11 @@ def parse_batch(text: str, count: int) -> dict[int, ParsedVerdict]:
     placed: dict[int, tuple[int, ParsedVerdict]] = {}
     spans = []
     for start, end, obj in json_objects(text):
-        spans.append((start, end))
-        for index, verdict in _batch_in(obj, count).items():
+        answers = _batch_in(obj, count)
+        for index, verdict in answers.items():
             placed[index] = (start, verdict)
+        if answers:
+            spans.append((start, end))
     for match in _BATCH_LINE.finditer(text):
         if _inside(match.start(), spans):
             continue
@@ -373,10 +377,10 @@ def parse_score(text: str, low: int, high: int) -> ParsedScore | None:
         placed: list[tuple[int, str, str | None, str | None]] = []
         spans = []
         for start, end, obj in json_objects(text):
-            spans.append((start, end))
             found = _score_in(obj)
             if found is not None:
                 placed.append((start, found[0], None, found[1]))
+                spans.append((start, end))
         for pattern in (_PROMETHEUS, _SCORE_TAG, _SCORE_LINE):
             for m in pattern.finditer(text):
                 if not _inside(m.start(), spans):

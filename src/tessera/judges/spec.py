@@ -84,7 +84,9 @@ def from_spec(spec: str, *, forward_keys: bool | None = None, **options: Any) ->
     if provider == "ollama":
         if url:
             options.setdefault("host", url)
-        return Ollama(model, **options)
+        local = Ollama(model, **options)
+        local.home_url = OLLAMA_URL
+        return local
     known = PROVIDERS.get(provider)
     if known is None:
         names = ", ".join(sorted(["ollama", "transformers", *PROVIDERS]))
@@ -96,7 +98,9 @@ def from_spec(spec: str, *, forward_keys: bool | None = None, **options: Any) ->
         if key is None and same_host(target, known.base_url):
             raise ValueError(f"{provider} needs an api key, set {known.key_env}")
         options["api_key"] = key
-    return OpenAICompatible(model, **options)
+    judge = OpenAICompatible(model, **options)
+    judge.home_url = known.base_url
+    return judge
 
 
 def resolve(judge: Judge | str) -> Judge:

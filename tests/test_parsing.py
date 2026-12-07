@@ -230,3 +230,61 @@ def test_score_written_last_wins(monkeypatch):
     assert parse_score('score: 2\n{"score": 4, "reason": "ok"}', 1, 5) == ParsedScore(4, "ok")
     monkeypatch.setenv("TESSERA_PARSER", "legacy")
     assert parse_score(text, 1, 5).value == 5
+
+
+# an object with no answer of its own is read line by line, the way 0.3 read it
+
+SINGLE_ANSWERS = [
+    ('{"verdict": "Yes, the response lists all three steps"}', "yes"),
+    ('{"answer": "No, it does not mention the date"}', "no"),
+    ('{"judgment": "yes", "reason": "covers it"}', "yes"),
+    ('{"status": "met", "reason": "covers it"}', "yes"),
+    ('{"判断": "是", "理由": "满足"}', "yes"),
+    ('{"evaluation": {"verdict": "NO", "reason": "missing"}}', "no"),
+    ('```json\n{"verdict": "Yes, it does"}\n```', "yes"),
+    ('Answer with verdict: YES when it holds.\n{"evaluation": {"verdict": "NO"}}', "no"),
+    ('{"verdict": "NO", "reason": "it never says verdict: YES"}', "no"),
+]
+
+
+@pytest.mark.parametrize(("text", "label"), SINGLE_ANSWERS)
+def test_one_answer_in_odd_json_is_read(text, label, monkeypatch):
+    assert parse_verdict(text).label == label
+    monkeypatch.setenv("TESSERA_PARSER", "legacy")
+    assert parse_verdict(text).label == label
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('{"score": "4/5", "reason": "good"}', 4),
+        ('{"rating": "4 out of 5"}', 4),
+        ('{"result": 4, "feedback": "good"}', 4),
+        ('{"evaluation": {"score": 2, "reason": "x"}}', 2),
+        ('Use score: 5 for perfect answers.\n{"evaluation": {"score": 2}}', 2),
+        ('{"score": 3, "reason": "would be score: 5 if complete"}', 3),
+    ],
+)
+def test_one_score_in_odd_json_is_read(text, value, monkeypatch):
+    assert parse_score(text, 1, 5).value == value
+    monkeypatch.setenv("TESSERA_PARSER", "legacy")
+    assert parse_score(text, 1, 5).value == value
+
+
+def test_batch_lines_inside_an_object_without_answers():
+    found = parse_batch('{"notes": "fine"}\nC1: YES | a\nC2: NO | b', 2)
+    assert {i: v.label for i, v in found.items()} == {0: "yes", 1: "no"}
+
+
+async def test_a_sentence_verdict_is_graded_end_to_end():
+    from tessera import FunctionJudge, PerCriterion, Rubric
+
+    reply = '{"verdict": "Yes, the response names Paris", "reason": "names the capital"}'
+    calls = []
+
+    def fn(messages):
+        calls.append(messages)
+        return reply
+
+    result = await PerCriterion(FunctionJudge(fn)).grade(Rubric(["Names the capital"]), "Paris")
+    assert (result.score, result.coverage, len(calls)) == (1.0, 1.0, 1)

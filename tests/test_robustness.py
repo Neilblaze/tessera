@@ -26,7 +26,7 @@ async def test_a_judge_that_throws_fails_only_its_sample():
     samples = [Sample(id="a", response="hi"), Sample(id="b", response="boom")]
     report = await evaluate(samples, PerCriterion(FunctionJudge(fn)), rubric=RUBRIC)
     assert [s.score for s in report.samples] == [1.0, None]
-    assert report.samples[1].error == "IndexError: list index out of range"
+    assert report.samples[1].error == "unexpected error, IndexError: list index out of range"
     with pytest.raises(IndexError):
         await evaluate(samples, PerCriterion(FunctionJudge(fn)), rubric=RUBRIC, fail_fast=True)
 
@@ -133,3 +133,66 @@ def test_jsonl_is_replaced_whole(tmp_path, monkeypatch):
         report.to_jsonl(path)
     assert [json.loads(line)["id"] for line in path.read_text().splitlines()] == ["a", "b"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run.jsonl"]
+
+
+def test_jsonl_writes_through_links_and_shared_files(tmp_path):
+    report = Report(samples=[SampleResult(id="a", score=1.0)])
+    (tmp_path / "run1.jsonl").write_text("old\n")
+    link = tmp_path / "latest.jsonl"
+    link.symlink_to("run1.jsonl")
+    report.to_jsonl(link)
+    assert link.is_symlink()
+    assert json.loads((tmp_path / "run1.jsonl").read_text())["id"] == "a"
+    (tmp_path / "h1.jsonl").write_text("old\n")
+    os.link(tmp_path / "h1.jsonl", tmp_path / "h2.jsonl")
+    report.to_jsonl(tmp_path / "h1.jsonl")
+    assert json.loads((tmp_path / "h2.jsonl").read_text())["id"] == "a"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a fifo")
+def test_jsonl_writes_into_a_pipe(tmp_path):
+    import threading
+
+    fifo = tmp_path / "out"
+    os.mkfifo(fifo)
+    got = []
+    reader = threading.Thread(target=lambda: got.append(fifo.read_text()))
+    reader.start()
+    Report(samples=[SampleResult(id="a", score=1.0)]).to_jsonl(fifo)
+    reader.join(5)
+    assert json.loads(got[0])["id"] == "a"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out"]
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs file modes")
+def test_jsonl_in_a_folder_it_cannot_add_to(tmp_path):
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    (folder / "run.jsonl").write_text("old\n")
+    folder.chmod(0o555)
+    try:
+        Report(samples=[SampleResult(id="a", score=1.0)]).to_jsonl(folder / "run.jsonl")
+        assert json.loads((folder / "run.jsonl").read_text())["id"] == "a"
+    finally:
+        folder.chmod(0o755)
+
+
+def test_an_unexpected_error_still_fails_the_command(tmp_path, monkeypatch, capsys):
+    rubric = tmp_path / "r.yaml"
+    rubric.write_text("criteria: [Says hi]\n")
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text('{"id": "a", "response": "hi"}\n{"id": "b", "response": "boom"}\n')
+
+    def fn(messages):
+        if "boom" in messages[-1]["content"]:
+            raise IndexError("list index out of range")
+        return "verdict: YES"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec, **_: FunctionJudge(fn))
+    out = tmp_path / "out.jsonl"
+    code = main(["grade", str(rubric), "-i", str(rows), "-j", "x:y", "-o", str(out)])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "1 of 2 samples stopped on an error tessera didn't expect" in err
+    assert "'b' with IndexError: list index out of range" in err
+    assert [json.loads(line)["id"] for line in out.read_text().splitlines()] == ["a", "b"]

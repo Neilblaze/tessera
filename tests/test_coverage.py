@@ -7,7 +7,7 @@ import pytest
 from tessera import Criterion, FunctionJudge, PerCriterion, Rubric
 from tessera.cli import finite, main
 from tessera.results import CriterionResult, Verdict
-from tessera.runner import Report, Sample, evaluate, stream
+from tessera.runner import Report, Sample, SampleResult, evaluate, stream
 from tessera.scoring import sectioned_score, weighted_score
 
 
@@ -239,3 +239,40 @@ def test_finite_json():
         "b": [None, 1.0],
         "c": "x",
     }
+
+
+# a sample that failed outright had nothing graded
+
+
+def test_failed_samples_count_as_no_coverage():
+    from tessera.cli import _short_of_coverage
+
+    report = Report(
+        samples=[SampleResult(id="a", score=None, error="context overflow")],
+    )
+    assert report.mean_coverage == 0.0
+    assert _short_of_coverage(report, 0.9) == 1
+    assert _short_of_coverage(report, None) == 0
+    assert Report(samples=[]).mean_coverage is None
+
+
+def test_min_coverage_fails_a_run_with_failed_samples(tmp_path, monkeypatch, capsys):
+    from tessera.errors import ContextOverflowError
+
+    rubric = tmp_path / "r.yaml"
+    rubric.write_text("criteria: [Says hi]\n")
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text('{"id": "a", "response": "hi"}\n{"id": "b", "response": "long"}\n')
+
+    class Grader:
+        async def grade(self, rubric, response, query=None):
+            if response == "long":
+                raise ContextOverflowError("does not fit")
+            return await PerCriterion(FunctionJudge(lambda m: "verdict: YES")).grade(
+                rubric, response
+            )
+
+    monkeypatch.setattr("tessera.cli.make_grader", lambda args: Grader())
+    args = ["grade", str(rubric), "-i", str(rows), "-j", "x:y", "--min-score", "0.8"]
+    assert main(args, out=io.StringIO()) == 0
+    assert main([*args, "--min-coverage", "0.9"], out=io.StringIO()) == 1

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import statistics
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
@@ -22,6 +23,9 @@ from tessera.metrics.intervals import Interval, bootstrap_ci
 from tessera.metrics.reliability import reliability
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
+
+# starts the error of a sample whose grading raised something other than a TesseraError
+UNEXPECTED = "unexpected error, "
 
 
 class Sample(BaseModel):
@@ -77,8 +81,8 @@ class Report(BaseModel):
 
     @property
     def mean_coverage(self) -> float | None:
-        """Mean share of criteria weight that was graded, over samples with a result."""
-        found = [s.result.coverage for s in self.samples if s.result is not None]
+        """Mean share of criteria weight that was graded, 0 for a sample that failed."""
+        found = [s.result.coverage if s.result is not None else 0.0 for s in self.samples]
         return statistics.fmean(found) if found else None
 
     def require_coverage(self, min_coverage: float) -> Report:
@@ -139,18 +143,47 @@ class Report(BaseModel):
         }
 
     def to_jsonl(self, path: str | Path) -> None:
-        """Write one sample per line. The file is replaced whole, never left half written."""
+        """Write one sample per line.
+
+        A plain file is replaced whole, never left half written. A link, a device
+        like ``/dev/stdout`` or a pipe is written through, the way it always was.
+        """
+        lines = [sample.model_dump_json(exclude_none=True) + "\n" for sample in self.samples]
         target = Path(path)
+        if not _replaceable(target):
+            _write_through(target, lines)
+            return
         temp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
-            with temp.open("x", encoding="utf-8") as f:
-                for sample in self.samples:
-                    f.write(sample.model_dump_json(exclude_none=True) + "\n")
+            handle = temp.open("x", encoding="utf-8")
+        except OSError:
+            # a folder we can't add a file to, but the file itself may be writable
+            _write_through(target, lines)
+            return
+        try:
+            with handle:
+                handle.writelines(lines)
             if target.exists():
                 shutil.copymode(target, temp)
             os.replace(temp, target)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def _replaceable(target: Path) -> bool:
+    """True for a missing path or a plain file with one name, safe to swap for a new one."""
+    if target.is_symlink():
+        return False
+    try:
+        found = target.stat()
+    except FileNotFoundError:
+        return True
+    return stat.S_ISREG(found.st_mode) and found.st_nlink == 1
+
+
+def _write_through(target: Path, lines: list[str]) -> None:
+    with target.open("w", encoding="utf-8") as f:
+        f.writelines(lines)
 
 
 def load_samples(
@@ -250,7 +283,7 @@ async def _grade_one(
         # this sample and not the whole run
         if fail_fast:
             raise
-        error = f"{type(exc).__name__}: {exc}"
+        error = f"{UNEXPECTED}{type(exc).__name__}: {exc}"
         return SampleResult(id=sample.id, score=None, error=error, metadata=sample.metadata)
     found = SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
     return _require(found, min_coverage)

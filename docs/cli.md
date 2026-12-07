@@ -9,7 +9,7 @@ tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g ba
 
 Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
 
-A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
+A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, a sample that couldn't be graded at all counts as below it, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
 
 A few rubrics ship with tessera as starting points, for RAG answers, summaries, support replies, whole agent runs, refusals, instruction following and code answers.
 
@@ -19,7 +19,7 @@ tessera presets rag-answer > my-rag.yaml
 tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
 ```
 
-With `-o`, each result is written as soon as its sample is graded, so a run you stop halfway keeps what it had. When the run ends the file is rewritten in input order. In a terminal, a progress line with the running mean goes to stderr.
+With `-o`, each result is written as soon as its sample is graded, so a run you stop halfway keeps what it had. When the run ends the file is rewritten in input order, swapped in whole when it is a plain file, and written through when it is a link or something like `/dev/stdout`. In a terminal, a progress line with the running mean goes to stderr.
 
 From Python, `stream` gives you the same results as they finish.
 
@@ -40,6 +40,16 @@ tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
 ```
 
 `report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs.
+
+## Exit status
+
+| Status | When |
+| --- | --- |
+| `0` | it ran and every gate you asked for passed |
+| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse` or `--min-paired`, or `lint` found warnings, or notes with `--strict` |
+| `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
+
+Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.
 
 ## As an MCP server
 
@@ -69,6 +79,6 @@ Whoever calls these tools may be a model that has read untrusted text, so the se
 | `TESSERA_MCP_MAX_CLAIMS` | sentences per grounding check, 200 by default |
 | `TESSERA_MCP_VERBOSE_ERRORS` | `1` returns the full error text, which can include what the judge's server sent back |
 
-A spec that a call picked never gets an API key from the environment sent anywhere but that provider's own host. Errors come back as a short kind, like `judge failed`.
+A spec a call picked through `*` never gets an API key from the environment sent anywhere but that provider's own host. `TESSERA_JUDGE` and the specs you list by name follow the usual [key rules](judges.md), since you chose them. Errors come back as a short kind, like `judge failed`.
 
 `check_grounding` returns the `score`, the `unsupported` sentences, how many were `checked`, the `unchecked` ones the judge gave no readable answer for, and the `coverage`. When there were sentences but none got an answer, the score is 0 rather than 1.

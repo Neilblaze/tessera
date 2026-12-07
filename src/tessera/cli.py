@@ -20,7 +20,7 @@ from tessera.judges import FunctionJudge, Judge, decision_model, from_spec, is_d
 from tessera.lint import lint
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.runner import Report, Sample, SampleResult, evaluate, load_samples
+from tessera.runner import UNEXPECTED, Report, Sample, SampleResult, evaluate, load_samples
 from tessera.runs import compare_runs, delta, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
@@ -265,7 +265,8 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         print(json.dumps(finite(report.summary()), indent=2), file=out)
         _warn_ungraded(report)
         code = _below(report.mean if report.scored else 0.0, args.min_score)
-        return max(code, _short_of_coverage(report, args.min_coverage))
+        code = max(code, _short_of_coverage(report, args.min_coverage))
+        return max(code, _crashed(report))
 
     if needs_judge and not args.judge:
         raise TesseraError("this rubric needs a judge, pass --judge")
@@ -338,8 +339,24 @@ def _warn_ungraded(report: Report) -> None:
 def _short_of_coverage(report: Report, min_coverage: float | None) -> int:
     if min_coverage is None:
         return 0
-    low = [s for s in report.samples if s.result is not None and s.result.coverage < min_coverage]
+    # a sample that failed outright had nothing graded
+    low = [s for s in report.samples if s.result is None or s.result.coverage < min_coverage]
     return 1 if low else 0
+
+
+def _crashed(report: Report) -> int:
+    """2 when a sample hit an error tessera didn't expect, which used to stop the run."""
+    found = [s for s in report.samples if s.error and s.error.startswith(UNEXPECTED)]
+    if not found:
+        return 0
+    first = found[0]
+    detail = (first.error or "").removeprefix(UNEXPECTED)
+    print(
+        f"tessera: {len(found)} of {len(report.samples)} samples stopped on an error tessera "
+        f"didn't expect, {first.id!r} with {detail}",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def run_names(specs: Sequence[str]) -> dict[str, Path]:

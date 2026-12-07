@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -52,6 +53,7 @@ LOCAL_SERVERS = {
 JEV_CONTEXT = 32_768
 JEV_LONG_CONTEXT = 262_144
 WORKERS_AI_CONTEXT = {"clef": 65_536, "clef-flash": 24_576}
+_WORKERS_AI_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # encode_record's default max_length on the open Clef weights
 CLEF_CONTEXT = 16_384
 
@@ -256,6 +258,9 @@ def decision_model(spec: str, *, forward_keys: bool | None = None, **options: An
         return SystemOne(model, **options)
     if provider == "cloudflare":
         model = model.removeprefix("@cf/cloudflare/")
+        if "path" not in options and not _WORKERS_AI_NAME.fullmatch(model):
+            # the name goes into the request path, so it can't be allowed to steer it
+            raise ValueError(f"{model!r} is not a Workers AI model name, like clef-flash")
         if "base_url" not in options and url is None:
             account = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
             if not account:

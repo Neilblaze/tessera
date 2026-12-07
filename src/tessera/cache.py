@@ -80,6 +80,49 @@ def _warn(action: str, exc: Exception) -> None:
     warnings.warn(f"judge cache {action} failed, carrying on without it, {exc}", stacklevel=3)
 
 
+_GET = (
+    "select r.model, r.text, r.reasoning, r.finish_reason, r.prompt_tokens, "
+    "r.completion_tokens, l.text_sha, l.data "
+    "from replies r left join logprobs l on l.key = r.key where r.key = ?"
+)
+# for a read only file from before the logprobs table
+_GET_PLAIN = (
+    "select model, text, reasoning, finish_reason, prompt_tokens, completion_tokens, "
+    "null, null from replies where key = ?"
+)
+
+
+def _open(target: str) -> tuple[sqlite3.Connection, bool]:
+    """A connection with the tables in place, and whether it has the logprobs table."""
+    db = sqlite3.connect(target, check_same_thread=False, timeout=30)
+    try:
+        if target != ":memory:":
+            try:
+                # readers don't wait for writers, handy when several runs share a file
+                db.execute("pragma journal_mode=wal")
+            except sqlite3.Error:
+                pass
+        db.execute("pragma busy_timeout = 30000")
+        db.execute(_SCHEMA)
+        try:
+            db.execute(_LOGPROBS)
+            version = int(db.execute("pragma user_version").fetchone()[0])
+            if version < SCHEMA_VERSION:
+                db.execute(f"pragma user_version = {SCHEMA_VERSION}")
+            db.commit()
+        except sqlite3.Error:
+            # a file we can read but not write, its replies still count
+            db.rollback()
+        found = db.execute(
+            "select 1 from sqlite_master where type = 'table' and name = 'logprobs'"
+        ).fetchone()
+        db.execute("select key from replies limit 1").fetchall()
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db, found is not None
+
+
 class Cache:
     """A small sqlite store. ``path=None`` keeps everything in memory.
 
@@ -90,26 +133,18 @@ class Cache:
     def __init__(self, path: str | Path | None = ".tessera-cache.sqlite") -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.Lock()
-        if self.path is not None and not self.path.exists():
-            # create it private before sqlite does, with the umask's looser default
-            os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
-        self._db = sqlite3.connect(
-            str(self.path) if self.path else ":memory:", check_same_thread=False, timeout=30
-        )
-        with self._lock:
-            if self.path is not None:
-                try:
-                    # readers don't wait for writers, handy when several runs share a file
-                    self._db.execute("pragma journal_mode=wal")
-                except sqlite3.Error:
-                    pass
-            self._db.execute("pragma busy_timeout = 30000")
-            self._db.execute(_SCHEMA)
-            self._db.execute(_LOGPROBS)
-            version = int(self._db.execute("pragma user_version").fetchone()[0])
-            if version < SCHEMA_VERSION:
-                self._db.execute(f"pragma user_version = {SCHEMA_VERSION}")
-            self._db.commit()
+        on_disk = self.path is not None and str(self.path) != ":memory:"
+        if on_disk and self.path is not None and not self.path.exists():
+            try:
+                # create it private before sqlite does, with the umask's looser default
+                os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
+            except OSError:
+                pass  # sqlite says what is wrong below
+        try:
+            self._db, self._logprobs = _open(str(self.path) if on_disk else ":memory:")
+        except sqlite3.Error as exc:
+            _warn("open", exc)
+            self._db, self._logprobs = _open(":memory:")
 
     def get(self, key: str, *, logprobs: bool = False) -> Completion | None:
         """The stored reply, or None.
@@ -119,12 +154,7 @@ class Cache:
         """
         try:
             with self._lock:
-                row = self._db.execute(
-                    "select r.model, r.text, r.reasoning, r.finish_reason, r.prompt_tokens, "
-                    "r.completion_tokens, l.text_sha, l.data "
-                    "from replies r left join logprobs l on l.key = r.key where r.key = ?",
-                    (key,),
-                ).fetchone()
+                row = self._db.execute(_GET if self._logprobs else _GET_PLAIN, (key,)).fetchone()
         except sqlite3.Error as exc:
             _warn("read", exc)
             return None
@@ -165,7 +195,8 @@ class Cache:
         try:
             with self._lock:
                 self._db.execute(_PUT_REPLY, reply)
-                if logprobs or completion.top_logprobs is not None:
+                keep = logprobs or completion.top_logprobs is not None
+                if self._logprobs and keep:
                     data = None
                     if completion.top_logprobs is not None:
                         data = json.dumps(completion.top_logprobs, ensure_ascii=False)
@@ -173,7 +204,7 @@ class Cache:
                         "insert or replace into logprobs values (?, ?, ?)",
                         (key, _sha(completion.text), data),
                     )
-                else:
+                elif self._logprobs:
                     self._db.execute("delete from logprobs where key = ?", (key,))
                 self._db.commit()
         except sqlite3.Error as exc:
@@ -186,7 +217,8 @@ class Cache:
     def clear(self) -> None:
         with self._lock:
             self._db.execute("delete from replies")
-            self._db.execute("delete from logprobs")
+            if self._logprobs:
+                self._db.execute("delete from logprobs")
             self._db.commit()
 
     def close(self) -> None:

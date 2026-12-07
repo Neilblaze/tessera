@@ -130,9 +130,26 @@ def test_self_hosted_servers_keep_their_key_quietly(monkeypatch):
     assert quiet(decision_model, "laya:auto@http://gpu:8000").api_key == "laya-real"
     assert quiet(decision_model, "systemone:m@http://gpu:9000").api_key == "s1-real"
     assert decision_model("laya:auto@http://gpu:8000", forward_keys=False).api_key is None
+    # the variable guards hosted keys, your own server's key follows its @url anyway
     monkeypatch.setenv("TESSERA_FORWARD_KEYS", "0")
-    assert decision_model("systemone:m@http://gpu:9000").api_key is None
+    assert quiet(decision_model, "systemone:m@http://gpu:9000").api_key == "s1-real"
+    assert decision_model("systemone:m@http://gpu:9000", forward_keys=False).api_key is None
     assert decision_model("systemone:m").api_key == "s1-real"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
+    assert from_spec("openai:m@http://proxy:9").api_key is None
+
+
+def test_cloudflare_names_cannot_steer_the_path(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acc")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-real")
+    assert decision_model("cloudflare:clef-flash").path == "/@cf/cloudflare/clef-flash"
+    assert decision_model("cloudflare:@cf/cloudflare/clef").path == "/@cf/cloudflare/clef"
+    for name in ("../../user/tokens/verify?", "clef/x", "clef%2f..", "clef?a=1", ".."):
+        with pytest.raises(ValueError, match="not a Workers AI model name"):
+            decision_model(f"cloudflare:{name}")
+    monkeypatch.setenv("TESSERA_MCP_JUDGES", "*")
+    with pytest.raises(ValueError, match="not a Workers AI model name"):
+        pick_judge("cloudflare:../../user/tokens/verify?")
 
 
 # keys kept out of error text

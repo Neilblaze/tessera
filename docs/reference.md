@@ -124,6 +124,8 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.export.link_of
 
+::: tessera.export.try_numbers
+
 ::: tessera.export.step_evaluations
 
 ::: tessera.export.blame_evaluation

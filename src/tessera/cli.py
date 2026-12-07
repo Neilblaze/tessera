@@ -1235,7 +1235,8 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
     span_keys = tuple(args.span_key or export.SPAN_KEYS)
     records: list[dict[str, Any]] = []
     events = unlinked = valueless = 0
-    for sample in samples:
+    # the tries of a repeated id are numbered, so each keeps its own records
+    for sample, n in zip(samples, export.try_numbers(samples), strict=True):
         found = export.evaluations(
             sample,
             name=args.name,
@@ -1244,6 +1245,7 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
             reasons=not args.no_reasons,
             trace_keys=trace_keys,
             span_keys=span_keys,
+            try_number=n,
         )
         link = export.link_of(sample.metadata, trace_keys=trace_keys, span_keys=span_keys)
         if args.to == "otel":

@@ -576,18 +576,7 @@ def test_cli_export_keeps_samples_on_one_trace_apart(fmt, tmp_path):
     assert run("export", str(rows), "--to", fmt, "--no-criteria")[1] == out
 
 
-# the tries of a repeated id need run_export to pass try_number to evaluations
-needs_tries = pytest.mark.xfail(strict=True, reason="run_export does not number the tries yet")
-
-
-@pytest.mark.parametrize(
-    "fmt",
-    [
-        "otel",
-        pytest.param("langfuse", marks=needs_tries),
-        pytest.param("phoenix", marks=needs_tries),
-    ],
-)
+@pytest.mark.parametrize("fmt", ["otel", "langfuse", "phoenix"])
 def test_cli_export_keeps_repeated_ids(fmt, tmp_path, capsys):
     rows = tmp_path / "rows.jsonl"
     row = {"id": "a", "score": 1.0, "metadata": {"trace_id": TRACE}}

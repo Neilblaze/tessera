@@ -50,6 +50,23 @@ class HTTPJudge:
         self.fold_system = False
         self.system_suffix = ""
 
+    def cache_identity(self) -> dict[str, Any]:
+        """Settings besides the model name that change the answer, where not at default.
+
+        Caches fold these into their keys, so two servers that both call their model
+        ``any`` don't share replies. Keys and headers never go in.
+        """
+        from tessera.judges.spec import default_urls
+
+        found: dict[str, Any] = {}
+        if self.base_url not in default_urls():
+            found["base_url"] = self.base_url
+        if self.fold_system:
+            found["fold_system"] = True
+        if self.system_suffix:
+            found["system_suffix"] = self.system_suffix
+        return found
+
     def redact(self, text: str) -> str:
         """``text`` with this judge's key and any bearer token blanked out.
 

@@ -2,14 +2,21 @@
 
 Handy while iterating on a rubric. Change one criterion and only that one goes back
 to the model, everything else comes from the cache.
+
+The file is plain sqlite. Replies live in ``replies``, which keeps the layout it
+has always had, so older versions of tessera can share a file with newer ones.
+Token probabilities live in a side table next to it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
 import sqlite3
 import threading
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -27,37 +34,113 @@ create table if not exists replies (
     completion_tokens integer
 )
 """
+# token probabilities for a reply. text_sha ties a row to the reply it came with, so
+# a reply rewritten by a version that doesn't know this table can't pick up stale
+# ones. data is null when probabilities were asked for and the server sent none.
+_LOGPROBS = """
+create table if not exists logprobs (
+    key text primary key,
+    text_sha text not null,
+    data text
+)
+"""
+_PUT_REPLY = "insert or replace into replies values (?, ?, ?, ?, ?, ?, ?)"
+SCHEMA_VERSION = 1
+KEY_VERSIONS = (1, 2)
 
 
-def cache_key(model: str, messages: Sequence[Message], options: dict[str, Any]) -> str:
-    payload = {"model": model, "messages": list(messages), "options": options}
+def cache_key(
+    model: str,
+    messages: Sequence[Message],
+    options: dict[str, Any],
+    identity: dict[str, Any] | None = None,
+) -> str:
+    """The key for one call. ``identity`` is left out when empty, as keys used to be."""
+    payload: dict[str, Any] = {"model": model, "messages": list(messages), "options": options}
+    if identity:
+        payload["identity"] = identity
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def judge_identity(judge: Any) -> dict[str, Any]:
+    """What besides its name tells this judge's answers apart, from ``cache_identity``."""
+    found = getattr(judge, "cache_identity", None)
+    if not callable(found):
+        return {}
+    identity = found()
+    return dict(identity) if isinstance(identity, dict) else {}
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _warn(action: str, exc: Exception) -> None:
+    warnings.warn(f"judge cache {action} failed, carrying on without it, {exc}", stacklevel=3)
+
+
 class Cache:
-    """A small sqlite store. ``path=None`` keeps everything in memory."""
+    """A small sqlite store. ``path=None`` keeps everything in memory.
+
+    A cache that can't be read or written warns and acts as a miss, it never stops
+    a run. New files are readable by their owner only, they hold what you graded.
+    """
 
     def __init__(self, path: str | Path | None = ".tessera-cache.sqlite") -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.Lock()
+        if self.path is not None and not self.path.exists():
+            # create it private before sqlite does, with the umask's looser default
+            os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
         self._db = sqlite3.connect(
-            str(self.path) if self.path else ":memory:", check_same_thread=False
+            str(self.path) if self.path else ":memory:", check_same_thread=False, timeout=30
         )
         with self._lock:
+            if self.path is not None:
+                try:
+                    # readers don't wait for writers, handy when several runs share a file
+                    self._db.execute("pragma journal_mode=wal")
+                except sqlite3.Error:
+                    pass
+            self._db.execute("pragma busy_timeout = 30000")
             self._db.execute(_SCHEMA)
+            self._db.execute(_LOGPROBS)
+            version = int(self._db.execute("pragma user_version").fetchone()[0])
+            if version < SCHEMA_VERSION:
+                self._db.execute(f"pragma user_version = {SCHEMA_VERSION}")
             self._db.commit()
 
-    def get(self, key: str) -> Completion | None:
-        with self._lock:
-            row = self._db.execute(
-                "select model, text, reasoning, finish_reason, prompt_tokens, completion_tokens "
-                "from replies where key = ?",
-                (key,),
-            ).fetchone()
+    def get(self, key: str, *, logprobs: bool = False) -> Completion | None:
+        """The stored reply, or None.
+
+        With ``logprobs``, a reply stored without its token probabilities is a miss,
+        so the call is made again and the probabilities kept this time.
+        """
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "select r.model, r.text, r.reasoning, r.finish_reason, r.prompt_tokens, "
+                    "r.completion_tokens, l.text_sha, l.data "
+                    "from replies r left join logprobs l on l.key = r.key where r.key = ?",
+                    (key,),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            _warn("read", exc)
+            return None
         if row is None:
             return None
-        model, text, reasoning, finish, prompt, completion = row
+        model, text, reasoning, finish, prompt, completion, text_sha, data = row
+        known = text_sha is not None and text_sha == _sha(text)
+        if logprobs and not known:
+            return None
+        top = None
+        if known and data is not None:
+            try:
+                top = [[(str(t), float(p)) for t, p in position] for position in json.loads(data)]
+            except (ValueError, TypeError):
+                if logprobs:
+                    return None
         return Completion(
             text=text,
             reasoning=reasoning,
@@ -65,23 +148,36 @@ class Cache:
             finish_reason=finish,
             prompt_tokens=prompt,
             completion_tokens=completion,
+            top_logprobs=top,
         )
 
-    def put(self, key: str, completion: Completion) -> None:
-        with self._lock:
-            self._db.execute(
-                "insert or replace into replies values (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    key,
-                    completion.model,
-                    completion.text,
-                    completion.reasoning,
-                    completion.finish_reason,
-                    completion.prompt_tokens,
-                    completion.completion_tokens,
-                ),
-            )
-            self._db.commit()
+    def put(self, key: str, completion: Completion, *, logprobs: bool = False) -> None:
+        """Store a reply, and its token probabilities when it has them or ``logprobs``."""
+        reply = (
+            key,
+            completion.model,
+            completion.text,
+            completion.reasoning,
+            completion.finish_reason,
+            completion.prompt_tokens,
+            completion.completion_tokens,
+        )
+        try:
+            with self._lock:
+                self._db.execute(_PUT_REPLY, reply)
+                if logprobs or completion.top_logprobs is not None:
+                    data = None
+                    if completion.top_logprobs is not None:
+                        data = json.dumps(completion.top_logprobs, ensure_ascii=False)
+                    self._db.execute(
+                        "insert or replace into logprobs values (?, ?, ?)",
+                        (key, _sha(completion.text), data),
+                    )
+                else:
+                    self._db.execute("delete from logprobs where key = ?", (key,))
+                self._db.commit()
+        except sqlite3.Error as exc:
+            _warn("write", exc)
 
     def __len__(self) -> int:
         with self._lock:
@@ -90,6 +186,7 @@ class Cache:
     def clear(self) -> None:
         with self._lock:
             self._db.execute("delete from replies")
+            self._db.execute("delete from logprobs")
             self._db.commit()
 
     def close(self) -> None:
@@ -102,15 +199,29 @@ class CachedJudge:
 
     Sampled calls, with a temperature above zero, skip the cache unless
     ``cache_sampled`` is set, since getting a different answer is the point there.
+
+    Keys cover the model name, the messages, the call options, and the judge settings
+    that change its answers when they are not at their defaults, see
+    ``cache_identity`` on the HTTP judges. ``key_version=1`` leaves the settings out,
+    as keys were before 0.4, to keep hitting entries an older version wrote for a
+    judge with such settings.
     """
 
     def __init__(
-        self, judge: Judge, cache: Cache | str | Path | None = None, *, cache_sampled: bool = False
+        self,
+        judge: Judge,
+        cache: Cache | str | Path | None = None,
+        *,
+        cache_sampled: bool = False,
+        key_version: int = 2,
     ) -> None:
+        if key_version not in KEY_VERSIONS:
+            raise ValueError(f"key_version should be one of {KEY_VERSIONS}")
         self.judge = judge
         self.name = judge.name
         self.cache = cache if isinstance(cache, Cache) else Cache(cache or ".tessera-cache.sqlite")
         self.cache_sampled = cache_sampled
+        self.key_version = key_version
         self.hits = 0
         self.misses = 0
 
@@ -118,16 +229,24 @@ class CachedJudge:
     def context_window(self) -> int | None:
         return getattr(self.judge, "context_window", None)
 
+    def cache_identity(self) -> dict[str, Any]:
+        return judge_identity(self.judge)
+
+    def key(self, messages: Sequence[Message], options: dict[str, Any]) -> str:
+        identity = judge_identity(self.judge) if self.key_version >= 2 else None
+        return cache_key(self.name, messages, options, identity)
+
     async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:
         sampled = (options.get("temperature") or 0) > 0
         if sampled and not self.cache_sampled:
             return await self.judge.complete(messages, **options)
-        key = cache_key(self.name, messages, options)
-        found = self.cache.get(key)
+        key = self.key(messages, options)
+        wants = bool(options.get("logprobs"))
+        found = await asyncio.to_thread(self.cache.get, key, logprobs=wants)
         if found is not None:
             self.hits += 1
             return found
         self.misses += 1
         completion = await self.judge.complete(messages, **options)
-        self.cache.put(key, completion)
+        await asyncio.to_thread(self.cache.put, key, completion, logprobs=wants)
         return completion

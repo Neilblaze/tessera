@@ -38,6 +38,14 @@ class Ollama(HTTPJudge):
         self.think = think
         self.keep_alive = keep_alive
 
+    def cache_identity(self) -> dict[str, Any]:
+        found = super().cache_identity()
+        if self.think is not None:
+            found["think"] = self.think
+        if self.num_ctx:
+            found["num_ctx"] = self.num_ctx
+        return found
+
     @property
     def context_window(self) -> int:
         # ollama falls back to a small window when num_ctx is not set

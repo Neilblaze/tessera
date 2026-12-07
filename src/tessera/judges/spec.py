@@ -44,6 +44,12 @@ PROVIDERS: dict[str, Provider] = {
 }
 
 ALIASES = {"llama.cpp": "llamacpp", "llama-cpp": "llamacpp", "lm-studio": "lmstudio"}
+OLLAMA_URL = "http://localhost:11434"
+
+
+def default_urls() -> set[str]:
+    """Every address a spec uses when it has no ``@url``."""
+    return {p.base_url.rstrip("/") for p in PROVIDERS.values()} | {OLLAMA_URL}
 
 
 def parse_spec(spec: str) -> tuple[str, str, str | None]:

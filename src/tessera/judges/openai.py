@@ -45,6 +45,12 @@ class OpenAICompatible(HTTPJudge):
             transport=transport,
         )
 
+    def cache_identity(self) -> dict[str, Any]:
+        found = super().cache_identity()
+        if self.extra_body:
+            found["extra_body"] = self.extra_body
+        return found
+
     def build_payload(self, messages: Sequence[Message], **options: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {"model": self.model, "messages": self.shape(messages)}
         for key in (

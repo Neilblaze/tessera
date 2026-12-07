@@ -95,7 +95,9 @@ Small judges drift from the format. They wrap JSON in code fences, bold the answ
 
 ## Caching
 
-While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls.
+While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls. Token probabilities are kept too, so `Logprob`, `Guardian` and cascades give the same result from the cache as they did live.
+
+The key covers the model name, the messages and the call options, plus any judge setting that changes the answer when it isn't at its default, like an `@url` other than the default port, thinking switched on or off, or `extra_body`. Two servers that both call their model `any` don't share replies. Keys for judges at their defaults are the same as before 0.4, so old cache files keep working. `CachedJudge(..., key_version=1)` leaves the settings out entirely, as older versions did. A cache file that can't be read or written warns and acts as a miss, and several runs can share one file.
 
 ```python
 from tessera.cache import CachedJudge

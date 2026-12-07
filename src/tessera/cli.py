@@ -5,14 +5,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import math
 import sys
+import time
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from tessera import presets
+from tessera import manifest, observe, presets
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
 from tessera.graders import Batched, Decision, Grader, Holistic, Jury, PerCriterion
@@ -41,6 +43,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=argparse.SUPPRESS,
         help="print the whole traceback when something goes wrong",
+    )
+    common.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=argparse.SUPPRESS,
+        help="log retries, repairs and failures on stderr, twice to log every judge call",
+    )
+    common.add_argument(
+        "--debug",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="log everything, the same as -vv",
     )
     parser = argparse.ArgumentParser(prog="tessera", description=__doc__, parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -84,6 +99,21 @@ def build_parser() -> argparse.ArgumentParser:
         default="exclude",
         help="what a criterion the judge failed on does to the score, exclude leaves it out, "
         "fail counts it as failed, fail-critical does that only for critical ones",
+    )
+    grade.add_argument(
+        "--usage",
+        action="store_true",
+        help="count judge calls, tokens, time and cache hits, per sample in -o and in total "
+        "in the summary",
+    )
+    grade.add_argument(
+        "--manifest",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help="write a record of how the run was made, the grader, judges, fingerprints of the "
+        "rubric, prompts and input, and error counts. Next to -o as OUTPUT.manifest.json when "
+        "no path is given",
     )
     grade.add_argument(
         "--row-rubrics",
@@ -240,8 +270,11 @@ class Progress:
 async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     if args.min_coverage is not None and not 0 <= args.min_coverage <= 1:
         raise ValueError("--min-coverage is a share of the criteria weight, between 0 and 1")
+    record = _manifest_path(args)
+    started, clock = manifest.now(), time.perf_counter()
     rubric = Rubric.load(args.rubric)
     needs_judge = any(c.check is None for c in rubric.criteria)
+    usage = bool(getattr(args, "usage", False))
     if args.input:
         if needs_judge and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
@@ -256,13 +289,19 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
                 parallel=args.parallel,
                 on_result=progress,
                 min_coverage=args.min_coverage,
+                usage=usage,
             )
         finally:
             progress.close()
         if args.output:
             # rewrite in input order now that everything is in
             report.to_jsonl(args.output)
-        print(json.dumps(finite(report.summary()), indent=2), file=out)
+        summary = report.summary()
+        if usage:
+            summary["usage"] = report.usage()
+        print(json.dumps(finite(summary), indent=2), file=out)
+        if record is not None:
+            _write_manifest(record, args, grader, rubric, report, started, clock)
         _warn_ungraded(report)
         code = _below(report.mean if report.scored else 0.0, args.min_score)
         code = max(code, _short_of_coverage(report, args.min_coverage))
@@ -271,13 +310,35 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     if needs_judge and not args.judge:
         raise TesseraError("this rubric needs a judge, pass --judge")
     response = sys.stdin.read() if args.response == "-" else args.response
-    result = await make_grader(args).grade(rubric, response, query=args.query)
+    grader = make_grader(args)
+    with observe.track_usage() as counted:
+        result = await grader.grade(rubric, response, query=args.query)
     if args.json:
         print(result.model_dump_json(indent=2), file=out)
     else:
         print_result(result, out)
+    if usage:
+        line = (
+            f"usage {counted.calls} calls, {counted.prompt_tokens} prompt and "
+            f"{counted.completion_tokens} reply tokens, {counted.seconds:.2f}s"
+        )
+        for count, what in (
+            (counted.cache_hits, "from the cache"),
+            (counted.retries, "retried"),
+            (counted.repairs, "asked again"),
+            (counted.errors, "failed"),
+        ):
+            if count:
+                line += f", {count} {what}"
+        # stdout keeps to the result when it is json
+        print(line, file=sys.stderr if args.json else out)
     if args.output:
         args.output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    if record is not None:
+        found = Report(samples=[SampleResult(id="response", score=result.score, result=result)])
+        if usage:
+            found.samples[0].usage = counted
+        _write_manifest(record, args, grader, rubric, found, started, clock)
     code = _below(result.score, args.min_score)
     if args.min_coverage is not None and result.coverage < args.min_coverage:
         print(
@@ -286,6 +347,51 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         )
         code = 1
     return code
+
+
+def _manifest_path(args: argparse.Namespace) -> Path | None:
+    given = getattr(args, "manifest", None)
+    if given is None:
+        return None
+    if given:
+        return Path(given)
+    if args.output is None:
+        raise ValueError("--manifest needs a path, or -o to write it next to")
+    return manifest.sidecar(args.output)
+
+
+def _write_manifest(
+    path: Path,
+    args: argparse.Namespace,
+    grader: Grader,
+    rubric: Rubric,
+    report: Report,
+    started: str,
+    clock: float,
+) -> None:
+    options = {
+        "grader": args.grader,
+        "judges": list(args.judge or []),
+        "parallel": args.parallel,
+        "concurrency": args.concurrency,
+        "on_error": args.on_error,
+        "min_coverage": args.min_coverage,
+        "row_rubrics": args.row_rubrics,
+        "cache": str(args.cache) if args.cache else None,
+        "output": str(args.output) if args.output else None,
+    }
+    found = manifest.build(
+        grader=grader,
+        rubric=rubric,
+        rubric_source=args.rubric,
+        input_path=args.input,
+        report=report,
+        started=started,
+        finished=manifest.now(),
+        seconds=time.perf_counter() - clock,
+        options={k: v for k, v in options.items() if v is not None},
+    )
+    manifest.write(path, finite(found))
 
 
 def finite(value: Any) -> Any:
@@ -478,8 +584,38 @@ def run_presets(args: argparse.Namespace, out: TextIO) -> int:
     return 0
 
 
+def _start_logging(args: argparse.Namespace) -> logging.Handler | None:
+    """A stderr handler on the tessera logger for -v and --debug, None without them."""
+    verbose = getattr(args, "verbose", 0) or 0
+    if getattr(args, "debug", False):
+        verbose = 2
+    if not verbose:
+        return None
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(name)s %(levelname)s: %(message)s"))
+    found = logging.getLogger("tessera")
+    found.addHandler(handler)
+    found.setLevel(logging.INFO if verbose == 1 else logging.DEBUG)
+    return handler
+
+
+def _stop_logging(handler: logging.Handler | None) -> None:
+    if handler is not None:
+        found = logging.getLogger("tessera")
+        found.removeHandler(handler)
+        found.setLevel(logging.NOTSET)
+
+
 def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     args = build_parser().parse_args(argv)
+    handler = _start_logging(args)
+    try:
+        return _run(args, out)
+    finally:
+        _stop_logging(handler)
+
+
+def _run(args: argparse.Namespace, out: TextIO | None) -> int:
     stream = out or sys.stdout
     try:
         if args.command == "validate":

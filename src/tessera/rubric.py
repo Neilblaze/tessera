@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -192,6 +193,16 @@ class Rubric(BaseModel):
 
             return cls.from_yaml(presets.text(path))
         return loading.build_rubric(loading.read_file(path), cls)
+
+    def fingerprint(self) -> str:
+        """sha256 of the criteria and section weights, the parts that change a grade.
+
+        Two rubrics with the same fingerprint grade alike. The name and description
+        are left out, and a Python function check counts by its name.
+        """
+        data = self.model_dump(mode="json", exclude={"name", "description"})
+        blob = json.dumps(data, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
         custom = [c.id for c in self.criteria if c.check is not None and c.check.type == "function"]

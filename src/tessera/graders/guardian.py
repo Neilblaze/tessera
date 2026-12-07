@@ -251,7 +251,7 @@ class Guardian(Grader):
         completion: Completion | None = None
         for attempt in range(1, self.retries + 2):
             try:
-                completion = await self.judge.complete(
+                completion = await self.call_judge(
                     messages,
                     temperature=0.0,
                     max_tokens=self.max_tokens,

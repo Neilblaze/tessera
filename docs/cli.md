@@ -39,6 +39,8 @@ tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o new.jsonl
 tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
 ```
 
+`--usage` adds the judge calls, tokens and time each sample took to its result and the totals to the summary, `--manifest` writes a record of how the run was made next to `-o`, and `-v` logs retries, repairs and failures on stderr. [Seeing what a run did](observability.md) has the details.
+
 `report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs.
 
 ## Exit status

@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from tessera import observe
 from tessera.judges.base import Completion, Judge, Message
 
 _SCHEMA = """
@@ -45,6 +46,7 @@ create table if not exists logprobs (
 )
 """
 _PUT_REPLY = "insert or replace into replies values (?, ?, ?, ?, ?, ?, ?)"
+_log = observe.get_logger("cache")
 SCHEMA_VERSION = 1
 KEY_VERSIONS = (1, 2)
 
@@ -277,8 +279,11 @@ class CachedJudge:
         found = await asyncio.to_thread(self.cache.get, key, logprobs=wants)
         if found is not None:
             self.hits += 1
+            observe.note_cache_hit()
+            _log.debug("hit for %s, key %s", self.name, key[:12])
             return found
         self.misses += 1
+        _log.debug("miss for %s, key %s", self.name, key[:12])
         completion = await self.judge.complete(messages, **options)
         await asyncio.to_thread(self.cache.put, key, completion, logprobs=wants)
         return completion

@@ -2,6 +2,27 @@
 
 Notable changes per release. Dates are when the tag went up.
 
+## Unreleased
+
+Everything here is off until you ask for it. Rubrics, result files, cache files, CLI
+flags and judge specs from 0.4.0 work as they did.
+
+### Seeing what a run did
+
+- Tessera logs under the `tessera` logger: HTTP retries, repair prompts, fallbacks,
+  criteria the judge failed on and samples that couldn't be graded. It prints nothing
+  unless your application sets up logging. `tessera -v` logs to stderr, and `-vv` or
+  `--debug` logs every judge call too.
+- `evaluate(..., usage=True)` and `tessera grade --usage` count the judge calls,
+  tokens, time, retries, repairs and cache hits per sample and per model.
+  `Report.usage()` adds them up, and `tessera.observe.track_usage()` counts the
+  calls made inside a block.
+- `tessera grade --manifest` writes a record of how the run was made next to its
+  results: versions, grader settings, judges by scheme and host, fingerprints of
+  the rubric, prompts and input, the git commit, timing and errors by kind. It
+  holds no keys. `tessera.manifest.build()` makes one in code.
+- `Rubric.fingerprint()`, a hash of the criteria and section weights.
+
 ## 0.4.0 (2026-12-07)
 
 Decision models, and a pass over the places where a judge that failed, a reply in an

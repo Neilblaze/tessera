@@ -1,0 +1,294 @@
+"""A record of how a run was made, kept next to its results.
+
+Two runs can only be compared when they were graded the same way. The manifest
+says what that way was: tessera's version, the grader and its settings, which
+judges it called and where, fingerprints of the rubric, the prompt templates and
+the input file, the git commit of the folder the run started in, timing, and what
+went wrong how often. It never holds API keys, headers or the text that was graded,
+and judge addresses are cut down to their scheme and host.
+
+``tessera grade --manifest`` writes one, :func:`build` makes one in code.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import sys
+from collections import Counter
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from tessera.graders.base import Grader
+    from tessera.rubric import Rubric
+    from tessera.runner import Report
+
+FORMAT = 1
+# modules whose upper case constants hold prompt templates, or text that goes into one
+_TEMPLATES = (
+    "tessera.prompts",
+    "tessera.pairwise",
+    "tessera.grounding",
+    "tessera.mqm",
+    "tessera.graders.guardian",
+    "tessera.agents.steps",
+    "tessera.agents.blame",
+    "tessera.agents.mast",
+)
+
+
+def now() -> str:
+    """The time in UTC, as the manifest writes it."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def prompts_fingerprint() -> str:
+    """sha256 over every prompt template tessera ships, so a template change shows."""
+    import importlib
+
+    found: list[tuple[str, str]] = []
+    for name in _TEMPLATES:
+        module = importlib.import_module(name)
+        for key, value in vars(module).items():
+            if not key.isupper():
+                continue
+            # sets are left out, their order changes from one process to the next
+            if isinstance(value, str):
+                found.append((f"{name}.{key}", value))
+            elif isinstance(value, (tuple, dict)):
+                found.append((f"{name}.{key}", repr(value)))
+    return _sha(json.dumps(sorted(found), ensure_ascii=False).encode("utf-8"))
+
+
+def file_fingerprint(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def endpoint(url: str | None) -> str | None:
+    """Scheme, host and port of ``url``, nothing that could hold a secret."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.hostname:
+        return None
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname}{port}"
+
+
+def describe_judge(judge: Any) -> dict[str, Any]:
+    """What kind of judge, which model and where, never keys or headers."""
+    from tessera.cache import CachedJudge, judge_identity
+
+    if isinstance(judge, CachedJudge):
+        inner = describe_judge(judge.judge)
+        inner["cache"] = {
+            "hits": judge.hits,
+            "misses": judge.misses,
+            "key_version": judge.key_version,
+        }
+        return inner
+    out: dict[str, Any] = {"type": type(judge).__name__, "name": getattr(judge, "name", None)}
+    model = getattr(judge, "model", None)
+    if model and model != out["name"]:
+        out["model"] = model
+    where = endpoint(getattr(judge, "base_url", None))
+    if where:
+        out["endpoint"] = where
+    settings = {k: v for k, v in judge_identity(judge).items() if k != "base_url"}
+    if settings:
+        out["settings"] = settings
+    window = getattr(judge, "context_window", None)
+    if isinstance(window, int):
+        out["context_window"] = window
+    return out
+
+
+def describe_grader(grader: Grader) -> dict[str, Any]:
+    """The grader's class and the settings that change what it does."""
+    out: dict[str, Any] = {"type": type(grader).__name__}
+    for name in (
+        "concurrency",
+        "temperature",
+        "max_tokens",
+        "context_window",
+        "retries",
+        "on_error",
+        "fit",
+        "method",
+        "weights",
+        "thresholds",
+        "rounds",
+        "stop_early",
+        "max_criteria",
+        "top_logprobs",
+        "quorum",
+        "timeout",
+        "confidence",
+        "panels",
+    ):
+        value = getattr(grader, name, None)
+        if value is not None:
+            out[name] = value
+    members = next(
+        (getattr(grader, n) for n in ("jurors", "stages", "debaters") if hasattr(grader, n)),
+        None,
+    )
+    if members is not None:
+        out["members"] = [describe_grader(m) for m in members]
+    else:
+        out["judge"] = describe_judge(grader.judge)
+    return out
+
+
+def git_state(start: str | Path | None = None) -> dict[str, str] | None:
+    """The commit and branch of the repository around ``start``, read from ``.git``.
+
+    Reads the files, it doesn't run git, so there's no telling whether the tree has
+    uncommitted changes. None outside a repository.
+    """
+    here = Path(start or Path.cwd()).resolve()
+    for folder in (here, *here.parents):
+        dot = folder / ".git"
+        if dot.is_file():
+            # a worktree or submodule points at its real git folder
+            text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            dot = (folder / text.removeprefix("gitdir:").strip()).resolve()
+        if dot.is_dir():
+            return _read_head(dot)
+    return None
+
+
+def _read_head(git: Path) -> dict[str, str] | None:
+    try:
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not head.startswith("ref:"):
+        return {"commit": head}
+    ref = head.removeprefix("ref:").strip()
+    out = {"branch": ref.removeprefix("refs/heads/")}
+    # a worktree keeps its refs in the main repository
+    common = git
+    if (git / "commondir").is_file():
+        common = (git / (git / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    for root in (git, common):
+        loose = root / ref
+        if loose.is_file():
+            out["commit"] = loose.read_text(encoding="utf-8").strip()
+            return out
+        packed = root / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8").splitlines():
+                sha, _, name = line.partition(" ")
+                if name.strip() == ref:
+                    out["commit"] = sha
+                    return out
+    return out
+
+
+def _kind(error: str) -> str:
+    return error.split(", ", 1)[0][:80]
+
+
+def outcomes(report: Report) -> dict[str, Any]:
+    """How the samples came out, with errors counted by kind."""
+    samples = Counter(_kind(s.error) for s in report.samples if s.error)
+    criteria = Counter(
+        _kind(r.error)
+        for s in report.samples
+        if s.result is not None
+        for r in s.result.criteria
+        if r.error
+    )
+    out: dict[str, Any] = {
+        "samples": len(report.samples),
+        "graded": len(report.scored),
+        "failed": len(report.failed),
+        "incomplete": len(report.incomplete),
+    }
+    if samples:
+        out["sample_errors"] = dict(samples.most_common())
+    if criteria:
+        out["criterion_errors"] = dict(criteria.most_common())
+    return out
+
+
+def build(
+    *,
+    grader: Grader | None = None,
+    rubric: Rubric | None = None,
+    rubric_source: str | None = None,
+    input_path: str | Path | None = None,
+    report: Report | None = None,
+    started: str | None = None,
+    finished: str | None = None,
+    seconds: float | None = None,
+    options: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A manifest for a run, every part optional."""
+    from tessera import __version__
+
+    out: dict[str, Any] = {
+        "format": FORMAT,
+        "tessera": __version__,
+        "python": platform.python_version(),
+        "platform": sys.platform,
+    }
+    if started:
+        out["started"] = started
+    if finished:
+        out["finished"] = finished
+    if seconds is not None:
+        out["seconds"] = round(seconds, 3)
+    if options:
+        out["options"] = dict(options)
+    if grader is not None:
+        out["grader"] = describe_grader(grader)
+    if rubric is not None:
+        out["rubric"] = {"fingerprint": rubric.fingerprint(), "criteria": len(rubric.criteria)}
+        if rubric_source:
+            out["rubric"]["source"] = rubric_source
+    out["prompts"] = prompts_fingerprint()
+    if input_path is not None:
+        out["input"] = {"path": str(input_path), "sha256": file_fingerprint(input_path)}
+    git = git_state()
+    if git:
+        out["git"] = git
+    if report is not None:
+        out["results"] = outcomes(report)
+        usage = report.usage()
+        if usage is not None:
+            out["usage"] = usage
+    return out
+
+
+def write(path: str | Path, manifest: Mapping[str, Any]) -> None:
+    Path(path).write_text(json.dumps(manifest, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def read(path: str | Path) -> dict[str, Any]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a manifest")
+    return data
+
+
+def sidecar(results: str | Path) -> Path:
+    """Where the manifest for a results file goes, ``runs/a.jsonl.manifest.json``."""
+    target = Path(results)
+    return target.with_name(target.name + ".manifest.json")

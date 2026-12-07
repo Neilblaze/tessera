@@ -17,15 +17,19 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from tessera import observe
 from tessera.errors import TesseraError
 from tessera.graders.base import Grader
 from tessera.metrics.intervals import Interval, bootstrap_ci
 from tessera.metrics.reliability import reliability
+from tessera.observe import Usage
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
 
 # starts the error of a sample whose grading raised something other than a TesseraError
 UNEXPECTED = "unexpected error, "
+
+_log = observe.get_logger("runner")
 
 
 class Sample(BaseModel):
@@ -44,6 +48,8 @@ class SampleResult(BaseModel):
     result: GradeResult | None = None
     error: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # judge calls and tokens spent on this sample, when the run counted them
+    usage: Usage | None = None
 
 
 class Report(BaseModel):
@@ -119,6 +125,14 @@ class Report(BaseModel):
             ok = sample.score is not None and sample.score >= threshold
             groups.setdefault(str(sample.metadata[key]), []).append(ok)
         return reliability(groups, ks)
+
+    def usage(self) -> dict[str, Any] | None:
+        """Judge calls, tokens, time and cache hits over the run, and per model.
+
+        Needs a run made with ``usage=True``, None otherwise. ``sample_seconds_p50``
+        and ``sample_seconds_p95`` are percentiles of the judge time per sample.
+        """
+        return observe.summarise(s.usage for s in self.samples)
 
     def ci(self, level: float = 0.95) -> Interval:
         """Bootstrap interval for the mean score."""
@@ -269,6 +283,21 @@ async def _grade_one(
     rubric: Rubric | None,
     fail_fast: bool,
     min_coverage: float | None = None,
+    usage: bool = False,
+) -> SampleResult:
+    if not usage:
+        return await _graded(sample, grader, rubric, fail_fast, min_coverage)
+    with observe.track_usage() as counted:
+        found = await _graded(sample, grader, rubric, fail_fast, min_coverage)
+    return found.model_copy(update={"usage": counted})
+
+
+async def _graded(
+    sample: Sample,
+    grader: Grader,
+    rubric: Rubric | None,
+    fail_fast: bool,
+    min_coverage: float | None,
 ) -> SampleResult:
     used = sample.rubric or rubric
     assert used is not None
@@ -277,6 +306,7 @@ async def _grade_one(
     except TesseraError as exc:
         if fail_fast:
             raise
+        _log.warning("sample %r was not graded, %s", sample.id, exc)
         return SampleResult(id=sample.id, score=None, error=str(exc), metadata=sample.metadata)
     except Exception as exc:
         # anything else, a judge function that throws or a reply nobody expected, costs
@@ -284,8 +314,10 @@ async def _grade_one(
         if fail_fast:
             raise
         error = f"{UNEXPECTED}{type(exc).__name__}: {exc}"
+        _log.warning("sample %r stopped on an %s", sample.id, error, exc_info=True)
         return SampleResult(id=sample.id, score=None, error=error, metadata=sample.metadata)
     found = SampleResult(id=sample.id, score=result.score, result=result, metadata=sample.metadata)
+    _log.debug("sample %r scored %.3f, coverage %.2f", sample.id, result.score, result.coverage)
     return _require(found, min_coverage)
 
 
@@ -296,6 +328,7 @@ async def _finished(
     parallel: int,
     fail_fast: bool,
     min_coverage: float | None = None,
+    usage: bool = False,
 ) -> AsyncGenerator[tuple[int, SampleResult], None]:
     # a fixed pool of workers, so a big file doesn't turn into a big pile of waiting tasks
     queue: asyncio.Queue[tuple[int, SampleResult] | BaseException | None] = asyncio.Queue()
@@ -304,7 +337,7 @@ async def _finished(
     async def worker() -> None:
         try:
             for n, sample in order:
-                found = await _grade_one(sample, grader, rubric, fail_fast, min_coverage)
+                found = await _grade_one(sample, grader, rubric, fail_fast, min_coverage, usage)
                 await queue.put((n, found))
         except Exception as exc:
             await queue.put(exc)
@@ -336,17 +369,18 @@ async def stream(
     parallel: int = 4,
     fail_fast: bool = False,
     min_coverage: float | None = None,
+    usage: bool = False,
 ) -> AsyncGenerator[SampleResult, None]:
     """Grade samples and yield each result as soon as it is done.
 
     Results come in the order they finish, not the order they went in. Close the
     stream early, with ``contextlib.aclosing`` for example, and the samples still in
-    flight are cancelled. ``min_coverage`` works as in :func:`evaluate`.
+    flight are cancelled. ``min_coverage`` and ``usage`` work as in :func:`evaluate`.
     """
     _check_coverage(min_coverage)
     items = _prepare(samples, rubric, parallel)
     # close the inner generator here, not whenever it gets collected
-    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage)
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
     async with aclosing(running) as found:
         async for _, result in found:
             yield result
@@ -361,6 +395,7 @@ async def evaluate(
     fail_fast: bool = False,
     on_result: Callable[[SampleResult], None] | None = None,
     min_coverage: float | None = None,
+    usage: bool = False,
 ) -> Report:
     """Grade every sample with ``grader``.
 
@@ -373,11 +408,14 @@ async def evaluate(
     ``min_coverage`` is the share of a rubric's weight that has to be graded for a
     sample to count. Below it the sample keeps its result but gets no score, so it
     is left out of the mean and counted as failed. By default every sample counts.
+
+    With ``usage`` each result carries the judge calls, tokens and time its sample
+    took, and :meth:`Report.usage` adds them up.
     """
     _check_coverage(min_coverage)
     items = _prepare(samples, rubric, parallel)
     results: list[SampleResult | None] = [None] * len(items)
-    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage)
+    running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
     async with aclosing(running) as found:
         async for n, result in found:
             results[n] = result

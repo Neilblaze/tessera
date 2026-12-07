@@ -39,6 +39,7 @@ nav:
       - Decision models: decision-models.md
       - Models: models.md
       - Command line: cli.md
+      - Seeing what a run did: observability.md
   - Agents:
       - Grading agent runs: agents.md
       - Multi agent runs: multi-agent.md

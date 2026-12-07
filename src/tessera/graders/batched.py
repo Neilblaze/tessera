@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 
-from tessera import prompts
+from tessera import observe, prompts
 from tessera.criterion import Criterion
 from tessera.errors import JudgeError
 from tessera.graders.base import VERDICTS, FitPolicy, Grader
@@ -17,6 +17,8 @@ from tessera.tokens import estimate_messages, estimate_tokens
 
 # what one answer line costs, label plus verdict plus a short reason
 _TOKENS_PER_ANSWER = 40
+
+_log = observe.get_logger("grader")
 
 
 class Batched(Grader):
@@ -115,16 +117,25 @@ class Batched(Grader):
         messages = prompts.batch(chunk, response, query=query)
         parsed: dict[int, ParsedVerdict] = {}
         try:
-            completion = await self.judge.complete(
+            completion = await self.call_judge(
                 messages, temperature=self.temperature, max_tokens=self._answer_tokens(len(chunk))
             )
-        except JudgeError:
+        except JudgeError as exc:
             if self.on_error == "raise":
                 raise
             # fall back to one call per criterion, those record their own errors
+            name = self.judge.name
+            _log.warning("batch of %d failed on %s, asking one by one, %s", len(chunk), name, exc)
         else:
             answer, _ = split_reasoning(completion.text)
             parsed = parse_batch(answer, len(chunk))
+            if len(parsed) < len(chunk):
+                _log.info(
+                    "%s answered %d of %d in a batch, asking for the rest one at a time",
+                    self.judge.name,
+                    len(parsed),
+                    len(chunk),
+                )
         results: list[CriterionResult] = []
         for index, criterion in enumerate(chunk):
             verdict = parsed.get(index)

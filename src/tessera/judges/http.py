@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from tessera import observe
 from tessera.errors import ContextLengthError, JudgeError, RetryableJudgeError
 from tessera.judges.base import Message, shape_messages
 
@@ -20,6 +21,8 @@ _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 # headers whose values are secrets, kept out of error messages
 _SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "api-key", "x-api-key"})
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[\w.~+/=-]{8,}")
+
+_log = observe.get_logger("judge")
 
 
 class HTTPJudge:
@@ -152,7 +155,10 @@ class HTTPJudge:
                 )
             if attempt == self.max_retries:
                 raise error
-            await asyncio.sleep(error.retry_after or _backoff(attempt))
+            wait = error.retry_after or _backoff(attempt)
+            observe.note_retry()
+            _log.info("%s, retry %d of %d in %.1fs", error, attempt + 1, self.max_retries, wait)
+            await asyncio.sleep(wait)
         raise AssertionError("unreachable")
 
 

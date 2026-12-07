@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from typing import ClassVar, Literal, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 
-from tessera import prompts
+from tessera import observe, prompts
 from tessera._sync import run_sync
 from tessera.checks import FunctionCheck, Outcome
 from tessera.criterion import Criterion
@@ -27,6 +29,9 @@ T = TypeVar("T")
 DEFAULT_CONTEXT_WINDOW = 8192
 
 VERDICTS = {"yes": Verdict.MET, "no": Verdict.UNMET, "na": Verdict.NA}
+
+_judge_log = observe.get_logger("judge")
+_log = observe.get_logger("grader")
 
 
 class Grader(ABC):
@@ -191,13 +196,17 @@ class Grader(ABC):
         completion: Completion | None = None
         error = ""
         for attempt in range(1, self.retries + 2):
+            if attempt > 1:
+                observe.note_repair()
+                _log.info("%s, asking %s again (call %d)", error, self.judge.name, attempt)
             try:
-                completion = await self.judge.complete(
+                completion = await self.call_judge(
                     messages, temperature=self.temperature, max_tokens=tokens
                 )
             except JudgeError as exc:
                 if self.on_error == "raise":
                     raise
+                _log.warning("judge %s failed, %s", self.judge.name, exc)
                 return None, completion, attempt, f"judge failed, {exc}"
             answer, _ = split_reasoning(completion.text)
             parsed = parse(answer)
@@ -214,7 +223,36 @@ class Grader(ABC):
                 {"role": "assistant", "content": completion.text},
                 {"role": "user", "content": repair},
             ]
+        _log.warning("no answer from %s in %d calls, %s", self.judge.name, self.retries + 1, error)
         return None, completion, self.retries + 1, error
+
+    async def call_judge(self, messages: Sequence[Message], **options: Any) -> Completion:
+        """``self.judge.complete``, with the call logged and counted in the usage."""
+        name = self.judge.name
+        observe.start_call()
+        started = time.perf_counter()
+        try:
+            completion = await self.judge.complete(messages, **options)
+        except Exception as exc:
+            observe.note_error()
+            _judge_log.debug("%s failed after %.2fs, %s", name, time.perf_counter() - started, exc)
+            raise
+        elapsed = time.perf_counter() - started
+        cached = observe.was_cached()
+        observe.note_call(
+            name, elapsed, completion.prompt_tokens, completion.completion_tokens, cached=cached
+        )
+        if _judge_log.isEnabledFor(logging.DEBUG):
+            where = "from the cache" if cached else f"in {elapsed:.2f}s"
+            tokens = ""
+            if completion.prompt_tokens is not None or completion.completion_tokens is not None:
+                tokens = (
+                    f", {completion.prompt_tokens or 0} prompt and "
+                    f"{completion.completion_tokens or 0} reply tokens"
+                )
+            finish = f", finished on {completion.finish_reason}" if completion.finish_reason else ""
+            _judge_log.debug("%s answered %s%s%s", name, where, tokens, finish)
+        return completion
 
 
 def run_check(criterion: Criterion, response: str) -> CriterionResult:

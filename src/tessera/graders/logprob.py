@@ -18,7 +18,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from tessera import prompts
+from tessera import observe, prompts
 from tessera.criterion import Criterion
 from tessera.errors import JudgeError
 from tessera.graders.base import VERDICTS, Grader
@@ -30,6 +30,8 @@ from tessera.results import CriterionResult, Verdict
 # uses \u2581 for the space
 _MARKERS = str.maketrans({"\u0120": " ", "\u010a": "\n", "\u2581": " "})
 _JUNK = set(" \t\n*`\"'.:-_#>")
+
+_log = observe.get_logger("grader")
 
 
 def clean_token(token: str) -> str:
@@ -101,7 +103,7 @@ class Logprob(Grader):
     ) -> CriterionResult:
         messages = prompts.one_word(criterion, response, query=query)
         try:
-            completion = await self.judge.complete(
+            completion = await self.call_judge(
                 messages,
                 temperature=0.0,
                 max_tokens=4,
@@ -111,11 +113,13 @@ class Logprob(Grader):
         except JudgeError as exc:
             if self.on_error == "raise":
                 raise
+            _log.warning("judge %s failed, %s", self.judge.name, exc)
             return CriterionResult.failure(criterion, f"judge failed, {exc}")
         result = self.from_completion(criterion, completion)
         if result is not None:
             return result
         # no usable probabilities, ask the normal way instead
+        _log.info("no usable token probabilities from %s, asking for a verdict", self.judge.name)
         return await self.judge_one(criterion, response, query)
 
     def from_completion(

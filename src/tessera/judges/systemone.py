@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from tessera import observe
 from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message
 from tessera.judges.http import HTTPJudge
@@ -165,12 +166,18 @@ class SystemOne(HTTPJudge):
         if self.cache is not None:
             hit = self.cache.get(key)
             if hit is not None:
+                observe.note_call(self.name, 0.0, cached=True)
                 return read_reply(json.loads(hit.text), questions, latency_ms=0.0)
         started = time.perf_counter()
-        data = await self._post(self.path, payload)
-        elapsed = (time.perf_counter() - started) * 1000
-        data = unwrap(data)
-        answers = read_reply(data, questions, latency_ms=elapsed)
+        try:
+            data = await self._post(self.path, payload)
+            elapsed = (time.perf_counter() - started) * 1000
+            data = unwrap(data)
+            answers = read_reply(data, questions, latency_ms=elapsed)
+        except Exception:
+            observe.note_error()
+            raise
+        observe.note_call(self.name, elapsed / 1000)
         if self.cache is not None:
             self.cache.put(key, Completion(text=json.dumps(data), model=answers.model))
         return answers

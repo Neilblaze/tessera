@@ -28,7 +28,7 @@ from tessera import tokens
 if TYPE_CHECKING:
     from tessera.graders.base import Grader
     from tessera.rubric import Rubric
-    from tessera.runner import Report
+    from tessera.runner import Report, Tally
 
 FORMAT = 1
 # modules whose upper case constants hold prompt templates, or text that goes into one
@@ -243,7 +243,7 @@ def build(
     rubric: Rubric | None = None,
     rubric_source: str | None = None,
     input_path: str | Path | None = None,
-    report: Report | None = None,
+    report: Report | Tally | None = None,
     started: str | None = None,
     finished: str | None = None,
     seconds: float | None = None,
@@ -280,7 +280,8 @@ def build(
     if git:
         out["git"] = git
     if report is not None:
-        out["results"] = outcomes(report)
+        # a tally from a streamed run counts the same things as it goes
+        out["results"] = report.outcomes() if hasattr(report, "outcomes") else outcomes(report)
         usage = report.usage()
         if usage is not None:
             out["usage"] = usage

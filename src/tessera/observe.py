@@ -197,12 +197,18 @@ def summarise(found: Iterable[Usage | None]) -> dict[str, Any] | None:
     total = Usage()
     for usage in counted:
         total.merge(usage)
-    per_sample = sorted(u.seconds for u in counted)
+    return summary_of(total, [u.seconds for u in counted])
+
+
+def summary_of(total: Usage, seconds: list[float]) -> dict[str, Any]:
+    """What :func:`summarise` gives, from usage already added up and the judge time
+    of each sample."""
+    per_sample = sorted(seconds)
     out: dict[str, Any] = total.model_dump(exclude={"models"})
-    out["samples"] = len(counted)
+    out["samples"] = len(per_sample)
     out["cache_hit_rate"] = total.cache_hit_rate
-    out["sample_seconds_p50"] = round(statistics.median(per_sample), 4)
-    out["sample_seconds_p95"] = round(_percentile(per_sample, 0.95), 4)
+    out["sample_seconds_p50"] = round(statistics.median(per_sample), 4) if per_sample else 0.0
+    out["sample_seconds_p95"] = round(_percentile(per_sample, 0.95), 4) if per_sample else 0.0
     out["models"] = {k: v.model_dump() for k, v in sorted(total.models.items())}
     return out
 

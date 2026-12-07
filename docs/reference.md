@@ -48,6 +48,14 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.runner.Report
 
+::: tessera.runner.Sample
+
+::: tessera.runner.iter_samples
+
+::: tessera.runner.load_results
+
+::: tessera.runner.Tally
+
 ::: tessera.observe.Usage
 
 ::: tessera.observe.track_usage

@@ -40,6 +40,8 @@ run = load_otel("traces/refund-4417.jsonl", turns="suffix")
 
 The task is taken from the first user message unless you set `run.task`.
 
+A file of runs grades like a file of responses. Give each row the run under `trajectory` and pass `--trajectories` to `tessera grade`, or from Python set `Sample(trajectory=...)`, or read the file with `load_samples(path, trajectory_key="trajectory")`, and `evaluate` grades those samples with a `TrajectoryGrader` around your grader.
+
 ## What the judge sees
 
 Each step is rendered on one line or a few, with its number:

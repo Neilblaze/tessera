@@ -25,12 +25,18 @@ tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j 
 
 With `-o`, each result is written as soon as its sample is graded, so a run you stop halfway keeps what it had. When the run ends the file is rewritten in input order, swapped in whole when it is a plain file, and written through when it is a link or something like `/dev/stdout`. In a terminal, a progress line with the running mean goes to stderr.
 
-From Python, `stream` gives you the same results as they finish.
+`--resume` picks a stopped run back up. It keeps the samples `-o` already has fully graded, grades the rest, and writes the file in input order as usual. A sample that failed, or that has criteria the judge never answered because the server went down, is graded again. When the run wrote a `--manifest`, a rubric that changed since is refused, since the old and new scores wouldn't mean the same thing. Without one the ids are all it goes on, so keep the input the same.
+
+`--stream` is for files too big to hold. The input is read as the graders free up, only running numbers are kept, and `-o` stays in the order samples finished. The summary has the same fields, with the interval for the mean from the normal approximation rather than the bootstrap. It works with `--resume` too.
+
+`--trajectories` grades agent runs. Rows holding a `trajectory` field, or the field named after the flag, are runs in any shape `from_any` reads, chat messages, Responses API items or a saved trajectory, and are graded step by step as in [Agents](agents.md). Other rows are graded as responses.
+
+From Python, `stream` gives you the same results as they finish, and `iter_samples` reads a file one line at a time.
 
 ```python
-from tessera.runner import load_samples, stream
+from tessera.runner import iter_samples, stream
 
-async for result in stream(load_samples("evals.jsonl"), grader, rubric=rubric):
+async for result in stream(iter_samples("evals.jsonl"), grader, rubric=rubric):
     print(result.id, result.score)
 ```
 

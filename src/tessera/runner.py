@@ -10,14 +10,16 @@ import shutil
 import stat
 import statistics
 import uuid
-from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
+from collections import Counter
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from tessera import observe
+from tessera import manifest, observe
+from tessera.agents.trajectory import Trajectory
 from tessera.errors import TesseraError
 from tessera.graders.base import Grader
 from tessera.metrics.intervals import Interval, bootstrap_ci
@@ -33,13 +35,18 @@ _log = observe.get_logger("runner")
 
 
 class Sample(BaseModel):
-    """One response to grade. ``rubric`` overrides the run wide rubric when set."""
+    """One response to grade. ``rubric`` overrides the run wide rubric when set.
+
+    A sample with a ``trajectory`` is an agent run, graded window by window with
+    :class:`~tessera.agents.TrajectoryGrader`, and ``response`` is then ignored.
+    """
 
     id: str
-    response: str
+    response: str = ""
     query: str | None = None
     rubric: Rubric | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    trajectory: Trajectory | None = None
 
 
 class SampleResult(BaseModel):
@@ -207,9 +214,38 @@ def load_samples(
     response_key: str = "response",
     query_key: str = "query",
     rubric_key: str = "rubric",
+    trajectory_key: str | None = None,
 ) -> list[Sample]:
-    """Read samples from a jsonl file. Unknown keys end up in ``metadata``."""
-    samples: list[Sample] = []
+    """Read samples from a jsonl file. Unknown keys end up in ``metadata``.
+
+    With ``trajectory_key``, a row holding that key is an agent run, in any shape
+    :func:`~tessera.agents.from_any` reads, and needs no response.
+    """
+    return list(
+        iter_samples(
+            path,
+            id_key=id_key,
+            response_key=response_key,
+            query_key=query_key,
+            rubric_key=rubric_key,
+            trajectory_key=trajectory_key,
+        )
+    )
+
+
+def iter_samples(
+    path: str | Path,
+    *,
+    id_key: str = "id",
+    response_key: str = "response",
+    query_key: str = "query",
+    rubric_key: str = "rubric",
+    trajectory_key: str | None = None,
+) -> Iterator[Sample]:
+    """:func:`load_samples` one line at a time, for files too big to hold.
+
+    The file stays open until the last sample is read or the iterator is closed.
+    """
     with Path(path).open(encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             if not line.strip():
@@ -222,8 +258,9 @@ def load_samples(
                 raise ValueError(f"{path} line {n} nests too deep to read") from exc
             if not isinstance(row, dict):
                 raise ValueError(f"{path} line {n} is not a json object")
-            samples.append(sample_from_row(row, n, id_key, response_key, query_key, rubric_key))
-    return samples
+            yield sample_from_row(
+                row, n, id_key, response_key, query_key, rubric_key, trajectory_key=trajectory_key
+            )
 
 
 def sample_from_row(
@@ -233,18 +270,56 @@ def sample_from_row(
     response_key: str = "response",
     query_key: str = "query",
     rubric_key: str = "rubric",
+    *,
+    trajectory_key: str | None = None,
 ) -> Sample:
-    if response_key not in row:
-        raise ValueError(f"row {n} has no {response_key!r} field")
+    run = row.get(trajectory_key) if trajectory_key else None
+    if run is None and response_key not in row:
+        also = f" or {trajectory_key!r}" if trajectory_key else ""
+        raise ValueError(f"row {n} has no {response_key!r}{also} field")
+    trajectory = None
+    if run is not None:
+        from tessera.agents.adapters import from_any
+
+        try:
+            trajectory = from_any(run)
+        except ValueError as exc:
+            raise ValueError(f"row {n} has a {trajectory_key!r} tessera can't read, {exc}") from exc
     rubric = row.get(rubric_key)
     used = {id_key, response_key, query_key, rubric_key}
+    if trajectory_key:
+        used.add(trajectory_key)
     return Sample(
         id=str(row.get(id_key, n)),
-        response=str(row[response_key]),
+        response=str(row.get(response_key, "")),
         query=row.get(query_key),
         rubric=Rubric.from_dict(rubric) if rubric is not None else None,
         metadata={k: v for k, v in row.items() if k not in used},
+        trajectory=trajectory,
     )
+
+
+def load_results(path: str | Path) -> dict[str, SampleResult]:
+    """Results already written to ``path`` by id, the last line for an id winning.
+
+    For picking a run up where it stopped. A last line cut short by a crash is
+    skipped, any other line that isn't a result is an error.
+    """
+    found: dict[str, SampleResult] = {}
+    with Path(path).open(encoding="utf-8") as f:
+        lines = f.readlines()
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            result = SampleResult.model_validate_json(line)
+        except ValueError as exc:
+            if n == len(lines) and not line.endswith("\n"):
+                _log.warning("%s ends in a line cut short, grading that sample again", path)
+                continue
+            raise ValueError(f"{path} line {n} is not a graded sample, {exc}") from exc
+        found[result.id] = result
+    return found
 
 
 def _require(sample: SampleResult, min_coverage: float | None) -> SampleResult:
@@ -268,13 +343,17 @@ def _prepare(
 ) -> list[Sample]:
     if parallel < 1:
         raise ValueError("parallel must be at least 1")
-    items = [
-        s if isinstance(s, Sample) else sample_from_row(s, n) for n, s in enumerate(samples, 1)
-    ]
-    for s in items:
-        if s.rubric is None and rubric is None:
-            raise ValueError(f"sample {s.id!r} has no rubric and no run wide rubric was given")
-    return items
+    return list(_checked(samples, rubric))
+
+
+def _checked(
+    samples: Iterable[Sample | Mapping[str, Any]], rubric: Rubric | None
+) -> Iterator[Sample]:
+    for n, given in enumerate(samples, 1):
+        sample = given if isinstance(given, Sample) else sample_from_row(given, n)
+        if sample.rubric is None and rubric is None:
+            raise ValueError(f"sample {sample.id!r} has no rubric and no run wide rubric was given")
+        yield sample
 
 
 async def _grade_one(
@@ -302,7 +381,12 @@ async def _graded(
     used = sample.rubric or rubric
     assert used is not None
     try:
-        result = await grader.grade(used, sample.response, query=sample.query)
+        if sample.trajectory is not None:
+            from tessera.agents.grading import TrajectoryGrader
+
+            result = await TrajectoryGrader(grader).grade(used, sample.trajectory)
+        else:
+            result = await grader.grade(used, sample.response, query=sample.query)
     except TesseraError as exc:
         if fail_fast:
             raise
@@ -322,7 +406,7 @@ async def _graded(
 
 
 async def _finished(
-    items: list[Sample],
+    items: Iterable[Sample],
     grader: Grader,
     rubric: Rubric | None,
     parallel: int,
@@ -332,7 +416,8 @@ async def _finished(
 ) -> AsyncGenerator[tuple[int, SampleResult], None]:
     # a fixed pool of workers, so a big file doesn't turn into a big pile of waiting tasks
     queue: asyncio.Queue[tuple[int, SampleResult] | BaseException | None] = asyncio.Queue()
-    order = iter(enumerate(items))
+    # workers take turns pulling from one iterator, so lazy input stays lazy
+    order = enumerate(items)
 
     async def worker() -> None:
         try:
@@ -344,7 +429,8 @@ async def _finished(
         finally:
             await queue.put(None)
 
-    workers = [asyncio.create_task(worker()) for _ in range(min(parallel, len(items)))]
+    count = min(parallel, len(items)) if isinstance(items, Sequence) else parallel
+    workers = [asyncio.create_task(worker()) for _ in range(count)]
     running = len(workers)
     try:
         while running:
@@ -376,9 +462,19 @@ async def stream(
     Results come in the order they finish, not the order they went in. Close the
     stream early, with ``contextlib.aclosing`` for example, and the samples still in
     flight are cancelled. ``min_coverage`` and ``usage`` work as in :func:`evaluate`.
+
+    A list is checked whole before anything is graded. Any other iterable, like
+    :func:`iter_samples`, is read as the graders free up, so a file too big to hold
+    can be graded, and a bad row stops the stream when it is reached.
     """
     _check_coverage(min_coverage)
-    items = _prepare(samples, rubric, parallel)
+    items: Iterable[Sample]
+    if isinstance(samples, Sequence):
+        items = _prepare(samples, rubric, parallel)
+    else:
+        if parallel < 1:
+            raise ValueError("parallel must be at least 1")
+        items = _checked(samples, rubric)
     # close the inner generator here, not whenever it gets collected
     running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
     async with aclosing(running) as found:
@@ -423,3 +519,107 @@ async def evaluate(
             if on_result is not None:
                 on_result(result)
     return Report(samples=[r for r in results if r is not None])
+
+
+class Tally:
+    """Running numbers over results seen once each, for runs too big to keep.
+
+    Gives what :meth:`Report.summary` gives, with the interval for the mean from
+    the normal approximation rather than the bootstrap, and holds no results.
+    ``min_coverage`` counts the samples graded below it in ``short``.
+    """
+
+    def __init__(self, min_coverage: float | None = None) -> None:
+        self.min_coverage = min_coverage
+        self.n = 0
+        self.graded = 0
+        self.failed = 0
+        self.incomplete = 0
+        self.critical_unknown = 0
+        self.short = 0
+        # samples that hit an error tessera didn't expect, and the first of them
+        self.unexpected = 0
+        self.first_unexpected: SampleResult | None = None
+        self.sample_errors: Counter[str] = Counter()
+        self.criterion_errors: Counter[str] = Counter()
+        self._mean = 0.0
+        self._m2 = 0.0
+        self._coverage = 0.0
+        self._usage = Usage()
+        self._seconds: list[float] = []
+
+    def add(self, result: SampleResult) -> None:
+        self.n += 1
+        found = result.result
+        coverage = found.coverage if found is not None else 0.0
+        self._coverage += coverage
+        if self.min_coverage is not None and coverage < self.min_coverage:
+            self.short += 1
+        if result.score is None:
+            self.failed += 1
+        else:
+            # welford's update, steady over long runs
+            self.graded += 1
+            step = result.score - self._mean
+            self._mean += step / self.graded
+            self._m2 += step * (result.score - self._mean)
+            if found is not None and found.coverage < 1:
+                self.incomplete += 1
+        if found is not None:
+            if found.critical_unknown:
+                self.critical_unknown += 1
+            self.criterion_errors.update(manifest._kind(r.error) for r in found.criteria if r.error)
+        if result.error:
+            self.sample_errors[manifest._kind(result.error)] += 1
+            if result.error.startswith(UNEXPECTED):
+                self.unexpected += 1
+                self.first_unexpected = self.first_unexpected or result
+        if result.usage is not None:
+            self._usage.merge(result.usage)
+            self._seconds.append(result.usage.seconds)
+
+    @property
+    def mean(self) -> float:
+        return self._mean if self.graded else math.nan
+
+    @property
+    def stdev(self) -> float:
+        return math.sqrt(self._m2 / (self.graded - 1)) if self.graded > 1 else 0.0
+
+    def summary(self) -> dict[str, Any]:
+        ci95 = None
+        if self.graded > 1:
+            half = 1.959964 * self.stdev / math.sqrt(self.graded)
+            # scores live in 0..1, the approximation doesn't know that on small runs
+            ci95 = [max(0.0, self.mean - half), min(1.0, self.mean + half)]
+        return {
+            "n": self.n,
+            "graded": self.graded,
+            "failed": self.failed,
+            "mean": self.mean,
+            "ci95": ci95,
+            "stdev": self.stdev,
+            "incomplete": self.incomplete,
+            "mean_coverage": self._coverage / self.n if self.n else None,
+            "critical_unknown": self.critical_unknown,
+        }
+
+    def outcomes(self) -> dict[str, Any]:
+        """What :func:`tessera.manifest.outcomes` gives for a report."""
+        out: dict[str, Any] = {
+            "samples": self.n,
+            "graded": self.graded,
+            "failed": self.failed,
+            "incomplete": self.incomplete,
+        }
+        if self.sample_errors:
+            out["sample_errors"] = dict(self.sample_errors.most_common())
+        if self.criterion_errors:
+            out["criterion_errors"] = dict(self.criterion_errors.most_common())
+        return out
+
+    def usage(self) -> dict[str, Any] | None:
+        """What :meth:`Report.usage` gives, None when no result had its usage counted."""
+        if not self._seconds:
+            return None
+        return observe.summary_of(self._usage, self._seconds)

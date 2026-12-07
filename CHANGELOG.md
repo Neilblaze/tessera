@@ -50,6 +50,26 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
 - `Batched(fallback="unreadable")` leaves a batch the judge failed on ungraded
   instead of asking each of its criteria again on its own.
 
+### Big and interrupted runs
+
+- `tessera grade --resume` keeps the samples `-o` already has fully graded and
+  grades the rest, then writes the file in input order. Samples that failed or
+  have criteria left ungraded are graded again. A run that wrote a manifest is
+  checked against the rubric, and a changed rubric is refused.
+- `tessera grade --stream` reads the input as it goes and keeps running numbers
+  instead of every result, for files too big to hold. `-o` keeps the order samples
+  finished in, and the interval for the mean comes from the normal approximation.
+  `runner.Tally` keeps those numbers in code.
+- `runner.iter_samples` reads a file one line at a time, and `stream()` reads any
+  iterable that isn't a list as it grades, so a bad row stops the stream when it is
+  reached. A list is still checked whole first.
+- `Sample.trajectory` holds an agent run, graded with a `TrajectoryGrader` by
+  `evaluate` and `stream`. `load_samples(..., trajectory_key="trajectory")` and
+  `tessera grade --trajectories` read runs from a file. A sample's `response` now
+  defaults to empty.
+- `runner.load_results` reads results back by id, skipping a last line a crash cut
+  short.
+
 ### Context windows
 
 - `TESSERA_TOKENS=v2`, `tessera.tokens.use_estimator("v2")` or `tessera grade

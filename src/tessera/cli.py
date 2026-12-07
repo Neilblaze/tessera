@@ -7,10 +7,13 @@ import asyncio
 import json
 import logging
 import math
+import os
+import shutil
 import sys
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, TextIO, cast
 
@@ -42,7 +45,18 @@ from tessera.lint import lint
 from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
-from tessera.runner import UNEXPECTED, Report, Sample, SampleResult, evaluate, load_samples
+from tessera.runner import (
+    UNEXPECTED,
+    Report,
+    Sample,
+    SampleResult,
+    Tally,
+    evaluate,
+    iter_samples,
+    load_results,
+    load_samples,
+    stream,
+)
 from tessera.runs import compare_runs, delta, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
@@ -187,6 +201,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="write a record of how the run was made, the grader, judges, fingerprints of the "
         "rubric, prompts and input, and error counts. Next to -o as OUTPUT.manifest.json when "
         "no path is given",
+    )
+    grade.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep the samples -o already has fully graded and grade the rest, checking the "
+        "rubric against the manifest next to it when there is one",
+    )
+    grade.add_argument(
+        "--stream",
+        action="store_true",
+        help="read --input as it goes and keep only running numbers, for files too big to hold. "
+        "-o is left in the order samples finished",
+    )
+    grade.add_argument(
+        "--trajectories",
+        nargs="?",
+        const="trajectory",
+        metavar="KEY",
+        help="rows holding KEY, trajectory by default, are agent runs to grade step by step, "
+        "as chat messages, response items or a saved trajectory",
     )
     grade.add_argument(
         "--row-rubrics",
@@ -365,26 +399,40 @@ def print_result(result: GradeResult, out: TextIO) -> None:
 
 
 class Progress:
-    """Writes each result as it lands, so a crash halfway keeps what was graded."""
+    """Writes each result as it lands, so a crash halfway keeps what was graded.
 
-    def __init__(self, total: int, path: Path | None, err: TextIO | None = None) -> None:
+    ``total`` is None when the input is read as it goes, and ``append`` adds to what
+    the file holds instead of starting it over.
+    """
+
+    def __init__(
+        self,
+        total: int | None,
+        path: Path | None,
+        err: TextIO | None = None,
+        *,
+        append: bool = False,
+    ) -> None:
         self.total = total
         self.done = 0
         self.scores: list[float] = []
+        self._sum = 0.0
         self.err = err or sys.stderr
-        self.handle = path.open("w", encoding="utf-8") if path else None
+        self.handle = path.open("a" if append else "w", encoding="utf-8") if path else None
         self.live = self.err.isatty()
 
     def __call__(self, result: SampleResult) -> None:
         self.done += 1
         if result.score is not None:
             self.scores.append(result.score)
+            self._sum += result.score
         if self.handle is not None:
             self.handle.write(result.model_dump_json(exclude_none=True) + "\n")
             self.handle.flush()
         if self.live:
-            mean = sum(self.scores) / len(self.scores) if self.scores else 0.0
-            print(f"\rgraded {self.done}/{self.total}, mean {mean:.3f}", end="", file=self.err)
+            mean = self._sum / len(self.scores) if self.scores else 0.0
+            of = f"/{self.total}" if self.total is not None else ""
+            print(f"\rgraded {self.done}{of}, mean {mean:.3f}", end="", file=self.err)
 
     def close(self) -> None:
         if self.handle is not None:
@@ -405,20 +453,28 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         if needs_judge and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
-        samples = _row_rubrics(load_samples(args.input), args.rubric, args.row_rubrics)
+        if getattr(args, "stream", False):
+            return await _grade_stream(args, out, grader, rubric, record, started, clock)
+        done = _resumed(args, rubric, record)
+        loaded = load_samples(args.input, trajectory_key=getattr(args, "trajectories", None))
+        samples = _row_rubrics(loaded, args.rubric, args.row_rubrics)
         if not args.judge:
-            judged = next(
-                (s for s in samples if s.rubric and any(c.check is None for c in s.rubric)),
-                None,
-            )
+            judged = next((s for s in samples if _needs_judge(s)), None)
             if judged is not None:
                 raise TesseraError(
                     f"row {judged.id!r} carries a rubric that needs a judge, pass --judge"
                 )
-        progress = Progress(len(samples), args.output)
+        if done:
+            ids = [s.id for s in samples]
+            if len(set(ids)) < len(ids):
+                raise TesseraError(
+                    "ids repeat in the input, --resume needs every row to have its own"
+                )
+        todo = [s for s in samples if s.id not in done]
+        progress = Progress(len(todo), args.output, append=bool(done))
         try:
             report = await evaluate(
-                samples,
+                todo,
                 grader,
                 rubric=rubric,
                 parallel=args.parallel,
@@ -428,6 +484,9 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
             )
         finally:
             progress.close()
+        if done:
+            fresh = dict(zip((s.id for s in todo), report.samples, strict=True))
+            report = Report(samples=[done.get(s.id) or fresh[s.id] for s in samples])
         if args.output:
             # rewrite in input order now that everything is in
             report.to_jsonl(args.output)
@@ -437,10 +496,12 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         print(json.dumps(finite(summary), indent=2), file=out)
         if record is not None:
             _write_manifest(record, args, grader, rubric, report, started, clock)
-        _warn_ungraded(report)
+        _warn_ungraded(len(report.failed), len(report.incomplete), len(report.samples))
         code = _below(report.mean if report.scored else 0.0, args.min_score)
         code = max(code, _short_of_coverage(report, args.min_coverage))
-        return max(code, _crashed(report))
+        unexpected = [s for s in report.samples if s.error and s.error.startswith(UNEXPECTED)]
+        first = unexpected[0] if unexpected else None
+        return max(code, _crashed(len(unexpected), len(report.samples), first))
 
     if needs_judge and not args.judge:
         raise TesseraError("this rubric needs a judge, pass --judge")
@@ -484,6 +545,171 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     return code
 
 
+def _complete(found: SampleResult) -> bool:
+    """A result to keep on --resume, a score with every criterion answered."""
+    if found.score is None:
+        return False
+    return found.result is None or all(
+        r.verdict is not Verdict.ERROR for r in found.result.criteria
+    )
+
+
+def _needs_judge(sample: Sample) -> bool:
+    return sample.rubric is not None and any(c.check is None for c in sample.rubric)
+
+
+def _resuming(args: argparse.Namespace, rubric: Rubric, record: Path | None) -> bool:
+    """True when --resume has results in -o to pick up, checked against the manifest."""
+    if not getattr(args, "resume", False):
+        return False
+    if args.output is None:
+        raise ValueError("--resume picks up the results in -o, pass -o")
+    if not args.output.exists():
+        return False
+    kept = record or manifest.sidecar(args.output)
+    if kept.exists():
+        before = manifest.read(kept).get("rubric", {}).get("fingerprint")
+        if before and before != rubric.fingerprint():
+            raise TesseraError(
+                f"the results in {args.output} were graded with another rubric, says {kept}. "
+                "Grade into a new file, or drop --resume to start over"
+            )
+    else:
+        print(
+            f"tessera: no manifest next to {args.output} to check its rubric against, "
+            "resuming on the ids alone",
+            file=sys.stderr,
+        )
+    return True
+
+
+def _resumed(
+    args: argparse.Namespace, rubric: Rubric, record: Path | None
+) -> dict[str, SampleResult]:
+    """The results ``-o`` already holds in full, with --resume."""
+    if not _resuming(args, rubric, record):
+        return {}
+    done = {k: v for k, v in load_results(args.output).items() if _complete(v)}
+    _note_kept(len(done), args.output)
+    return done
+
+
+def _note_kept(count: int, path: Path) -> None:
+    if count:
+        print(f"tessera: {count} samples in {path} are already graded", file=sys.stderr)
+
+
+def _compact(path: Path, tally: Tally) -> set[str]:
+    """Leave ``path`` holding only its fully graded results, the last line for each
+    id, and count them in ``tally``. Reads the file twice rather than holding it."""
+    last: dict[str, tuple[int, bool]] = {}
+    with path.open(encoding="utf-8") as f:
+        for n, line in enumerate(f):
+            found = _result_line(line, n, path)
+            if found is not None:
+                last[found.id] = (n, _complete(found))
+    keep = {n for n, complete in last.values() if complete}
+    temp = path.with_name(f".{path.name}.{os.getpid()}.resume.tmp")
+    try:
+        with path.open(encoding="utf-8") as f, temp.open("w", encoding="utf-8") as out:
+            for n, line in enumerate(f):
+                if n in keep:
+                    found = SampleResult.model_validate_json(line)
+                    tally.add(found)
+                    out.write(line if line.endswith("\n") else line + "\n")
+        shutil.copymode(path, temp)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return {k for k, (n, complete) in last.items() if complete}
+
+
+def _result_line(line: str, n: int, path: Path) -> SampleResult | None:
+    if not line.strip():
+        return None
+    try:
+        return SampleResult.model_validate_json(line)
+    except ValueError as exc:
+        if not line.endswith("\n"):
+            # the last line, cut short when the run stopped
+            return None
+        raise ValueError(f"{path} line {n + 1} is not a graded sample, {exc}") from exc
+
+
+async def _grade_stream(
+    args: argparse.Namespace,
+    out: TextIO,
+    grader: Grader,
+    rubric: Rubric,
+    record: Path | None,
+    started: str,
+    clock: float,
+) -> int:
+    """--stream, grading as the input is read and keeping only running numbers."""
+    usage = bool(getattr(args, "usage", False))
+    tally = Tally(args.min_coverage)
+    done: set[str] = set()
+    if _resuming(args, rubric, record):
+        # what gets graded again is appended, so drop its old line now
+        done = _compact(args.output, tally)
+        _note_kept(len(done), args.output)
+    own = 0
+
+    def rows() -> Iterator[Sample]:
+        nonlocal own
+        for sample in iter_samples(args.input, trajectory_key=getattr(args, "trajectories", None)):
+            if sample.id in done:
+                continue
+            if sample.rubric is not None:
+                if args.row_rubrics == "error":
+                    raise ValueError(
+                        f"row {sample.id!r} carries its own rubric. Pass --row-rubrics allow to "
+                        f"grade it with it, or ignore to use {args.rubric} for every row"
+                    )
+                if args.row_rubrics == "ignore":
+                    sample = sample.model_copy(update={"rubric": None})
+                else:
+                    own += 1
+            if not args.judge and _needs_judge(sample):
+                raise TesseraError(
+                    f"row {sample.id!r} carries a rubric that needs a judge, pass --judge"
+                )
+            yield sample
+
+    progress = Progress(None, args.output, append=bool(done))
+    try:
+        found = stream(
+            rows(),
+            grader,
+            rubric=rubric,
+            parallel=args.parallel,
+            min_coverage=args.min_coverage,
+            usage=usage,
+        )
+        async with aclosing(found) as results:
+            async for result in results:
+                progress(result)
+                tally.add(result)
+    finally:
+        progress.close()
+    if own and args.row_rubrics is None:
+        print(
+            f"tessera: {own} rows carried their own rubric and were graded with it, not "
+            f"{args.rubric}. --row-rubrics ignore grades every row with {args.rubric}",
+            file=sys.stderr,
+        )
+    summary = tally.summary()
+    if usage:
+        summary["usage"] = tally.usage()
+    print(json.dumps(finite(summary), indent=2), file=out)
+    if record is not None:
+        _write_manifest(record, args, grader, rubric, tally, started, clock)
+    _warn_ungraded(tally.failed, tally.incomplete, tally.n)
+    code = _below(tally.mean if tally.graded else 0.0, args.min_score)
+    code = max(code, 1 if tally.short else 0)
+    return max(code, _crashed(tally.unexpected, tally.n, tally.first_unexpected))
+
+
 def _manifest_path(args: argparse.Namespace) -> Path | None:
     given = getattr(args, "manifest", None)
     if given is None:
@@ -500,7 +726,7 @@ def _write_manifest(
     args: argparse.Namespace,
     grader: Grader,
     rubric: Rubric,
-    report: Report,
+    report: Report | Tally,
     started: str,
     clock: float,
 ) -> None:
@@ -520,6 +746,9 @@ def _write_manifest(
         "retries": args.retries,
         "refit": args.refit or None,
         "tokens": args.tokens,
+        "resume": args.resume or None,
+        "stream": args.stream or None,
+        "trajectories": args.trajectories,
         "max_in_flight": args.max_in_flight,
         "circuit_breaker": args.circuit_breaker,
         "cache": str(args.cache) if args.cache else None,
@@ -573,11 +802,10 @@ def _row_rubrics(samples: list[Sample], rubric: str, mode: str | None) -> list[S
     return samples
 
 
-def _warn_ungraded(report: Report) -> None:
-    failed, incomplete = len(report.failed), len(report.incomplete)
+def _warn_ungraded(failed: int, incomplete: int, total: int) -> None:
     parts = []
     if failed:
-        parts.append(f"{failed} of {len(report.samples)} samples were not graded")
+        parts.append(f"{failed} of {total} samples were not graded")
     if incomplete:
         parts.append(
             f"{incomplete} were scored with some criteria ungraded, --min-coverage can "
@@ -595,15 +823,13 @@ def _short_of_coverage(report: Report, min_coverage: float | None) -> int:
     return 1 if low else 0
 
 
-def _crashed(report: Report) -> int:
+def _crashed(count: int, total: int, first: SampleResult | None) -> int:
     """2 when a sample hit an error tessera didn't expect, which used to stop the run."""
-    found = [s for s in report.samples if s.error and s.error.startswith(UNEXPECTED)]
-    if not found:
+    if not count or first is None:
         return 0
-    first = found[0]
     detail = (first.error or "").removeprefix(UNEXPECTED)
     print(
-        f"tessera: {len(found)} of {len(report.samples)} samples stopped on an error tessera "
+        f"tessera: {count} of {total} samples stopped on an error tessera "
         f"didn't expect, {first.id!r} with {detail}",
         file=sys.stderr,
     )

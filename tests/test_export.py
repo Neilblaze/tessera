@@ -476,6 +476,16 @@ def test_cli_export_with_nothing_linked(fmt, tmp_path, capsys, no_network):
     assert "wrote 0" in capsys.readouterr().err
 
 
+def test_cli_export_keeps_repeated_ids(tmp_path, capsys):
+    rows = tmp_path / "rows.jsonl"
+    row = {"id": "a", "score": 1.0, "metadata": {"trace_id": TRACE}}
+    rows.write_text(json.dumps(row) + "\n" + json.dumps({**row, "score": 0.0}) + "\n")
+    code, out = run("export", str(rows), "--to", "otel", "--no-criteria")
+    assert code == 0
+    assert len(out.splitlines()) == 2
+    assert "for 2 samples" in capsys.readouterr().err
+
+
 def test_import_tessera_leaves_export_alone():
     code = "import sys, tessera; print('tessera.export' in sys.modules)"
     found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

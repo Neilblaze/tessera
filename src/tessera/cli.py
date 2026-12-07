@@ -1138,7 +1138,8 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
 
     if args.threshold is not None and not 0 <= args.threshold <= 1:
         raise ValueError("--threshold is a score, between 0 and 1")
-    samples = list(load_results(args.results).values())
+    # every row, a repeated id is another try and gets its own records
+    samples = load_report(args.results).samples
     # the results file's time, so exporting it twice gives the same records
     moment = args.results.stat().st_mtime_ns
     seconds, micros = divmod(moment // 1000, 1_000_000)

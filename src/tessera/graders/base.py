@@ -141,25 +141,34 @@ class Grader(ABC):
         truncated = False
         found: list[CriterionResult] = []
         if judged:
-            fitted, fitted_query, truncated = self.fit_inputs(judged, response, query)
-            overflows: list[ContextLengthError] = []
-            token = _OVERFLOWS.set(overflows) if self.refit else None
-            try:
-                found = await self.judge_criteria(judged, fitted, query=fitted_query)
-            finally:
-                if token is not None:
-                    _OVERFLOWS.reset(token)
-            if truncated:
-                found = [r.model_copy(update={"truncated": True}) for r in found]
-            if overflows and self.fit == "truncate":
-                sent = estimate_tokens(fitted) + estimate_tokens(fitted_query or "")
-                found, cut = await self._refit(judged, found, overflows, response, query, sent)
-                truncated = truncated or cut
+            found, truncated = await self._fit_and_judge(judged, response, query)
         by_id = {**checked, **{r.id: r for r in found}}
         results = [by_id[c.id] for c in rubric.criteria]
         return assemble(
             results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
         )
+
+    async def _fit_and_judge(
+        self, criteria: Sequence[Criterion], response: str, query: str | None = None
+    ) -> tuple[list[CriterionResult], bool]:
+        """Cut the inputs to the window and judge ``criteria``, with ``refit`` asking
+        once more when the server says the prompt was too long. Returns the results
+        and whether the response or query was cut."""
+        fitted, fitted_query, truncated = self.fit_inputs(criteria, response, query)
+        overflows: list[ContextLengthError] = []
+        token = _OVERFLOWS.set(overflows) if self.refit else None
+        try:
+            found = await self.judge_criteria(criteria, fitted, query=fitted_query)
+        finally:
+            if token is not None:
+                _OVERFLOWS.reset(token)
+        if truncated:
+            found = [r.model_copy(update={"truncated": True}) for r in found]
+        if overflows and self.fit == "truncate":
+            sent = estimate_tokens(fitted) + estimate_tokens(fitted_query or "")
+            found, cut = await self._refit(criteria, found, overflows, response, query, sent)
+            truncated = truncated or cut
+        return found, truncated
 
     async def _refit(
         self,

@@ -10,13 +10,14 @@ import shutil
 import stat
 import statistics
 import uuid
+import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from tessera import manifest, observe
 from tessera.agents.trajectory import Trajectory
@@ -38,7 +39,10 @@ class Sample(BaseModel):
     """One response to grade. ``rubric`` overrides the run wide rubric when set.
 
     A sample with a ``trajectory`` is an agent run, graded window by window with
-    :class:`~tessera.agents.TrajectoryGrader`, and ``response`` is then ignored.
+    :class:`~tessera.agents.TrajectoryGrader`, and ``response`` can then be left out.
+    ``trajectory`` takes a :class:`~tessera.agents.Trajectory`. Anything else under
+    that key, like a reference run kept in the same row, is ignored as in 0.4 with a
+    ``FutureWarning``. Read runs from rows with ``load_samples(..., trajectory_key=)``.
     """
 
     id: str
@@ -48,10 +52,33 @@ class Sample(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     trajectory: Trajectory | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _needs_something(cls, data: Any) -> Any:
+        if isinstance(data, Mapping) and "response" not in data:
+            if not isinstance(data.get("trajectory"), Trajectory):
+                raise ValueError("a sample needs a response, or a trajectory to grade instead")
+        return data
+
+    @field_validator("trajectory", mode="before")
+    @classmethod
+    def _only_runs(cls, value: Any) -> Any:
+        if value is None or isinstance(value, Trajectory):
+            return value
+        warnings.warn(
+            "Sample ignores a 'trajectory' that isn't a Trajectory, as 0.4 did. In 0.5 it "
+            "will be read as an agent run, so build one with tessera.agents.from_any, or "
+            "keep the reference run under another key",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return None
+
 
 class SampleResult(BaseModel):
     id: str
-    score: float | None
+    # left out of result lines for a sample that wasn't graded
+    score: float | None = None
     result: GradeResult | None = None
     error: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -244,7 +271,8 @@ def iter_samples(
 ) -> Iterator[Sample]:
     """:func:`load_samples` one line at a time, for files too big to hold.
 
-    The file stays open until the last sample is read or the iterator is closed.
+    Pass it to ``stream(..., lazy=True)`` to grade as it reads. The file stays open
+    until the last sample is read or the iterator is closed.
     """
     with Path(path).open(encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
@@ -456,6 +484,7 @@ async def stream(
     fail_fast: bool = False,
     min_coverage: float | None = None,
     usage: bool = False,
+    lazy: bool = False,
 ) -> AsyncGenerator[SampleResult, None]:
     """Grade samples and yield each result as soon as it is done.
 
@@ -463,18 +492,19 @@ async def stream(
     stream early, with ``contextlib.aclosing`` for example, and the samples still in
     flight are cancelled. ``min_coverage`` and ``usage`` work as in :func:`evaluate`.
 
-    A list is checked whole before anything is graded. Any other iterable, like
-    :func:`iter_samples`, is read as the graders free up, so a file too big to hold
-    can be graded, and a bad row stops the stream when it is reached.
+    Every sample is read and checked before anything is graded. With ``lazy`` they
+    are read as the graders free up instead, so a file too big to hold, from
+    :func:`iter_samples` say, can be graded, and a bad row stops the stream when it
+    is reached.
     """
     _check_coverage(min_coverage)
     items: Iterable[Sample]
-    if isinstance(samples, Sequence):
-        items = _prepare(samples, rubric, parallel)
-    else:
+    if lazy:
         if parallel < 1:
             raise ValueError("parallel must be at least 1")
         items = _checked(samples, rubric)
+    else:
+        items = _prepare(samples, rubric, parallel)
     # close the inner generator here, not whenever it gets collected
     running = _finished(items, grader, rubric, parallel, fail_fast, min_coverage, usage)
     async with aclosing(running) as found:

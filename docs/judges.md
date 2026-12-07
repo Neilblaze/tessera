@@ -95,7 +95,7 @@ tokenizer = Tokenizer.from_pretrained("Qwen/Qwen3-4B")
 use_estimator(lambda text: len(tokenizer.encode(text).ids))
 ```
 
-`refit=True` on a grader, or `--refit` on the command line, covers the times the estimate is still off. When the server says a prompt was too long, the response is cut to fit and the criteria that overflowed are asked once more, and their results are marked truncated. Most servers say how long they counted the prompt and the cut is sized by that, otherwise it halves what went out. A thinking model that ran out of tokens gets no more room on a retry than the window has left, and a repair prompt leaves out the reasoning of the reply before it when keeping it would overflow. `PerCriterion`, `Batched`, `Logprob` and `Debate` refit, and the jurors of a Jury each refit on their own. Ollama cuts a prompt that's too long without saying so, so give it a big enough `num_ctx`, which `tune` does.
+`refit=True` on a grader, or `--refit` on the command line, covers the times the estimate is still off. When the server says a prompt was too long, the response is cut to fit and the criteria that overflowed are asked once more, and their results are marked truncated. Most servers say how long they counted the prompt and the cut is sized by that, otherwise it halves what went out. A thinking model that ran out of tokens gets no more room on a retry than the window has left, and a repair prompt leaves out the reasoning of the reply before it when keeping it would overflow. `PerCriterion`, `Batched`, `Logprob` and `Debate` refit, and the jurors of a Jury and the stages of a Cascade each refit on their own. Ollama cuts a prompt that's too long without saying so, so give it a big enough `num_ctx`, which `tune` does.
 
 ## Thinking models
 

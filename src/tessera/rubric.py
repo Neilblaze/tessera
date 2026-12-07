@@ -201,6 +201,10 @@ class Rubric(BaseModel):
         are left out, and a Python function check counts by its name.
         """
         data = self.model_dump(mode="json", exclude={"name", "description"})
+        for criterion, dumped in zip(self.criteria, data["criteria"], strict=True):
+            if criterion.check is not None and criterion.check.type == "function":
+                # the function itself isn't dumped, so tell checks apart by its name
+                dumped["check"]["name"] = criterion.check.describe()
         blob = json.dumps(data, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

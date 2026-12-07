@@ -61,12 +61,14 @@ def pool(
     *,
     quorum: int | None = None,
     confidence: Share = "answered",
+    note_failed: bool = False,
 ) -> CriterionResult:
     """One result for ``criterion`` out of every juror's result.
 
     With ``quorum``, fewer answers than that leave the criterion ungraded. With
     ``confidence="all"`` the confidence is the weight that agreed over the weight of
-    every juror, so jurors that failed count against it.
+    every juror, so jurors that failed count against it. ``note_failed`` adds how
+    many jurors failed to the reason.
     """
     weights = list(weights) if weights is not None else [1.0] * len(votes)
     attempts = sum(v.attempts for v in votes)
@@ -93,7 +95,7 @@ def pool(
     voting = [(v, w) for v, w in valid if v.verdict is not Verdict.NA and v.value is not None]
     extra: dict[str, Any] = {"attempts": attempts, "truncated": truncated}
     lost = len(votes) - len(valid)
-    failed_note = f", {lost} of {len(votes)} failed" if lost else ""
+    failed_note = f", {lost} of {len(votes)} failed" if lost and note_failed else ""
 
     if not voting or na * 2 > total:
         result = CriterionResult.from_verdict(criterion, Verdict.NA, _reason(valid, Verdict.NA))
@@ -179,12 +181,6 @@ class Jury(Grader):
         if confidence not in ("answered", "all"):
             raise ValueError(f"confidence should be answered or all, got {confidence!r}")
         self.jurors = [grader_for(j, concurrency=concurrency) for j in jurors]
-        holistic = [j for j in self.jurors if not j.per_criterion]
-        if holistic:
-            raise TypeError(
-                f"{type(holistic[0]).__name__} gives one score for the whole rubric and no "
-                "verdicts to vote on, it can't sit on a jury"
-            )
         if weights is not None:
             if len(weights) != len(self.jurors):
                 raise ValueError("give one weight per juror")
@@ -213,6 +209,13 @@ class Jury(Grader):
         )
 
     def pool(self, criterion: Criterion, votes: Sequence[CriterionResult]) -> CriterionResult:
+        # the reason says how many jurors failed once any of the newer options is on
+        noted = (
+            self.quorum is not None
+            or self.timeout is not None
+            or self.confidence == "all"
+            or self.panels == "full"
+        )
         return pool(
             criterion,
             votes,
@@ -220,7 +223,17 @@ class Jury(Grader):
             self.method,
             quorum=self.quorum,
             confidence=self.confidence,
+            note_failed=noted,
         )
+
+    def _votes_on_criteria(self) -> None:
+        """Refuse a rubric when a juror has no per criterion verdicts to vote with."""
+        holistic = [j for j in self.jurors if not j.per_criterion]
+        if holistic:
+            raise TypeError(
+                f"{type(holistic[0]).__name__} gives one score for the whole rubric and no "
+                "verdicts to vote on, so a jury can't grade a rubric with it"
+            )
 
     async def _each(
         self,
@@ -232,15 +245,17 @@ class Jury(Grader):
 
         async def one(index: int, juror: Grader) -> T:
             name = f"juror {index + 1} ({juror.judge.name})"
+            if self.timeout is not None:
+                try:
+                    return await asyncio.wait_for(caught(name, juror), self.timeout)
+                except asyncio.TimeoutError:
+                    _log.warning("%s took longer than %gs", name, self.timeout)
+                    return failed(f"{name} took longer than {self.timeout:g}s")
+            return await caught(name, juror)
+
+        async def caught(name: str, juror: Grader) -> T:
             try:
-                if self.timeout is None:
-                    return await call(juror)
-                return await asyncio.wait_for(call(juror), self.timeout)
-            except asyncio.TimeoutError:
-                if self.timeout is None:
-                    raise
-                _log.warning("%s took longer than %gs", name, self.timeout)
-                return failed(f"{name} took longer than {self.timeout:g}s")
+                return await call(juror)
             except Exception as exc:
                 if self.quorum is None or self.on_error == "raise":
                     raise
@@ -261,6 +276,8 @@ class Jury(Grader):
             ]
             return assemble(results, sections=rubric.sections)
 
+        if any(c.check is None for c in rubric.criteria):
+            self._votes_on_criteria()
         # each juror fits the response to its own window
         graded = await self._each(lambda j: j.grade(rubric, response, query=query), failed)
         by_juror = [{r.id: r for r in g.criteria} for g in graded]
@@ -279,6 +296,7 @@ class Jury(Grader):
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
     ) -> list[CriterionResult]:
+        self._votes_on_criteria()
         graded = await self._each(
             lambda j: j.judge_criteria(criteria, response, query=query),
             lambda error: [CriterionResult.failure(c, error, attempts=0) for c in criteria],
@@ -351,6 +369,10 @@ class Jury(Grader):
             )
             return None, parsed[-1][1], calls, error
         value, completion = _winner(parsed, full=self.panels == "full")
+        if self.panels == "legacy" and not self._chose_panels:
+            whole, _ = _winner(parsed, full=True)
+            if whole != value:
+                warn_legacy("Jury", "took its first juror's pick, or broke a tie by juror order")
         return value, completion, calls, ""
 
 

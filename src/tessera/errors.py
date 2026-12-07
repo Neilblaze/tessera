@@ -31,6 +31,10 @@ class RetryableJudgeError(JudgeError):
         self.retry_after = retry_after
 
 
+class CircuitOpenError(JudgeError):
+    """A circuit breaker turned the call away, the server was not called."""
+
+
 class ContextOverflowError(TesseraError):
     """The prompt cannot fit in the judge's context window."""
 

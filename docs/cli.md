@@ -7,7 +7,7 @@ tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
 tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl -j llamacpp:any -g batched
 ```
 
-Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When such a rubric needs a judge and none was given, the command stops before grading anything. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
+Each line of the jsonl file needs a `response`, and may carry a `query`, an `id` and its own `rubric`. Anything else is kept as metadata. A row with its own rubric is graded with it rather than the one on the command line, and the command says so on stderr. When such a rubric needs a judge and none was given, the command stops before grading anything, or with `--stream` when it reaches that row. When the file comes from somewhere you don't control, `--row-rubrics ignore` grades every row with your rubric and `--row-rubrics error` refuses such files. `--row-rubrics allow` keeps the row rubrics without the note. Add `--cache judge.sqlite` to skip repeat calls while you tune a rubric, and `--min-score 0.8` to make the command fail in CI when the score drops.
 
 Repeat `-j` to have several judges grade together. They vote as a jury by default, `--panel cascade` asks them in order and only moves on when unsure, with `--threshold` as the confidence that's enough, and `--panel debate` lets them argue. `-g` picks how each judge is asked, `per-criterion`, `batched`, `holistic` or `logprob`.
 
@@ -31,12 +31,13 @@ With `-o`, each result is written as soon as its sample is graded, so a run you 
 
 `--trajectories` grades agent runs. Rows holding a `trajectory` field, or the field named after the flag, are runs in any shape `from_any` reads, chat messages, Responses API items or a saved trajectory, and are graded step by step as in [Agents](agents.md). Other rows are graded as responses.
 
-From Python, `stream` gives you the same results as they finish, and `iter_samples` reads a file one line at a time.
+From Python, `stream` gives you the same results as they finish, and `iter_samples` reads a file one line at a time. `stream` reads and checks every sample before grading, unless you pass `lazy=True`.
 
 ```python
 from tessera.runner import iter_samples, stream
 
-async for result in stream(iter_samples("evals.jsonl"), grader, rubric=rubric):
+samples = iter_samples("evals.jsonl")
+async for result in stream(samples, grader, rubric=rubric, lazy=True):
     print(result.id, result.score)
 ```
 

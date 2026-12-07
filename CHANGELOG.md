@@ -17,12 +17,13 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
 - `evaluate(..., usage=True)` and `tessera grade --usage` count the judge calls,
   tokens, time, retries, repairs and cache hits per sample and per model.
   `Report.usage()` adds them up, and `tessera.observe.track_usage()` counts the
-  calls made inside a block.
+  calls made inside a block, `grade_sync` in a notebook included.
 - `tessera grade --manifest` writes a record of how the run was made next to its
   results: versions, grader settings, judges by scheme and host, fingerprints of
   the rubric, prompts and input, the git commit, timing and errors by kind. It
   holds no keys. `tessera.manifest.build()` makes one in code.
-- `Rubric.fingerprint()`, a hash of the criteria and section weights.
+- `Rubric.fingerprint()`, a hash of the criteria and section weights. A Python
+  function check counts by its name.
 
 ### Command line and MCP
 
@@ -33,7 +34,9 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
   default.
 - `tessera grade` stops before grading when a row's own rubric needs a judge and
   none was given. Each such row used to fail on its own while the command exited 0.
-  Several judges with `-g holistic` are refused with a message instead of crashing.
+  Several chat judges with `-g holistic` are refused with a message instead of
+  crashing. Decision models get their own grader as before, so several of them
+  still make a jury.
 - `Holistic(run_checks=True)` runs the checks in Python and lets a critical one gate
   the score, instead of leaving every check to the judge.
 - The MCP `grade` tool takes `min_coverage`, and gives a null score with an `error`
@@ -46,7 +49,13 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
   `tessera grade --max-in-flight N` sets it for every judge.
 - `CircuitBreaker` stops calling a server for a while after several requests in a
   row failed after their retries, so an outage costs seconds rather than a timeout
-  per criterion. `tessera grade --circuit-breaker N` gives each server one.
+  per criterion. Calls already waiting for a `max_in_flight` slot or a retry stop
+  too, and one call at a time goes through to see whether the server is back. A
+  call the breaker turns away raises `CircuitOpenError`, a kind of `JudgeError`.
+  `tessera grade --circuit-breaker N` gives each server one.
+- A text generation inference server that says a prompt is too long raises
+  `ContextLengthError` with its limit and how long it counted the prompt, as other
+  servers do, so `refit` works against it. It used to be a plain `JudgeError`.
 - `Batched(fallback="unreadable")` leaves a batch the judge failed on ungraded
   instead of asking each of its criteria again on its own.
 
@@ -55,20 +64,25 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
 - `tessera grade --resume` keeps the samples `-o` already has fully graded and
   grades the rest, then writes the file in input order. Samples that failed or
   have criteria left ungraded are graded again. A run that wrote a manifest is
-  checked against the rubric, and a changed rubric is refused.
+  checked against the rubric, and a changed rubric is refused. A last line a crash
+  cut short is dropped before new results go after it.
 - `tessera grade --stream` reads the input as it goes and keeps running numbers
   instead of every result, for files too big to hold. `-o` keeps the order samples
   finished in, and the interval for the mean comes from the normal approximation.
-  `runner.Tally` keeps those numbers in code.
-- `runner.iter_samples` reads a file one line at a time, and `stream()` reads any
-  iterable that isn't a list as it grades, so a bad row stops the stream when it is
-  reached. A list is still checked whole first.
+  `runner.Tally` keeps those numbers in code. With `--resume`, ids that repeat in
+  the input are refused before `-o` is touched.
+- `runner.iter_samples` reads a file one line at a time, and `stream(...,
+  lazy=True)` reads samples as it grades, so a bad row stops the stream when it is
+  reached. Without `lazy`, every sample is still checked before anything is graded.
 - `Sample.trajectory` holds an agent run, graded with a `TrajectoryGrader` by
-  `evaluate` and `stream`. `load_samples(..., trajectory_key="trajectory")` and
-  `tessera grade --trajectories` read runs from a file. A sample's `response` now
-  defaults to empty.
+  `evaluate` and `stream`, and such a sample can leave out its `response`.
+  `load_samples(..., trajectory_key="trajectory")` and `tessera grade
+  --trajectories` read runs from a file. A `trajectory` that isn't a `Trajectory`,
+  like a reference run kept in the same row, is ignored as it was, with a
+  `FutureWarning`.
 - `runner.load_results` reads results back by id, skipping a last line a crash cut
-  short.
+  short. `SampleResult.score` defaults to None, so result lines for samples that
+  weren't graded, which leave the score out, can be read back.
 
 ### Context windows
 
@@ -80,7 +94,8 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
   becomes the default in 0.5.
 - `refit=True` on a grader, or `tessera grade --refit`, asks once more with the
   response cut to fit when the server says a prompt was too long, sized by how long
-  the server counted it. It also keeps a thinking model's retries and repair prompts
+  the server counted it. The stages of a Cascade and the jurors of a Jury refit on
+  their own. It also keeps a thinking model's retries and repair prompts
   inside the context window.
 - `ContextLengthError.prompt_tokens` is how long the server counted the prompt, when
   it said, and run manifests name the token estimator.
@@ -95,8 +110,21 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
   `FutureWarning`.
 - `load_otel` reads the collector's file exporter output with one export per line
   and the Python SDK's console output, which failed to load, and traces whose
-  timestamps are ISO strings, which raised. Messages carried by span events and
-  OpenInference spans are read, where those traces used to give an empty run.
+  timestamps are ISO strings, which raised, with any number of fractional digits
+  on Python 3.10 too. Messages carried by span events and OpenInference spans are
+  read, where those traces used to give an empty run.
+- With the default `turns`, a trace 0.4 read gives the same run as in 0.4. Span
+  events, OpenInference and OpenLLMetry spans, `agent.name`, OpenInference agent
+  names, status descriptions, `parent_id` and messages given as one JSON object are
+  read in count mode only when 0.4 found nothing in a trace or couldn't load it.
+  `turns="suffix"` always reads them, and reads OpenInference and OpenLLMetry spans
+  only where a trace has no GenAI spans of the same kind, so a call recorded twice
+  comes once.
+- A tool call id that is a number, or arguments that aren't an object, no longer
+  fail a trace. The id is kept as text and the arguments under `_value`.
+- `load_otel` on an `instrumentationLibrarySpans` export holding several traces
+  still returns one run, as 0.4 did, with a `FutureWarning`. 0.5 returns one run per
+  trace, and `turns="suffix"` does now.
 - Steps from traces keep their span and trace ids, the first reply of each model
   call its model and token counts, and steps the time their span took as
   `latency_ms`. An empty run from a trace is logged as a warning.
@@ -123,9 +151,14 @@ files, CLI flags and judge specs from 0.4.0 work as they did.
   `Jury(timeout=...)` gives each juror that many seconds. `Jury(confidence="all")`
   counts failed jurors against the confidence, so a Cascade escalates when most of
   a jury failed.
-- A Jury's reason says how many jurors failed.
-- A grader that scores the whole rubric at once, like `Holistic`, is refused as a
-  juror or cascade stage when the panel is made. It used to fail on the first grade.
+- With `quorum`, `timeout`, `confidence="all"` or `panels="full"`, a Jury's reason
+  says how many jurors failed.
+- A Jury or Cascade with a grader that scores the whole rubric at once, like
+  `Holistic`, says so when asked to grade a rubric. It used to fail with a
+  `KeyError` or a less clear `TypeError`, and it still answers agent runs and
+  pairwise picks as it did.
+- A Jury in the default mode warns when its pairwise pick, or a tie it broke by
+  juror order, would come out differently with `panels="full"`.
 
 ## 0.4.0 (2026-12-07)
 

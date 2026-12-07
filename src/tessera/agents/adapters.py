@@ -185,7 +185,7 @@ def from_responses(
             other(
                 Step(
                     role="tool",
-                    content=_output_text(item.get("output")),
+                    content=_call_output_text(item.get("output")),
                     tool_call_id=call_id,
                     name=_name_for(steps, call_id) or kind[: -len("_call_output")],
                     error=str(item.get("status")) if failed else None,
@@ -472,9 +472,16 @@ def _output_text(output: Any) -> str:
         return output or ""
     if isinstance(output, list) and all(isinstance(p, Mapping) and "type" in p for p in output):
         return text_of(output)
+    return json.dumps(output, ensure_ascii=False)
+
+
+def _call_output_text(output: Any) -> str:
+    """What a computer, shell or patch call gave back. A computer call answers with a
+    screenshot, which reads as a placeholder rather than its data url."""
     if isinstance(output, Mapping):
         kind = str(output.get("type", ""))
-        # a screenshot or a single content part, rather than a tool's own data
         if "image" in kind or "screenshot" in kind or kind in ("text", "input_text", "output_text"):
-            return text_of([output])
-    return json.dumps(output, ensure_ascii=False)
+            text = text_of([output])
+            if text:
+                return text
+    return _output_text(output)

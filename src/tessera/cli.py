@@ -340,7 +340,9 @@ def make_grader(args: argparse.Namespace) -> Grader:
     limit = _limits(args)
     graders: list[Grader] = []
     specs = args.judge or []
-    if len(specs) > 1 and not cls.per_criterion:
+    # decision models get their own grader, so only chat judges would get this one
+    chat = [s for s in specs if not is_decision_spec(s)]
+    if len(specs) > 1 and chat and not cls.per_criterion:
         raise ValueError(
             f"-g {args.grader} gives one score for the whole rubric, so several judges have "
             "nothing to vote on. Pass one judge, or another grader"
@@ -415,7 +417,8 @@ class Progress:
     ) -> None:
         self.total = total
         self.done = 0
-        self.scores: list[float] = []
+        # how many results had a score, and their sum, for the running mean
+        self.graded = 0
         self._sum = 0.0
         self.err = err or sys.stderr
         self.handle = path.open("a" if append else "w", encoding="utf-8") if path else None
@@ -424,13 +427,13 @@ class Progress:
     def __call__(self, result: SampleResult) -> None:
         self.done += 1
         if result.score is not None:
-            self.scores.append(result.score)
+            self.graded += 1
             self._sum += result.score
         if self.handle is not None:
             self.handle.write(result.model_dump_json(exclude_none=True) + "\n")
             self.handle.flush()
         if self.live:
-            mean = self._sum / len(self.scores) if self.scores else 0.0
+            mean = self._sum / self.graded if self.graded else 0.0
             of = f"/{self.total}" if self.total is not None else ""
             print(f"\rgraded {self.done}{of}, mean {mean:.3f}", end="", file=self.err)
 
@@ -471,6 +474,8 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
                     "ids repeat in the input, --resume needs every row to have its own"
                 )
         todo = [s for s in samples if s.id not in done]
+        if done:
+            _end_cleanly(args.output)
         progress = Progress(len(todo), args.output, append=bool(done))
         try:
             report = await evaluate(
@@ -594,6 +599,55 @@ def _resumed(
     return done
 
 
+def _end_cleanly(path: Path) -> None:
+    """Make ``path`` end in a whole line before results are appended to it.
+
+    A last line a crash cut short is dropped, since its sample gets graded again,
+    and a whole last line with no newline gets one.
+    """
+    with path.open("rb+") as f:
+        size = f.seek(0, os.SEEK_END)
+        if not size:
+            return
+        f.seek(size - 1)
+        if f.read(1) == b"\n":
+            return
+        # find where the last line starts, reading back a block at a time
+        start = size
+        while start > 0:
+            step = min(start, 1 << 16)
+            f.seek(start - step)
+            block = f.read(step)
+            at = block.rfind(b"\n")
+            if at >= 0:
+                start = start - step + at + 1
+                break
+            start -= step
+        f.seek(start)
+        tail = f.read()
+        try:
+            SampleResult.model_validate_json(tail)
+        except ValueError:
+            f.truncate(start)
+        else:
+            f.write(b"\n")
+
+
+def _input_ids(path: Path) -> Iterator[str]:
+    """The id of each row in ``path`` as :func:`iter_samples` gives it, read cheaply."""
+    with path.open(encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (json.JSONDecodeError, RecursionError):
+                # iter_samples says what is wrong with it when the row is reached
+                continue
+            if isinstance(row, dict):
+                yield str(row.get("id", n))
+
+
 def _note_kept(count: int, path: Path) -> None:
     if count:
         print(f"tessera: {count} samples in {path} are already graded", file=sys.stderr)
@@ -650,6 +704,14 @@ async def _grade_stream(
     tally = Tally(args.min_coverage)
     done: set[str] = set()
     if _resuming(args, rubric, record):
+        seen: set[str] = set()
+        for sample_id in _input_ids(args.input):
+            if sample_id in seen:
+                raise TesseraError(
+                    "ids repeat in the input, --resume needs every row to have its own"
+                )
+            seen.add(sample_id)
+        del seen
         # what gets graded again is appended, so drop its old line now
         done = _compact(args.output, tally)
         _note_kept(len(done), args.output)
@@ -685,6 +747,7 @@ async def _grade_stream(
             parallel=args.parallel,
             min_coverage=args.min_coverage,
             usage=usage,
+            lazy=True,
         )
         async with aclosing(found) as results:
             async for result in results:

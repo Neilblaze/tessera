@@ -28,7 +28,7 @@ Tool arguments that arrive as JSON strings are parsed. Ones that don't parse are
 
 ### From traces
 
-`load_otel` reads an OTLP JSON export, the collector's file exporter output with one export per line, and what the Python SDK's console exporter writes. A file holding several traces gives one run per trace. Messages are read from the GenAI attributes, the older indexed ones, span events, or OpenInference's `llm.input_messages`. Every step keeps the span and trace ids it came from in its metadata, the first reply of each model call its model and token counts, and steps the time their span took as `latency_ms`, which is where [swarm stats](multi-agent.md) find tokens and time.
+`load_otel` reads an OTLP JSON export, the collector's file exporter output with one export per line, and what the Python SDK's console exporter writes. A file holding several traces gives one run per trace, except an export under the older `instrumentationLibrarySpans` key, which still gives one run as it did in 0.4, with a `FutureWarning`. Messages are read from the GenAI attributes, the older indexed ones, span events, or OpenInference's `llm.input_messages`, and a call recorded by both GenAI and OpenInference spans is read once. With the default `turns`, a trace 0.4 could read gives the same run it gave then, and the newer readings fill in the traces 0.4 found nothing in. Every step keeps the span and trace ids it came from in its metadata, the first reply of each model call its model and token counts, and steps the time their span took as `latency_ms`, which is where [swarm stats](multi-agent.md) find tokens and time.
 
 Each model call repeats the conversation before it, so only its end is new. By default tessera counts user messages across the whole trace and takes the ones past the most it has seen, which loses a new user turn once a framework trims the history, the task a sub-agent was given, and tool results that only show up in the next call's input. `turns="suffix"` follows each agent's history instead and takes what was added since that agent's last call. It becomes the default in 0.5, and until then a trace the two would put together differently gets a `FutureWarning`.
 
@@ -40,7 +40,7 @@ run = load_otel("traces/refund-4417.jsonl", turns="suffix")
 
 The task is taken from the first user message unless you set `run.task`.
 
-A file of runs grades like a file of responses. Give each row the run under `trajectory` and pass `--trajectories` to `tessera grade`, or from Python set `Sample(trajectory=...)`, or read the file with `load_samples(path, trajectory_key="trajectory")`, and `evaluate` grades those samples with a `TrajectoryGrader` around your grader.
+A file of runs grades like a file of responses. Give each row the run under `trajectory` and pass `--trajectories` to `tessera grade`, or from Python set `Sample(trajectory=...)` to a `Trajectory`, from `from_any` say, or read the file with `load_samples(path, trajectory_key="trajectory")`, and `evaluate` grades those samples with a `TrajectoryGrader` around your grader.
 
 ## What the judge sees
 

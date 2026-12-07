@@ -45,3 +45,15 @@ def test_http_judge_survives_repeated_sync_calls():
     # each call makes a fresh loop, the client has to follow it
     assert grader.grade_sync(RUBRIC, "hello").score == 1.0
     assert grader.grade_sync(RUBRIC, "hello again").score == 1.0
+
+
+def test_usage_is_counted_inside_a_running_loop():
+    from tessera.observe import track_usage
+
+    # a notebook grades on a helper thread, its calls still count toward the block
+    async def cell():
+        with track_usage() as usage:
+            RUBRIC.grade_sync("hi", judge=FunctionJudge(lambda m: "verdict: YES"))
+        return usage.calls
+
+    assert asyncio.run(cell()) == 1

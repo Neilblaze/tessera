@@ -157,7 +157,7 @@ class Debate(Grader):
             )
             attempts += sum(v.attempts for v in revised)
             votes = list(revised)
-        final = pool(criterion, votes, method=self.method)
+        final = pool(criterion, votes, method=self.method, note_failed=self.panels == "full")
         return final.model_copy(update={"attempts": attempts})
 
     async def reconsider(
@@ -220,7 +220,7 @@ class Debate(Grader):
             )
             attempts += sum(v.attempts for v in revised)
             votes = list(revised)
-        final = pool(criterion, votes, method=self.method)
+        final = pool(criterion, votes, method=self.method, note_failed=self.panels == "full")
         return final.model_copy(update={"attempts": attempts})
 
     async def _revise(

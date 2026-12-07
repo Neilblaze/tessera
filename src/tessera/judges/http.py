@@ -13,7 +13,12 @@ from typing import Any
 import httpx
 
 from tessera import observe
-from tessera.errors import ContextLengthError, JudgeError, RetryableJudgeError
+from tessera.errors import (
+    CircuitOpenError,
+    ContextLengthError,
+    JudgeError,
+    RetryableJudgeError,
+)
 from tessera.judges.base import Message, shape_messages
 from tessera.judges.limits import CircuitBreaker, Limiter
 
@@ -145,34 +150,47 @@ class HTTPJudge:
         breaker = self.breaker
         if breaker is None:
             return await self._send(url, payload)
-        breaker.check(url)
+        ticket = _Ticket(breaker, url)
         try:
-            result = await self._send(url, payload)
+            result = await self._send(url, payload, ticket)
+        except CircuitOpenError:
+            # turned away before it was sent, says nothing about the server
+            raise
         except RetryableJudgeError:
             # still unreachable, or still busy, after every retry
-            breaker.failed(url)
+            breaker.failed(url, probe=ticket.probe)
             raise
         except JudgeError:
             # the server answered, it just didn't like the request
-            breaker.succeeded()
+            breaker.succeeded(probe=ticket.probe)
             raise
         except BaseException:
-            breaker.released()
+            if ticket.probe:
+                breaker.released()
             raise
-        breaker.succeeded()
+        breaker.succeeded(probe=ticket.probe)
         return result
 
-    async def _request(self, url: str, payload: dict[str, Any]) -> httpx.Response:
+    async def _request(
+        self, url: str, payload: dict[str, Any], ticket: _Ticket | None = None
+    ) -> httpx.Response:
         limiter = self.limiter()
         if limiter is None:
+            if ticket is not None:
+                ticket.again()
             return await self._http().post(url, json=payload)
         async with limiter.slot():
+            # the breaker may have opened while this call waited for the slot
+            if ticket is not None:
+                ticket.again()
             return await self._http().post(url, json=payload)
 
-    async def _send(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _send(
+        self, url: str, payload: dict[str, Any], ticket: _Ticket | None = None
+    ) -> dict[str, Any]:
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self._request(url, payload)
+                response = await self._request(url, payload, ticket)
             except httpx.TransportError as exc:
                 error = RetryableJudgeError(self.redact(f"could not reach {url}: {exc}"))
             else:
@@ -210,6 +228,21 @@ class HTTPJudge:
         raise AssertionError("unreachable")
 
 
+class _Ticket:
+    """One call's way past a circuit breaker, checked again before every request."""
+
+    def __init__(self, breaker: CircuitBreaker, url: str) -> None:
+        self.breaker = breaker
+        self.url = url
+        self.probe = breaker.check(url)
+
+    def again(self) -> None:
+        # calls that waited for a slot or a retry while the breaker opened stop here,
+        # the probe goes on
+        if not self.probe:
+            self.probe = self.breaker.check(self.url)
+
+
 def _backoff(attempt: int, base: float = 0.5, cap: float = 20.0) -> float:
     return min(cap, base * 2.0**attempt) * (0.5 + random.random() / 2)
 
@@ -230,19 +263,21 @@ def _retry_after(response: httpx.Response) -> float | None:
 
 
 # how servers say the prompt was too long, llama-server, vllm and sglang, ollama and lm studio,
-# and TypeSafe
+# TypeSafe and tgi
 _OVERFLOW = re.compile(
     r"exceed_context_size_error|max_tokens_exceeded|"
     r"maximum context length is (\d+)|context length of (\d+)|"
-    r"exceeds the context|context window|n_ctx\D{0,20}(\d+)|too many tokens|prompt is too long",
+    r"exceeds the context|context window|n_ctx\D{0,20}(\d+)|too many tokens|prompt is too long|"
+    r"`inputs` tokens \+ `max_new_tokens` must be <= (\d+)|"
+    r"`inputs` must have less than (\d+) tokens",
     re.IGNORECASE,
 )
 
 
-# how long the server counted the prompt, llama-server, vllm, openai and tgi
+# how long the server counted the prompt, llama-server, vllm, openai and both tgi forms
 _PROMPT_TOKENS = re.compile(
     r'"n_prompt_tokens"\s*:\s*(\d+)|\((\d+) in the messages|resulted in (\d+) tokens|'
-    r"Given: (\d+) `inputs` tokens",
+    r"Given: (\d+) `inputs` tokens|less than \d+ tokens\. Given: (\d+)",
     re.IGNORECASE,
 )
 

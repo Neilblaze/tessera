@@ -3,14 +3,24 @@ import warnings
 
 import pytest
 
-from tessera import Cascade, Debate, FunctionJudge, Holistic, Jury, PerCriterion, Rubric
+from tessera import (
+    Batched,
+    Cascade,
+    Debate,
+    FunctionJudge,
+    Holistic,
+    Jury,
+    PerCriterion,
+    Rubric,
+)
 from tessera.agents import Trajectory
 from tessera.agents.grading import TrajectoryGrader
-from tessera.errors import JudgeError
+from tessera.errors import ContextLengthError, JudgeError
 from tessera.graders import panels
 from tessera.pairwise import Pairwise
 from tessera.parsing import parse_verdict
 from tessera.results import Verdict
+from tessera.tokens import estimate_v2
 
 RUBRIC = Rubric(["Asks before booking"])
 RUN = Trajectory.model_validate(
@@ -105,11 +115,33 @@ async def test_env_turns_full_panels_on(monkeypatch):
 
 
 async def test_jury_reason_says_how_many_failed():
-    jury = Jury([says("YES", "a"), broken("b"), broken("c")])
+    jury = Jury([says("YES", "a"), broken("b"), broken("c")], panels="full")
     found = await jury.judge_one(RUBRIC.criteria[0], "ok")
     assert found.verdict is Verdict.MET
     assert found.reason.startswith("1 of 1 jurors said yes, 2 of 3 failed")
     assert found.confidence == 1.0
+
+
+async def test_default_jury_reason_is_as_it_was():
+    # result files from 0.4 don't change unless one of the newer options is on
+    jury = Jury([says("YES", "a"), says("YES", "b"), broken("c")])
+    found = await jury.judge_one(RUBRIC.criteria[0], "ok")
+    assert found.reason == "2 of 2 jurors said yes. yes it is"
+    debate = Debate([says("YES", "a"), says("YES", "b"), broken("c")], rounds=1)
+    result = await debate.grade(RUBRIC, "ok")
+    assert "failed" not in result.criteria[0].reason
+
+
+async def test_a_juror_that_times_out_itself_counts_as_failed_with_a_quorum():
+    async def gives_up(messages):
+        raise TimeoutError("its own deadline")
+
+    jurors = [says("YES", "a"), says("YES", "b"), FunctionJudge(gives_up, "c")]
+    found = await Jury(jurors, quorum=2).grade(RUBRIC, "ok")
+    assert found.criteria[0].verdict is Verdict.MET
+    assert "1 of 3 failed" in found.criteria[0].reason
+    with pytest.raises(TimeoutError):
+        await Jury(jurors).grade(RUBRIC, "ok")
 
 
 async def test_confidence_all_counts_failed_jurors():
@@ -163,11 +195,20 @@ def test_jury_settings_are_checked():
         Jury(jurors, confidence="some")
 
 
-def test_holistic_graders_cannot_vote():
-    with pytest.raises(TypeError, match="can't sit on a jury"):
-        Jury([Holistic(says("YES")), says("NO")])
-    with pytest.raises(TypeError, match="can't be a cascade stage"):
-        Cascade([Holistic(says("YES")), says("NO")])
+async def test_holistic_graders_cannot_vote_on_a_rubric():
+    jury = Jury([Holistic(says("YES")), says("NO")])
+    with pytest.raises(TypeError, match="a jury can't grade a rubric with it"):
+        await jury.grade(RUBRIC, "ok")
+    cascade = Cascade([Holistic(says("YES")), says("NO")])
+    with pytest.raises(TypeError, match="a cascade can't grade a rubric with it"):
+        await cascade.grade(RUBRIC, "ok")
+
+
+async def test_holistic_graders_still_answer_prompts_made_elsewhere():
+    # as in 0.4, a panel of holistic graders can still grade an agent run
+    jury = Jury([Holistic(says("YES", "a")), Holistic(says("YES", "b"))], panels="legacy")
+    found = await TrajectoryGrader(jury).grade(RUBRIC, RUN)
+    assert found.criteria[0].verdict is Verdict.MET
 
 
 def picks(*letters):
@@ -181,9 +222,15 @@ async def test_full_jury_votes_on_pairwise_picks():
     jurors = picks("A", "B", "B")
     found = await Pairwise(Jury(jurors, panels="full"), swap=False).compare("x", "y")
     assert found.winner == "b"
-    # legacy takes the first juror's pick
-    legacy = await Pairwise(Jury(jurors), swap=False).compare("x", "y")
+    # legacy takes the first juror's pick, and says the whole panel would differ
+    with pytest.warns(FutureWarning, match="Jury took its first juror's pick"):
+        legacy = await Pairwise(Jury(jurors), swap=False).compare("x", "y")
     assert legacy.winner == "a"
+    # nothing to say when the panel agrees
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        agreed = await Pairwise(Jury(picks("B", "B", "B")), swap=False).compare("x", "y")
+    assert agreed.winner == "b"
 
 
 async def test_full_jury_calls_a_split_pick_a_tie():
@@ -221,3 +268,43 @@ async def test_base_grader_reads_scaled_answers_from_messages():
     grader = PerCriterion(FunctionJudge(lambda m: "reason: fine\nscore: 4"))
     found = await grader.judge_messages(criterion, [{"role": "user", "content": "rate it"}])
     assert found.level == 4 and found.value == 0.75
+
+
+def overflowing(limit, calls):
+    """A judge whose server refuses prompts past ``limit`` and says how long they were."""
+
+    def fn(messages, **options):
+        real = sum(estimate_v2(m["content"]) + 6 for m in messages) + 3
+        calls.append(real)
+        if real + options.get("max_tokens", 0) > limit:
+            raise ContextLengthError(
+                "prompt too long for the judge", status=400, limit=limit, prompt_tokens=real
+            )
+        return "verdict: YES"
+
+    return FunctionJudge(fn, "judge")
+
+
+DIGITS = "1 2 3 " * 1500 + "THE END"
+
+
+async def test_batched_refits():
+    calls = []
+    grader = Batched(overflowing(4096, calls), context_window=4096, refit=True)
+    result = await grader.grade(Rubric(["Mentions the end", "Is short"]), DIGITS)
+    assert all(r.verdict is Verdict.MET for r in result.criteria)
+    assert result.truncated
+    assert calls[0] > 4096 > calls[-1]
+
+
+async def test_cascade_stages_refit():
+    small, big = [], []
+    stages = [
+        PerCriterion(overflowing(4096, small), context_window=4096, refit=True),
+        PerCriterion(overflowing(4096, big), context_window=4096, refit=True),
+    ]
+    result = await Cascade(stages).grade(Rubric(["Mentions the end"]), DIGITS)
+    assert result.criteria[0].verdict is Verdict.MET
+    assert result.truncated
+    # the first stage settled it after cutting, so the second was never asked
+    assert len(small) == 2 and big == []

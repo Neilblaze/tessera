@@ -146,6 +146,22 @@ def test_rubric_fingerprint_follows_what_changes_a_grade():
     assert a.fingerprint() != c.fingerprint()
 
 
+def test_fingerprint_tells_function_checks_apart():
+    from tessera.criterion import Criterion
+
+    def is_short(text):
+        return len(text) < 10
+
+    def is_long(text):
+        return len(text) > 100
+
+    short = Rubric([Criterion(requirement="Length is right", id="len", check=is_short)])
+    long = Rubric([Criterion(requirement="Length is right", id="len", check=is_long)])
+    again = Rubric([Criterion(requirement="Length is right", id="len", check=is_short)])
+    assert short.fingerprint() != long.fingerprint()
+    assert short.fingerprint() == again.fingerprint()
+
+
 def test_prompts_fingerprint_is_stable():
     assert manifest.prompts_fingerprint() == manifest.prompts_fingerprint()
 

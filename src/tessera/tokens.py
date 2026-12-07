@@ -213,7 +213,9 @@ def truncate_middle(text: str, max_tokens: int, *, head_share: float = 0.6) -> t
     room = max_tokens - estimate_tokens(_MARKER.format(n=need))
     if room <= 0:
         return "", True
-    keep = int(room * len(text) / need)
+    # the same float steps as 0.4, so v1 cuts land on the very same character
+    chars_per_token = len(text) / need
+    keep = int(room * chars_per_token)
     out = _keep_ends(text, keep, need, head_share)
     # v1 is close to linear in characters, other estimators can land over the
     # budget after the first cut, so cut a bit more until it fits

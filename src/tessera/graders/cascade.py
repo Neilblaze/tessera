@@ -52,12 +52,6 @@ class Cascade(Grader):
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
         self.stages = [grader_for(s, concurrency=concurrency) for s in stages]
-        holistic = [s for s in self.stages if not s.per_criterion]
-        if holistic:
-            raise TypeError(
-                f"{type(holistic[0]).__name__} gives one score for the whole rubric, "
-                "it can't be a cascade stage"
-            )
         self.panels: PanelMode = panel_mode(panels)
         self._chose_panels = explicit(panels)
         if isinstance(threshold, (int, float)):
@@ -114,6 +108,12 @@ class Cascade(Grader):
 
         With ``fit`` each stage trims the response to its own window first.
         """
+        holistic = [s for s in self.stages if not s.per_criterion]
+        if holistic and criteria:
+            raise TypeError(
+                f"{type(holistic[0]).__name__} gives one score for the whole rubric, so a "
+                "cascade can't grade a rubric with it as a stage"
+            )
         history: dict[str, list[CriterionResult]] = {c.id: [] for c in criteria}
         done: dict[str, CriterionResult] = {}
         pending = list(criteria)
@@ -122,12 +122,11 @@ class Cascade(Grader):
         for index, stage in enumerate(self.stages):
             if not pending:
                 break
-            text, asked, cut = (
-                stage.fit_inputs(pending, response, query) if fit else (response, query, False)
-            )
-            found = await stage.judge_criteria(pending, text, query=asked)
-            if cut:
-                found = [r.model_copy(update={"truncated": True}) for r in found]
+            if fit:
+                # each stage cuts to its own window, and refits when it was made to
+                found, _ = await stage._fit_and_judge(pending, response, query)
+            else:
+                found = await stage.judge_criteria(pending, response, query=query)
             # decision models can report a cut made on the server
             truncated = truncated or any(r.truncated for r in found)
             unsure = []

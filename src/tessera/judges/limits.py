@@ -17,12 +17,11 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from tessera import observe
-from tessera.errors import JudgeError
+from tessera.errors import CircuitOpenError
 
 _log = observe.get_logger("judge")
 
@@ -40,9 +39,10 @@ class Limiter:
         if limit < 1:
             raise ValueError("a limiter needs a limit of at least 1")
         self.limit = limit
-        self._gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-            weakref.WeakKeyDictionary()
-        )
+        # a gate per loop and how many calls hold or wait on it, kept only while that
+        # loop uses it, since a semaphore that was waited on holds on to its loop
+        self._gates: dict[asyncio.AbstractEventLoop, tuple[asyncio.Semaphore, int]] = {}
+        self._lock = threading.Lock()
 
     @classmethod
     def shared(cls, endpoint: str, limit: int) -> Limiter:
@@ -57,11 +57,35 @@ class Limiter:
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
         loop = asyncio.get_running_loop()
-        gate = self._gates.get(loop)
-        if gate is None:
-            gate = self._gates[loop] = asyncio.Semaphore(self.limit)
-        async with gate:
-            yield
+        gate = self._enter(loop)
+        try:
+            async with gate:
+                yield
+        finally:
+            self._leave(loop)
+
+    def _enter(self, loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+        with self._lock:
+            found = self._gates.get(loop)
+            if found is None:
+                # a loop closed with calls still in a slot never left them
+                for old in [old for old in self._gates if old.is_closed()]:
+                    del self._gates[old]
+                found = (asyncio.Semaphore(self.limit), 0)
+            gate, users = found
+            self._gates[loop] = (gate, users + 1)
+            return gate
+
+    def _leave(self, loop: asyncio.AbstractEventLoop) -> None:
+        with self._lock:
+            found = self._gates.get(loop)
+            if found is None:
+                return
+            gate, users = found
+            if users > 1:
+                self._gates[loop] = (gate, users - 1)
+            else:
+                del self._gates[loop]
 
 
 class CircuitBreaker:
@@ -70,9 +94,9 @@ class CircuitBreaker:
     A failed request is one that still failed after its retries, because the server
     couldn't be reached or kept answering with a rate limit or a server error. A
     request the server turned down, like one for a model it doesn't have, doesn't
-    count. Once open, calls fail at once with a :class:`~tessera.errors.JudgeError`
-    for ``cooldown`` seconds. Then one call at a time goes through until one
-    succeeds, and the count starts over.
+    count. Once open, calls fail at once with a :class:`~tessera.errors.CircuitOpenError`
+    for ``cooldown`` seconds, calls waiting for a slot or a retry included. Then one
+    call at a time goes through until one succeeds, and the count starts over.
 
     Share one breaker between the judges that talk to the same server.
     """
@@ -104,25 +128,33 @@ class CircuitBreaker:
             waited = time.monotonic() - self.opened_at
             if waited < self.cooldown or self._probing:
                 left = max(0.0, self.cooldown - waited)
-                raise JudgeError(
+                raise CircuitOpenError(
                     f"not calling {url}, it failed {self.streak} times in a row, "
                     f"trying again in {left:.0f}s"
                 )
             self._probing = True
             return True
 
-    def succeeded(self) -> None:
+    def succeeded(self, *, probe: bool = True) -> None:
+        """The server answered.
+
+        ``probe`` says whether this was the call :meth:`check` let through, only that
+        call ends the probe. Leave it at True when you don't keep track.
+        """
         with self._lock:
             if self.opened_at is not None:
                 _log.info("circuit closed, the server answered again")
             self.streak = 0
             self.opened_at = None
-            self._probing = False
+            if probe:
+                self._probing = False
 
-    def failed(self, url: str) -> None:
+    def failed(self, url: str, *, probe: bool = True) -> None:
+        """A request still failed after its retries, ``probe`` as for :meth:`succeeded`."""
         with self._lock:
             self.streak += 1
-            self._probing = False
+            if probe:
+                self._probing = False
             if self.streak >= self.failures:
                 if self.opened_at is None:
                     _log.warning(

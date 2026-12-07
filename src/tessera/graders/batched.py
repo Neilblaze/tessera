@@ -51,6 +51,7 @@ class Batched(Grader):
         retries: int = 2,
         on_error: ErrorPolicy = "exclude",
         fallback: Fallback = "always",
+        refit: bool = False,
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
@@ -64,6 +65,7 @@ class Batched(Grader):
             fit=fit,
             retries=retries,
             on_error=on_error,
+            refit=refit,
         )
         self.max_criteria = max_criteria
         self.fallback: Fallback = fallback

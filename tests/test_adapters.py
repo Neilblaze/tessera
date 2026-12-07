@@ -394,3 +394,33 @@ def test_smolagents_parallel_calls_and_usage():
     result = t.steps[2]
     assert result.name == "search, visit"
     assert result.metadata == {"tool_call_ids": ["a", "b"]}
+
+
+def test_a_tool_result_object_stays_json():
+    # only a computer call's screenshot reads as a placeholder, as 0.4 kept the rest
+    from tessera.agents.adapters import _output_text
+    from tessera.agents.otel import from_otel
+
+    part = {"type": "text", "content": "Paris"}
+    assert _output_text(part) == '{"type": "text", "content": "Paris"}'
+    found = {"type": "image_search", "results": [{"url": "a.png"}]}
+    assert _output_text(found) == json.dumps(found)
+    t = from_responses(
+        [
+            {"type": "function_call", "name": "lookup", "call_id": "c1", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": part},
+            {
+                "type": "computer_call_output",
+                "call_id": "c2",
+                "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64,AA"},
+            },
+        ]
+    )
+    assert [s.content for s in t.steps[1:]] == [json.dumps(part), "[image]"]
+    span = {
+        "spanId": "1",
+        "name": "execute_tool lookup",
+        "start_time": 1,
+        "attributes": {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.call.result": part},
+    }
+    assert from_otel([span]).steps[0].content == json.dumps(part)

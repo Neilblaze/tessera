@@ -141,7 +141,7 @@ def test_results_are_written_as_they_land(tmp_path):
     progress(SampleResult(id="a", score=None, error="judge down"))
     progress.close()
     assert len(path.read_text().splitlines()) == 2
-    assert progress.scores == [0.5]
+    assert progress.graded == 1
     assert err.getvalue() == ""
 
 
@@ -166,3 +166,34 @@ def test_output_file_ends_in_input_order(rubric_file, fake_judge, tmp_path):
     assert code == 0
     ids = [json.loads(line)["id"] for line in out_file.read_text().splitlines()]
     assert ids == [f"s{i}" for i in range(8)]
+
+
+def test_batched_takes_refit():
+    from tessera import Batched
+    from tessera.cli import build_parser, make_grader
+
+    args = build_parser().parse_args(
+        ["grade", "r.yaml", "-r", "x", "-j", "openai:m@http://127.0.0.1:9/v1", "-g", "batched"]
+        + ["--refit"]
+    )
+    grader = make_grader(args)
+    assert isinstance(grader, Batched) and grader.refit
+
+
+def test_holistic_with_decision_models_still_makes_a_panel(monkeypatch):
+    from tessera import Jury
+    from tessera.cli import build_parser, make_grader
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    parse = build_parser().parse_args
+    # decision models get their own grader, so there is still something to vote on
+    args = parse(
+        ["grade", "r.yaml", "-r", "x", "-g", "holistic", "-j", "jev:jev-latest"]
+        + ["-j", "laya:auto"]
+    )
+    assert isinstance(make_grader(args), Jury)
+    args = parse(
+        ["grade", "r.yaml", "-r", "x", "-g", "holistic", "-j", "ollama:a", "-j", "ollama:b"]
+    )
+    with pytest.raises(ValueError, match="nothing to vote on"):
+        make_grader(args)

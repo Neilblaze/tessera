@@ -82,9 +82,31 @@ async def test_stream_reads_an_iterator_lazily():
     grader = PerCriterion(FunctionJudge(lambda m: "verdict: YES"))
     got = []
     with pytest.raises(ValueError, match="bad row"):
-        async for result in stream(samples(), grader, rubric=Rubric(["x"]), parallel=1):
+        found = stream(samples(), grader, rubric=Rubric(["x"]), parallel=1, lazy=True)
+        async for result in found:
             got.append(result.id)
     assert got == ["0", "1", "2"]
+
+
+async def test_stream_reads_a_generator_whole_first_by_default():
+    calls = []
+
+    def fn(messages):
+        calls.append(1)
+        return "verdict: YES"
+
+    def samples():
+        yield Sample(id="a", response="Paris")
+        yield {"id": "b"}
+
+    got = []
+    with pytest.raises(ValueError, match="no 'response'"):
+        async for result in stream(
+            samples(), PerCriterion(FunctionJudge(fn)), rubric=Rubric(["x"])
+        ):
+            got.append(result)
+    # as in 0.4, a bad row stops the run before any judge call
+    assert got == [] and calls == []
 
 
 async def test_stream_checks_a_list_before_grading():
@@ -132,6 +154,20 @@ def load_run(data):
     from tessera.agents import from_any
 
     return from_any(data)
+
+
+def test_sample_takes_only_a_trajectory_it_was_given():
+    run_ = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]}
+    # a reference run kept next to the answer is ignored, as 0.4 did
+    with pytest.warns(FutureWarning, match="ignores a 'trajectory'"):
+        sample = Sample(id="a", response="Paris", trajectory=run_)
+    assert sample.trajectory is None and sample.response == "Paris"
+    with pytest.raises(ValueError, match="needs a response"):
+        Sample(id="a", trajectory=[{"role": "user", "content": "hi"}])
+    # a sample with nothing to grade is refused, as it was
+    with pytest.raises(ValueError, match="needs a response"):
+        Sample(id="a", text="typo for response")
+    assert Sample(id="a", trajectory=load_run(run_)).trajectory.answer == "yo"
 
 
 def test_load_results_skips_a_cut_line(tmp_path):
@@ -283,3 +319,78 @@ def test_resume_writes_in_input_order(rubric_file, judge, tmp_path):
     assert run(*args, "--resume")[0] == 0
     report = Report(samples=[SampleResult.model_validate_json(x) for x in out_file.open()])
     assert [s.id for s in report.samples] == ["s0", "s1", "s2"]
+
+
+@pytest.fixture
+def crashing_judge(monkeypatch):
+    """A judge that raises something tessera doesn't expect for responses holding BOOM."""
+    asked = []
+
+    def fn(messages):
+        text = messages[-1]["content"]
+        asked.append(text)
+        if "BOOM" in text:
+            raise RuntimeError("reply nobody expected")
+        return "verdict: YES"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(fn, name=spec))
+    return asked
+
+
+@pytest.mark.parametrize("mode", [[], ["--stream"]])
+def test_resume_reads_a_file_with_a_sample_that_failed(rubric_file, crashing_judge, tmp_path, mode):
+    data = rows(
+        tmp_path / "in.jsonl", [{"id": "s0", "response": "Paris"}, {"id": "s1", "response": "BOOM"}]
+    )
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file), *mode]
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert run(*args)[0] == 2
+    # the line for the failed sample has no score at all
+    failed = [json.loads(x) for x in out_file.read_text().splitlines() if "s1" in x]
+    assert "score" not in failed[0]
+    assert load_results(out_file)["s1"].score is None
+    rows(data, [{"id": "s0", "response": "Paris"}, {"id": "s1", "response": "Paris"}])
+    crashing_judge.clear()
+    code, out = run(*args, "--resume")
+    assert code == 0
+    assert len(crashing_judge) == 1
+    assert json.loads(out)["graded"] == 2
+
+
+def test_resume_never_appends_onto_a_line_cut_short(rubric_file, judge, tmp_path):
+    data = rows(tmp_path / "in.jsonl", [{"id": f"s{n}", "response": "Paris"} for n in range(3)])
+    out_file = tmp_path / "out.jsonl"
+    out_file.write_text('{"id": "s0", "score": 1.0}\n{"id": "s1", "sco')
+    from tessera.cli import _end_cleanly
+
+    _end_cleanly(out_file)
+    assert out_file.read_text() == '{"id": "s0", "score": 1.0}\n'
+    # a whole last line with no newline is kept and gets one
+    out_file.write_text('{"id": "s0", "score": 1.0}\n{"id": "s1", "score": 1.0}')
+    _end_cleanly(out_file)
+    assert out_file.read_text().endswith('"score": 1.0}\n')
+    assert sorted(load_results(out_file)) == ["s0", "s1"]
+    out_file.write_text('{"id": "s0", "score": 1.0}\n{"id": "s1", "sco')
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, "--resume")[0] == 0
+    assert [json.loads(x)["id"] for x in out_file.read_text().splitlines()] == ["s0", "s1", "s2"]
+
+
+def test_stream_resume_refuses_repeated_ids_before_touching_the_output(
+    rubric_file, judge, tmp_path
+):
+    data = rows(
+        tmp_path / "in.jsonl",
+        [{"id": "q1", "response": "Paris"}] * 2 + [{"id": "q2", "response": "Paris"}] * 2,
+    )
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, "--stream")[0] == 0
+    before = out_file.read_text()
+    assert len(before.splitlines()) == 4
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert run(*args, "--stream", "--resume")[0] == 2
+    assert "ids repeat" in err.getvalue()
+    assert out_file.read_text() == before

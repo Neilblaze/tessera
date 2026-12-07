@@ -11,6 +11,8 @@ and timestamps. Message content comes from ``gen_ai.input.messages`` and
 ``gen_ai.output.messages`` when present, then from the older indexed
 ``gen_ai.prompt.N`` and ``gen_ai.completion.N`` attributes, then from span events,
 and then from OpenInference's ``llm.input_messages`` and ``llm.output_messages``.
+OpenInference and OpenLLMetry spans are read only in a trace with no GenAI spans of
+their kind, since two instrumentations can record the same call.
 
 Each step keeps the span and trace ids it came from in its metadata, the first
 reply of a model call its token counts and model, and steps the time their span took
@@ -23,6 +25,11 @@ past the most seen so far, which misses a new user turn once a framework trims t
 history, a sub-agent's task, and tool results that only show up in the next call's
 input. ``"suffix"`` follows each agent's history as it grows and takes what was
 added since that agent's last call.
+
+``"count"`` reads a trace the way 0.4 did, so a run 0.4 built comes out the same.
+The newer readings, span events, OpenInference and OpenLLMetry spans, ``agent.name``,
+a status description and the SDK's ``parent_id``, fill in a trace 0.4 found nothing
+in or could not load. ``"suffix"`` always uses them.
 """
 
 from __future__ import annotations
@@ -35,7 +42,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from tessera import observe
-from tessera.agents.adapters import _chat_call, _output_text, text_of
+from tessera.agents.adapters import _output_text, text_of
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory
 
 Span = dict[str, Any]
@@ -93,11 +100,12 @@ def _nanos(value: Any) -> int:
     if text.isdigit():
         return int(text)
     text = text.replace("Z", "+00:00")
-    # fromisoformat before 3.11 takes at most six digits of a second
+    # fromisoformat before 3.11 takes three or six digits of a second, nothing else
     head, dot, rest = text.partition(".")
     if dot:
         digits = len(rest) - len(rest.lstrip("0123456789"))
-        rest = rest[: min(digits, 6)] + rest[digits:]
+        if digits:
+            rest = rest[: min(digits, 6)].ljust(6, "0") + rest[digits:]
         text = f"{head}.{rest}"
     try:
         moment = datetime.fromisoformat(text)
@@ -124,31 +132,64 @@ def _trace_id(raw: Mapping[str, Any]) -> str:
 
 def spans_of(data: Any) -> list[Span]:
     """Flatten an OTLP export or a span list into plain dicts sorted by start time."""
-    raw: list[Mapping[str, Any]] = []
+    return _spans(_raw_list(data))
+
+
+def _raw_list(data: Any) -> list[Mapping[str, Any]]:
     if isinstance(data, Mapping) and "resourceSpans" in data:
-        raw = list(_raw_spans(data))
-    elif isinstance(data, Mapping) and "spans" in data:
-        raw = list(data["spans"])
-    elif isinstance(data, Mapping) and "name" in data and "context" in data:
-        raw = [data]
-    elif isinstance(data, list):
-        raw = list(data)
-    else:
-        raise ValueError("expected an OTLP export or a list of spans")
+        return list(_raw_spans(data))
+    if isinstance(data, Mapping) and "spans" in data:
+        return list(data["spans"])
+    if isinstance(data, Mapping) and "name" in data and "context" in data:
+        return [data]
+    if isinstance(data, list):
+        return list(data)
+    raise ValueError("expected an OTLP export or a list of spans")
+
+
+def _loads_in_040(data: Any, raw: list[Mapping[str, Any]]) -> bool:
+    """Whether 0.4 could read these spans. It took no single SDK span and raised on a
+    start time that int() can't read, such as the SDK's ISO strings."""
+    if isinstance(data, Mapping) and "resourceSpans" not in data and "spans" not in data:
+        return False
+    for s in raw:
+        try:
+            _start_040(s)
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return True
+
+
+def _start_040(raw: Mapping[str, Any]) -> int:
+    return int(raw.get("startTimeUnixNano", raw.get("start_time", 0)) or 0)
+
+
+def _spans(raw: list[Mapping[str, Any]], *, legacy: bool = False) -> list[Span]:
+    """Spans as plain dicts. ``legacy`` reads ids, parents, errors and start times as
+    0.4 did, for spans :func:`_loads_in_040` passed."""
     spans: list[Span] = []
     for s in raw:
         status = s.get("status") or {}
         code = status.get("code", status.get("status_code"))
-        failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR", "StatusCode.ERROR")
-        message = status.get("message") or status.get("description")
-        parent = s.get("parentSpanId", s.get("parent_span_id", s.get("parent_id")))
+        if legacy:
+            failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR")
+            message = status.get("message")
+            parent = s.get("parentSpanId", s.get("parent_span_id"))
+            span_id = s.get("spanId", s.get("span_id"))
+            start = _start_040(s)
+        else:
+            failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR", "StatusCode.ERROR")
+            message = status.get("message") or status.get("description")
+            parent = s.get("parentSpanId", s.get("parent_span_id", s.get("parent_id")))
+            span_id = _span_id(s)
+            start = _nanos(s.get("startTimeUnixNano", s.get("start_time", 0)))
         spans.append(
             {
-                "id": _span_id(s),
+                "id": span_id,
                 "parent": parent or None,
                 "trace": _trace_id(s),
                 "name": s.get("name", ""),
-                "start": _nanos(s.get("startTimeUnixNano", s.get("start_time", 0))),
+                "start": start,
                 "end": _nanos(s.get("endTimeUnixNano", s.get("end_time", 0))),
                 "attributes": _attributes(s.get("attributes")),
                 "events": [
@@ -166,13 +207,13 @@ def spans_of(data: Any) -> list[Span]:
     return spans
 
 
-def _messages(value: Any) -> list[dict[str, Any]]:
+def _messages(value: Any, *, legacy: bool = False) -> list[dict[str, Any]]:
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except ValueError:
             return [{"role": "user", "parts": [{"type": "text", "content": value}]}]
-    if isinstance(value, Mapping):
+    if isinstance(value, Mapping) and not legacy:
         value = [value]
     return [dict(m) for m in value if isinstance(m, Mapping)] if isinstance(value, list) else []
 
@@ -221,9 +262,15 @@ def _as_parts(message: Mapping[str, Any]) -> dict[str, Any]:
         parts.append({"type": "text", "content": text})
     for raw in message.get("tool_calls") or []:
         if isinstance(raw, Mapping):
-            call = _chat_call(raw)
+            fn = raw.get("function")
+            fn = fn if isinstance(fn, Mapping) else {}
             parts.append(
-                {"type": "tool_call", "name": call.name, "arguments": call.arguments, "id": call.id}
+                {
+                    "type": "tool_call",
+                    "name": fn.get("name") or raw.get("name") or "",
+                    "arguments": fn.get("arguments", raw.get("arguments")),
+                    "id": raw.get("id"),
+                }
             )
     out: dict[str, Any] = {"role": message.get("role", "user"), "parts": parts}
     if message.get("tool_call_id"):
@@ -350,23 +397,37 @@ def _event_messages(span: Span, side: Literal["input", "output"]) -> list[dict[s
     return out
 
 
-def _inputs(span: Span) -> list[dict[str, Any]]:
+def _inputs(span: Span, *, legacy: bool = False) -> list[dict[str, Any]]:
     attrs = span["attributes"]
-    return (
-        _messages(attrs.get("gen_ai.input.messages"))
-        or _indexed(attrs, "gen_ai.prompt")
-        or _event_messages(span, "input")
-        or _openinference(attrs, "llm.input_messages")
+    found = _messages(attrs.get("gen_ai.input.messages"), legacy=legacy) or _indexed(
+        attrs, "gen_ai.prompt"
     )
+    if found or legacy:
+        return found
+    return _event_messages(span, "input") or _openinference(attrs, "llm.input_messages")
 
 
-def _outputs(span: Span) -> list[dict[str, Any]]:
+def _outputs(span: Span, *, legacy: bool = False) -> list[dict[str, Any]]:
     attrs = span["attributes"]
-    return (
-        _messages(attrs.get("gen_ai.output.messages"))
-        or _indexed(attrs, "gen_ai.completion")
-        or _event_messages(span, "output")
-        or _openinference(attrs, "llm.output_messages")
+    found = _messages(attrs.get("gen_ai.output.messages"), legacy=legacy) or _indexed(
+        attrs, "gen_ai.completion"
+    )
+    if found or legacy:
+        return found
+    return _event_messages(span, "output") or _openinference(attrs, "llm.output_messages")
+
+
+def _call(part: Mapping[str, Any]) -> ToolCall:
+    """A tool call part. An id that is a number is kept as text, and arguments that are
+    not an object are kept under ``_value``, as ToolCall does for a json string."""
+    arguments = part.get("arguments")
+    if arguments is not None and not isinstance(arguments, (str, Mapping)):
+        arguments = {"_value": arguments}
+    call_id = part.get("id")
+    return ToolCall(
+        name=str(part.get("name", "")),
+        arguments=arguments,
+        id=call_id if call_id is None or isinstance(call_id, str) else str(call_id),
     )
 
 
@@ -378,17 +439,13 @@ def _parts(message: Mapping[str, Any]) -> tuple[str, list[ToolCall], str]:
     calls: list[ToolCall] = []
     thoughts: list[str] = []
     for part in message.get("parts") or []:
+        if not isinstance(part, Mapping):
+            continue
         kind = part.get("type")
         if kind == "text":
             texts.append(str(part.get("content") or ""))
         elif kind == "tool_call":
-            calls.append(
-                ToolCall(
-                    name=str(part.get("name", "")),
-                    arguments=part.get("arguments"),
-                    id=part.get("id"),
-                )
-            )
+            calls.append(_call(part))
         elif kind == "reasoning":
             thoughts.append(str(part.get("content") or ""))
     return "\n".join(t for t in texts if t), calls, "\n".join(thoughts)
@@ -427,13 +484,7 @@ def _read(message: Mapping[str, Any]) -> _Message:
         if kind == "text":
             texts.append(str(part.get("content") or ""))
         elif kind == "tool_call":
-            found.calls.append(
-                ToolCall(
-                    name=str(part.get("name", "")),
-                    arguments=part.get("arguments"),
-                    id=part.get("id"),
-                )
-            )
+            found.calls.append(_call(part))
         elif kind == "reasoning":
             thoughts.append(str(part.get("content") or ""))
         elif kind == "tool_call_response":
@@ -454,11 +505,30 @@ def _read(message: Mapping[str, Any]) -> _Message:
     return found
 
 
-def _operation(span: Span) -> str | None:
+def _operations(spans: list[Span], *, legacy: bool = False) -> dict[int, str | None]:
+    """What each span did, keyed by ``id(span)``. OpenInference and OpenLLMetry spans
+    count only in a trace with no GenAI spans of their kind, and not in the 0.4 reading."""
+    found: dict[int, str | None] = {}
+    for span in spans:
+        op = span["attributes"].get("gen_ai.operation.name") or _guess_operation(span["name"])
+        found[id(span)] = str(op) if op else None
+    if legacy:
+        return found
+    kinds = {_kind(op) for op in found.values() if op}
+    for span in spans:
+        op = None if found[id(span)] else _other_operation(span)
+        if op and _kind(op) not in kinds:
+            found[id(span)] = op
+    return found
+
+
+def _kind(op: str) -> str:
+    return "chat" if op in _CHAT else op
+
+
+def _other_operation(span: Span) -> str | None:
+    """What an OpenInference or OpenLLMetry span did, for spans without GenAI names."""
     attrs = span["attributes"]
-    op = attrs.get("gen_ai.operation.name") or _guess_operation(span["name"])
-    if op:
-        return str(op)
     kind = str(attrs.get("openinference.span.kind", "")).upper()
     if kind:
         return {"LLM": "chat", "TOOL": "execute_tool", "AGENT": "invoke_agent"}.get(kind)
@@ -514,10 +584,17 @@ def _meta(span: Span, *, timing: bool = False, usage: bool = False) -> dict[str,
     return out
 
 
-def _tool_step(span: Span, names: Mapping[str, str], agent: str | None) -> Step:
+def _tool_step(
+    span: Span, names: Mapping[str, str], agent: str | None, *, legacy: bool = False
+) -> Step:
     attrs = span["attributes"]
-    call_id = _first(attrs, "gen_ai.tool.call.id", "tool.id", "tool_call.id")
-    name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or names.get(str(call_id), None)
+    if legacy:
+        call_id = attrs.get("gen_ai.tool.call.id")
+        name = attrs.get("gen_ai.tool.name")
+    else:
+        call_id = _first(attrs, "gen_ai.tool.call.id", "tool.id", "tool_call.id")
+        name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name")
+    name = name or names.get(str(call_id), None)
     result = attrs.get("gen_ai.tool.call.result", attrs.get("output.value", ""))
     return Step(
         role="tool",
@@ -535,11 +612,13 @@ def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None)
 
     ``turns`` is ``"count"`` or ``"suffix"``, see the module notes. Left out it is
     ``"count"``, with a ``FutureWarning`` when ``"suffix"``, the default from 0.5,
-    would have put the run together differently.
+    would have put the run together differently. ``"count"`` gives the run 0.4 gave
+    for a trace 0.4 read, and reads the rest with everything ``"suffix"`` knows.
     """
     if turns not in (None, "count", "suffix"):
         raise ValueError(f"turns should be count or suffix, got {turns!r}")
-    spans = spans_of(data)
+    raw = _raw_list(data)
+    spans = _spans(raw)
     traces = {s["trace"] for s in spans if s["trace"]}
     if turns == "suffix":
         if len(traces) > 1:
@@ -548,10 +627,19 @@ def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None)
             )
         built = _by_suffix(spans, task)
     else:
-        built = _by_count(spans, task)
-        quiet = _warned or len(traces) > 1
-        if turns is None and not quiet and _differs(built, _by_suffix(spans, task)):
-            _warn()
+        built = Trajectory(task=task)
+        if _loads_in_040(data, raw):
+            built = _by_count(_spans(raw, legacy=True), task, legacy=True)
+        if not built.steps:
+            built = _by_count(spans, task)
+        if turns is None and not (_warned or len(traces) > 1):
+            try:
+                other = _by_suffix(spans, task)
+            except Exception:
+                # only there to decide the warning, a trace it can't read still loads
+                other = built
+            if _differs(built, other):
+                _warn()
     if not built.steps:
         _log.warning("no model calls or tool runs in these %d spans, the run is empty", len(spans))
     if len(traces) == 1:
@@ -583,16 +671,19 @@ def _warn() -> None:
     )
 
 
-def _agents(spans: list[Span]) -> dict[Any, str | None]:
-    """The agent each span belongs to, from the nearest agent span above it."""
+def _agents(spans: list[Span], *, legacy: bool = False) -> dict[Any, str | None]:
+    """The agent each span belongs to, from the nearest agent span above it. The 0.4
+    reading knows only ``gen_ai.agent.name``."""
     by_id = {s["id"]: s for s in spans if s["id"]}
     found: dict[Any, str | None] = {}
 
     def own(span: Span) -> str | None:
         attrs = span["attributes"]
-        name = attrs.get("gen_ai.agent.name") or attrs.get("agent.name")
-        if not name and str(attrs.get("openinference.span.kind", "")).upper() == "AGENT":
-            name = span["name"]
+        name = attrs.get("gen_ai.agent.name")
+        if not name and not legacy:
+            name = attrs.get("agent.name")
+            if not name and str(attrs.get("openinference.span.kind", "")).upper() == "AGENT":
+                name = span["name"]
         return str(name) if name else None
 
     for span in spans:
@@ -609,23 +700,25 @@ def _agents(spans: list[Span]) -> dict[Any, str | None]:
     return found
 
 
-def _by_count(spans: list[Span], task: str | None) -> Trajectory:
-    """The reconstruction tessera has used since agent runs came in."""
-    agents = _agents(spans)
+def _by_count(spans: list[Span], task: str | None, *, legacy: bool = False) -> Trajectory:
+    """The reconstruction tessera has used since agent runs came in. ``legacy`` reads
+    the spans only the ways 0.4 did."""
+    agents = _agents(spans, legacy=legacy)
+    ops = _operations(spans, legacy=legacy)
     steps: list[Step] = []
     users_seen = 0
     tool_names: dict[str, str] = {}
     for span in spans:
         agent = agents[id(span)]
-        op = _operation(span)
+        op = ops[id(span)]
         if op in _CHAT:
-            users = [m for m in _inputs(span) if m.get("role") == "user"]
+            users = [m for m in _inputs(span, legacy=legacy) if m.get("role") == "user"]
             # each call repeats the history, only users we haven't seen are new
             for message in users[users_seen:]:
                 text, _, _ = _parts(message)
                 steps.append(Step(role="user", content=text, metadata=_meta(span)))
             users_seen = max(users_seen, len(users))
-            outputs = _outputs(span)
+            outputs = _outputs(span, legacy=legacy)
             for n, message in enumerate(outputs):
                 text, calls, thoughts = _parts(message)
                 for call in calls:
@@ -652,18 +745,19 @@ def _by_count(spans: list[Span], task: str | None) -> Trajectory:
                     )
                 )
         elif op == "execute_tool":
-            steps.append(_tool_step(span, tool_names, agent))
+            steps.append(_tool_step(span, tool_names, agent, legacy=legacy))
     return Trajectory(steps=steps, task=task)
 
 
 def _by_suffix(spans: list[Span], task: str | None) -> Trajectory:
     """Follow each agent's history and take what each call added to it."""
     agents = _agents(spans)
+    ops = _operations(spans)
     parents = {s["parent"] for s in spans if s["parent"]}
 
     def when(span: Span) -> int:
         # a tool that ran a sub-agent finished after that agent's calls
-        if _operation(span) == "execute_tool" and span["id"] in parents and span["end"]:
+        if ops[id(span)] == "execute_tool" and span["id"] in parents and span["end"]:
             return int(span["end"])
         return int(span["start"])
 
@@ -672,12 +766,40 @@ def _by_suffix(spans: list[Span], task: str | None) -> Trajectory:
     seen: set[tuple[Any, ...]] = set()
     answered: set[str] = set()
     tool_names: dict[str, str] = {}
+    # the agents each reply is already in the run under
+    credited: dict[tuple[Any, ...], set[str | None]] = {}
+    # tool steps from spans with no call id, which the next call's input may repeat
+    loose: set[int] = set()
 
-    def add_answer(call_id: str | None, text: str, span: Span) -> None:
+    def say(message: _Message, agent: str | None, span: Span, *, first: bool) -> None:
+        steps.append(_said(message, agent, span, first=first))
+        credited.setdefault(message.key(), set()).add(agent)
+        _name_calls(message, tool_names)
+
+    def repeated(call_id: str | None, text: str, agent: str | None) -> bool:
+        """Whether a tool span with no call id gave this result since the call that
+        asked for it. Each such span stands in for one result."""
+        name = tool_names.get(call_id) if call_id else None
+        for step in reversed(steps):
+            if step.role == "assistant" and step.tool_calls:
+                # back as far as the call that asked, or this agent's last calls
+                asked = any(c.id == call_id for c in step.tool_calls) if call_id else False
+                if asked or step.agent == agent:
+                    return False
+            if id(step) not in loose or step.content != text:
+                continue
+            if not name or not step.name or step.name == name:
+                loose.discard(id(step))
+                return True
+        return False
+
+    def add_answer(call_id: str | None, text: str, span: Span, agent: str | None) -> None:
         if call_id and call_id in answered:
             return
         if call_id:
             answered.add(call_id)
+        if repeated(call_id, text, agent):
+            return
         name = tool_names.get(call_id) if call_id else None
         steps.append(
             Step(role="tool", name=name, tool_call_id=call_id, content=text, metadata=_meta(span))
@@ -685,13 +807,15 @@ def _by_suffix(spans: list[Span], task: str | None) -> Trajectory:
 
     for span in sorted(spans, key=when):
         agent = agents[id(span)]
-        op = _operation(span)
+        op = ops[id(span)]
         if op == "execute_tool":
             step = _tool_step(span, tool_names, agent)
             if step.tool_call_id and step.tool_call_id in answered:
                 continue
             if step.tool_call_id:
                 answered.add(step.tool_call_id)
+            else:
+                loose.add(id(step))
             seen.add(_Message(role="tool", answers=[(step.tool_call_id, step.content)]).key())
             steps.append(step)
             continue
@@ -704,16 +828,15 @@ def _by_suffix(spans: list[Span], task: str | None) -> Trajectory:
         fresh = inputs[start:] if start is not None else [m for m in inputs if m.key() not in seen]
         for message in fresh:
             for call_id, text in message.answers:
-                add_answer(call_id, text, span)
+                add_answer(call_id, text, span, agent)
             if message.role == "user" and (message.text or not message.answers):
                 steps.append(Step(role="user", content=message.text, metadata=_meta(span)))
-            elif message.role == "assistant":
-                steps.append(_said(message, agent, span, first=False))
-                _name_calls(message, tool_names)
+            elif message.role == "assistant" and not credited.get(message.key(), set()) - {agent}:
+                # a reply another agent gave is in the run under its name already
+                say(message, agent, span, first=False)
         outputs = [_read(m) for m in _outputs(span)]
         for n, message in enumerate(outputs):
-            steps.append(_said(message, agent, span, first=n == 0))
-            _name_calls(message, tool_names)
+            say(message, agent, span, first=n == 0)
         if not outputs and span["error"]:
             steps.append(
                 Step(
@@ -773,7 +896,13 @@ def load_otel(
     path: str, *, task: str | None = None, turns: Turns | None = None
 ) -> list[Trajectory] | Trajectory:
     """Read an OTLP JSON file, the collector's JSONL or the SDK's console output.
-    Several traces in one file come back as a list."""
+    Several traces in one file come back as a list, one run per trace.
+
+    0.4 found traces only under ``scopeSpans``, so it read an export in the older
+    ``instrumentationLibrarySpans`` shape as one run however many traces it held.
+    Such a file still comes back as one run, with a ``FutureWarning``. From 0.5 it is
+    split like any other, and ``turns="suffix"``, the 0.5 reading, splits it now.
+    """
     with open(path, encoding="utf-8") as f:
         documents = _documents(f.read())
     raw: list[Mapping[str, Any]] = []
@@ -788,7 +917,30 @@ def load_otel(
     if len(traces) <= 1:
         data: Any = documents[0] if len(documents) == 1 else raw
         return from_otel(data, task=task, turns=turns)
+    if len(documents) == 1 and turns != "suffix" and _one_run_in_040(documents[0]):
+        warnings.warn(
+            f"load_otel read the {len(traces)} traces in this instrumentationLibrarySpans "
+            "export as one run, as 0.4 did. From 0.5 they come back as one run each, "
+            "pass turns='suffix' for that now",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return from_otel(documents[0], task=task, turns=turns)
     return [from_otel(group, task=task, turns=turns) for group in traces.values()]
+
+
+def _one_run_in_040(data: Any) -> bool:
+    """Whether 0.4's load_otel, which looked for traces under ``scopeSpans`` only, read
+    this export as a single run."""
+    if not (isinstance(data, Mapping) and "resourceSpans" in data):
+        return False
+    found = {
+        str(s.get("traceId", s.get("trace_id", "")))
+        for resource in data["resourceSpans"]
+        for scope in resource.get("scopeSpans", [])
+        for s in scope.get("spans", [])
+    }
+    return len(found) <= 1
 
 
 def _documents(text: str) -> list[Any]:

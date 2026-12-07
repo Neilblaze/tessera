@@ -1,13 +1,17 @@
 import argparse
 import asyncio
+import gc
+import json
+import weakref
 
 import httpx
 import pytest
 
 from tessera import Batched, FunctionJudge, Rubric, manifest
 from tessera.cli import make_grader
-from tessera.errors import ContextLengthError, JudgeError
+from tessera.errors import CircuitOpenError, ContextLengthError, JudgeError
 from tessera.judges import Ollama, OpenAICompatible
+from tessera.judges import http as http_judges
 from tessera.judges.limits import CircuitBreaker, Limiter
 from tessera.results import Verdict
 
@@ -219,3 +223,133 @@ def test_cli_limits_apply_to_every_judge():
 def test_cli_leaves_judges_alone_without_the_flags():
     jury = make_grader(cli_args())
     assert all(j.judge.limiter() is None and j.judge.breaker is None for j in jury.jurors)
+
+
+def test_limiter_lets_go_of_finished_loops():
+    limiter = Limiter(1)
+    loops = []
+    state = {"now": 0, "peak": 0}
+
+    async def one():
+        async with limiter.slot():
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            await asyncio.sleep(0.001)
+            state["now"] -= 1
+
+    async def contend():
+        loops.append(weakref.ref(asyncio.get_running_loop()))
+        await asyncio.gather(one(), one(), one())
+
+    # a fresh loop each time, as grade_sync makes
+    for _ in range(5):
+        asyncio.run(contend())
+    gc.collect()
+    assert state["peak"] == 1
+    assert not limiter._gates
+    assert all(loop() is None for loop in loops)
+
+
+def test_limiter_drops_a_loop_closed_mid_call():
+    limiter = Limiter(1)
+
+    async def hold():
+        async with limiter.slot():
+            await asyncio.sleep(60)
+
+    loop = asyncio.new_event_loop()
+    task = loop.create_task(hold())
+    loop.run_until_complete(asyncio.sleep(0.01))
+    loop.close()
+    assert loop in limiter._gates
+
+    async def one():
+        async with limiter.slot():
+            assert loop not in limiter._gates
+
+    asyncio.run(one())
+    assert not limiter._gates
+    del task
+
+
+def say(text):
+    return [{"role": "user", "content": text}]
+
+
+async def test_breaker_stops_calls_waiting_for_a_slot():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503, text="down")
+
+    breaker = CircuitBreaker(failures=1, cooldown=60)
+    found = judge(handler, breaker=breaker, max_in_flight=Limiter(1))
+    results = await asyncio.gather(*(found.complete(ASK) for _ in range(6)), return_exceptions=True)
+    assert len(calls) == 1
+    assert sum(isinstance(r, CircuitOpenError) for r in results) == 5
+    assert breaker.streak == 1
+
+
+async def test_breaker_stops_retries_once_open(monkeypatch):
+    monkeypatch.setattr(http_judges, "_backoff", lambda attempt: 0.01)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ConnectError("refused")
+
+    breaker = CircuitBreaker(failures=1, cooldown=60)
+    quick = judge(handler, breaker=breaker)
+    patient = judge(handler, breaker=breaker, max_retries=3)
+    results = await asyncio.gather(
+        patient.complete(ASK), quick.complete(ASK), return_exceptions=True
+    )
+    # the patient call would have tried three more times
+    assert len(calls) == 2
+    assert isinstance(results[0], CircuitOpenError)
+    assert "could not reach" in str(results[1])
+
+
+@pytest.mark.parametrize("ends", ["cancelled", "failed"])
+async def test_only_the_probe_ends_the_probe(ends):
+    seen = []
+    stale_done = asyncio.Event()
+    probe_done = asyncio.Event()
+
+    async def handler(request):
+        said = json.loads(request.content)["messages"][0]["content"]
+        seen.append(said)
+        if said == "stale":
+            await stale_done.wait()
+        if said == "probe":
+            await probe_done.wait()
+            return httpx.Response(200, json=OK)
+        return httpx.Response(503, text="down")
+
+    async def sent(text):
+        while text not in seen:
+            await asyncio.sleep(0)
+
+    breaker = CircuitBreaker(failures=1, cooldown=0)
+    found = judge(handler, breaker=breaker)
+    # started before the breaker opened
+    stale = asyncio.create_task(found.complete(say("stale")))
+    await sent("stale")
+    with pytest.raises(JudgeError, match="503"):
+        await found.complete(say("down"))
+    assert breaker.open
+    probe = asyncio.create_task(found.complete(say("probe")))
+    await sent("probe")
+    if ends == "cancelled":
+        stale.cancel()
+    else:
+        stale_done.set()
+    await asyncio.gather(stale, return_exceptions=True)
+    # the probe is still out, so nothing else goes to the server
+    with pytest.raises(CircuitOpenError):
+        await found.complete(say("late"))
+    assert "late" not in seen
+    probe_done.set()
+    assert (await probe).text == "verdict: YES"
+    assert not breaker.open

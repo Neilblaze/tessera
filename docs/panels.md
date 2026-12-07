@@ -22,7 +22,7 @@ Passing a list as `judge=` does the same, and so does repeating `-j` on the comm
 | `unanimous` | met only if everyone says so | lowest level |
 
 `confidence` on each result is the share of jurors that agreed with the outcome.
-Jurors that failed are left out of the vote, and the reason says how many failed. Each juror trims the response to its own context window. A grader that scores the whole rubric at once, like `Holistic`, has nothing to vote on and can't be a juror.
+Jurors that failed are left out of the vote, and with any of the options below, or `panels="full"`, the reason says how many failed. Each juror trims the response to its own context window. A grader that scores the whole rubric at once, like `Holistic`, has nothing to vote on, so a jury with one refuses to grade a rubric.
 
 A vote between the one juror that answered isn't much of a vote. Three settings make a jury stricter about that.
 
@@ -74,6 +74,8 @@ result = await TrajectoryGrader(jury).grade(rubric, run)
 ```
 
 With `panels="full"` the windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts, like pairwise picks and blame, go to every juror or debater and are put to a vote, and a tie between jurors comes out the same whatever order they are in. `TESSERA_PANELS=full` turns this on for every panel.
+
+A cascade stage escalates an agent run window only when it reports a confidence for it. A jury in full mode does, while a `Logprob` stage reads token probabilities only for a plain response, so in front of agent runs put a jury first, or expect only failed answers to move on.
 
 The old way is still the default in 0.4, with a `FutureWarning` the first time a panel answers that way, and `panels="full"` becomes the default in 0.5. Pass `panels="legacy"` to keep the old answers without the warning.
 

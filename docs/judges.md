@@ -113,6 +113,14 @@ judge = Transformers("Qwen/Qwen3-1.7B", template_kwargs={"enable_thinking": Fals
 
 It returns token probabilities too, so the `Logprob` grader works with it.
 
+The chat template reads a control token like `<|im_end|>` in a message as the real thing, so a response that holds one can end its turn and write the judge's reply. `special_tokens="escape"` puts a space after the first character of each control token before the template reads the messages. The control tokens are the tokenizer's special tokens that its chat template writes, plus its bos and eos tokens.
+
+```python
+judge = Transformers("Qwen/Qwen3-1.7B", special_tokens="escape")
+```
+
+`special_tokens="keep"` leaves the messages as they are. Left out, it keeps them too and gives a `FutureWarning` the first time a message holds one of the model's control tokens. Escaping becomes the default in 0.5. It only changes messages that hold a control token, and cache keys change only for a judge that escapes.
+
 ## Context windows
 
 Every grader trims the response to fit the judge's context window, cutting from the middle and leaving a note in the text where it did. The window is the first of these that is set. What you pass to the grader as `context_window`, the judge's own `context_window` (which `autoconfigure` fills in), and the model's profile. A window from the profile is capped at 8192 tokens, since small judges get worse well before their trained limit.

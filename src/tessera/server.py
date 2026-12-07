@@ -17,18 +17,22 @@ Each call is capped on criteria, characters and grounding claims, see
 :data:`LIMITS`. Errors come back as a short kind, like ``judge failed``, without
 whatever the server said, unless ``TESSERA_MCP_VERBOSE_ERRORS=1``.
 
-Needs the ``mcp`` extra, ``pip install "tessera-evals[mcp]"``.
+Needs the ``mcp`` extra, ``pip install "tessera-evals[mcp]"``. Version 1 and
+version 2 of the mcp package both work.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from tessera import plugins, presets
+from tessera.errors import TesseraError
 from tessera.grounding import GroundingChecker, sentences
 from tessera.judges import Judge, decision_model, from_spec, is_decision_spec
 from tessera.judges.spec import built_in_providers, parse_spec
@@ -45,6 +49,31 @@ list_presets to see the ready made rubrics."""
 
 _SUFFIXES = {".yaml", ".yml", ".json", ".toml"}
 _TRUE = {"1", "true", "yes", "on"}
+
+# what each tool tells a client about itself. The keys are camel case, the way they go
+# on the wire, which both versions of the mcp package accept
+TOOL_HINTS: dict[str, dict[str, Any]] = {
+    "grade": {
+        "title": "Grade a response against a rubric",
+        "readOnlyHint": True,
+        "openWorldHint": True,
+    },
+    "compare": {
+        "title": "Compare two responses",
+        "readOnlyHint": True,
+        "openWorldHint": True,
+    },
+    "check_grounding": {
+        "title": "Check a response against documents",
+        "readOnlyHint": True,
+        "openWorldHint": True,
+    },
+    "list_presets": {
+        "title": "List the preset rubrics",
+        "readOnlyHint": True,
+        "openWorldHint": False,
+    },
+}
 
 # per call caps, each can be changed with its env variable, 0 turns one off
 LIMITS = {
@@ -260,15 +289,45 @@ def list_presets() -> dict[str, str]:
     return presets.describe()
 
 
-def build_server() -> Any:
+def sdk() -> tuple[Any, type[Exception]]:
+    """The server class and the tool error class of the mcp package installed.
+
+    Version 1 is tried first, so whatever runs on it today runs the same class.
+    Version 2 renamed ``FastMCP`` to ``MCPServer``.
+    """
     try:
         from mcp.server.fastmcp import FastMCP
+        from mcp.server.fastmcp.exceptions import ToolError
+    except ImportError:
+        pass
+    else:
+        return FastMCP, ToolError
+    try:
+        from mcp.server.mcpserver import MCPServer
+        from mcp.server.mcpserver.exceptions import ToolError as ServerToolError
     except ImportError as exc:
-        raise SystemExit(
-            'the mcp server needs the mcp package, pip install "tessera-evals[mcp]"'
-        ) from exc
+        message = 'the mcp server needs the mcp package, pip install "tessera-evals[mcp]"'
+        if exc.name != "mcp":
+            # mcp is there but has neither server class
+            message += f", {exc}"
+        raise SystemExit(message) from exc
+    return MCPServer, ServerToolError
 
-    server = FastMCP("tessera", instructions=INSTRUCTIONS)
+
+def build_server() -> Any:
+    server_class, tool_error = sdk()
+    from mcp.types import ToolAnnotations
+
+    server = server_class("tessera", instructions=INSTRUCTIONS)
+
+    @contextmanager
+    def refusals() -> Iterator[None]:
+        # mcp 2 only shows the caller the text of a ToolError, so a refused call
+        # says why there too. The text reads the same on mcp 1
+        try:
+            yield
+        except (ValueError, TesseraError) as exc:
+            raise tool_error(str(exc)) from exc
 
     async def grade_tool(
         rubric: str,
@@ -284,7 +343,8 @@ def build_server() -> Any:
         use the server's own judge. With min_coverage, between 0 and 1, score is null
         when less than that share of the rubric's weight could be graded.
         """
-        return await grade(rubric, response, query, judge, min_coverage)
+        with refusals():
+            return await grade(rubric, response, query, judge, min_coverage)
 
     async def compare_tool(
         a: str,
@@ -294,22 +354,27 @@ def build_server() -> Any:
         judge: str | None = None,
     ) -> dict[str, Any]:
         """Say which of two responses is better, asked in both orders to cancel position bias."""
-        return await compare(a, b, query, rubric, judge)
+        with refusals():
+            return await compare(a, b, query, rubric, judge)
 
     async def grounding_tool(
         response: str, documents: list[str], judge: str | None = None
     ) -> dict[str, Any]:
         """List the sentences of a response that the documents don't support."""
-        return await check_grounding(response, documents, judge)
+        with refusals():
+            return await check_grounding(response, documents, judge)
 
     def presets_tool() -> dict[str, str]:
         """Names and descriptions of the rubrics that ship with tessera."""
         return list_presets()
 
-    server.add_tool(grade_tool, name="grade")
-    server.add_tool(compare_tool, name="compare")
-    server.add_tool(grounding_tool, name="check_grounding")
-    server.add_tool(presets_tool, name="list_presets")
+    for name, fn in (
+        ("grade", grade_tool),
+        ("compare", compare_tool),
+        ("check_grounding", grounding_tool),
+        ("list_presets", presets_tool),
+    ):
+        server.add_tool(fn, name=name, annotations=ToolAnnotations(**TOOL_HINTS[name]))
     return server
 
 

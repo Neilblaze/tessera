@@ -5,12 +5,17 @@ sections:
     weight: 3
     criteria:
       - requirement: The code would run as written, imports included
+        id: the-code-would-run-as-written
         critical: true
-      - Solves the problem that was asked
+      - requirement: Solves the problem that was asked
+        id: solves-the-problem-that-was-asked
       - requirement: Uses a function, flag or library that does not exist
+        id: uses-a-function-flag-or-library
         weight: -3
   - name: explanation
     criteria:
-      - Explains the parts that aren't obvious
+      - requirement: Explains the parts that aren't obvious
+        id: explains-the-parts-that-aren-t
       - requirement: Mentions a limitation or edge case the user should know about
+        id: mentions-a-limitation-or-edge-case
         allow_na: true

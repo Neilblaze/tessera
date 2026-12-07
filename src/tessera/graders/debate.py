@@ -17,6 +17,7 @@ from typing import TypeVar
 
 from tessera import prompts
 from tessera.criterion import Criterion
+from tessera.fence import Fence
 from tessera.graders.base import VERDICTS, Grader
 from tessera.graders.jury import Method, _winner, pool
 from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
@@ -71,6 +72,9 @@ class Debate(Grader):
     pairwise picks or blame say, go to every debater and the answers are put to a
     vote. Up to 0.4.0 only the first debater answered those, which is still what
     happens in legacy mode, see :mod:`tessera.graders.panels`.
+
+    ``fence`` goes on the debaters built here from judges and specs, and debaters
+    passed in as graders have to use the same one.
     """
 
     def __init__(
@@ -84,13 +88,14 @@ class Debate(Grader):
         on_error: ErrorPolicy = "exclude",
         panels: PanelMode | None = None,
         refit: bool = False,
+        fence: Fence | None = None,
     ) -> None:
         if isinstance(debaters, str) or len(debaters) < 2:
             raise ValueError("a debate needs at least two debaters")
         if rounds < 1:
             raise ValueError("rounds must be at least 1")
         self.debaters = [
-            d if isinstance(d, Grader) else PerCriterion(d, concurrency=concurrency)
+            d if isinstance(d, Grader) else PerCriterion(d, concurrency=concurrency, fence=fence)
             for d in debaters
         ]
         self.panels: PanelMode = panel_mode(panels)
@@ -107,6 +112,7 @@ class Debate(Grader):
             retries=first.retries,
             on_error=on_error,
             refit=refit,
+            fence=fence,
         )
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
@@ -114,7 +120,8 @@ class Debate(Grader):
         longest = max(criteria, key=lambda c: len(c.requirement))
         others = range(len(self.debaters) - 1)
         filler = "\n".join(f"- grader {i} said NO, because " + "x " * 60 for i in others)
-        return prompts.with_views(prompts.binary(longest, "", query=None), filler)
+        empty = prompts.binary(longest, "", query=None, fence=self.fence)
+        return prompts.with_views(empty, filler, fence=self.fence)
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
@@ -174,7 +181,8 @@ class Debate(Grader):
             return previous.model_copy(update={"attempts": 0})
         if criterion.scale is not None:
             scale = criterion.scale
-            messages = prompts.with_views(prompts.scaled(criterion, response, query=query), others)
+            asked = prompts.scaled(criterion, response, query=query, fence=self.fence)
+            messages = prompts.with_views(asked, others, fence=self.fence)
             repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
             score, _, used, _ = await debater.ask(
                 messages, lambda text: parse_score(text, scale.low, scale.high), repair
@@ -190,7 +198,8 @@ class Debate(Grader):
                 return None
             return parsed
 
-        messages = prompts.with_views(prompts.binary(criterion, response, query=query), others)
+        asked = prompts.binary(criterion, response, query=query, fence=self.fence)
+        messages = prompts.with_views(asked, others, fence=self.fence)
         repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
         verdict, _, used, _ = await debater.ask(messages, parse, repair)
         if verdict is None:
@@ -233,7 +242,8 @@ class Debate(Grader):
     ) -> CriterionResult:
         if not others:
             return previous.model_copy(update={"attempts": 0})
-        found = await debater.judge_messages(criterion, prompts.with_views(messages, others))
+        shown = prompts.with_views(messages, others, fence=self.fence)
+        found = await debater.judge_messages(criterion, shown)
         if found.verdict is Verdict.ERROR:
             return previous.model_copy(update={"attempts": found.attempts})
         return found

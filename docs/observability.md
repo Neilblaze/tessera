@@ -105,6 +105,9 @@ It holds:
   and cache hits and misses, and the wrappers around it
 - the [plugins](plugins.md) the run used, with their versions, when it used any
 - a fingerprint of the rubric, of tessera's prompt templates and of the input file
+- the fence, when the run had one on, see
+  [Text that tries to steer the judge](graders.md#text-that-tries-to-steer-the-judge).
+  The prompts fingerprint then covers the text the fence adds as well
 - the git branch and commit of the folder the run started in
 - how many samples were graded, failed or incomplete, and the errors by kind
 - the usage totals when the run counted them
@@ -113,3 +116,8 @@ It never holds API keys, headers, query strings or the text that was graded. The
 rubric's fingerprint covers its criteria and section weights, not its name, so a
 renamed rubric keeps it. `Rubric.fingerprint()` gives it in code, and
 `tessera.manifest.build()` makes the whole record.
+
+The prompts fingerprint only changes when a release changes a prompt, and the
+changelog says so when one does. `tessera grade --resume` notes on stderr when it
+differs from the run it picks up, and `tessera report` when the runs it compares
+differ from the baseline.

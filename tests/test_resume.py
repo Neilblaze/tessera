@@ -250,6 +250,42 @@ def test_resume_refuses_another_rubric(rubric_file, judge, tmp_path):
     assert "another rubric" in err.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("before", "now"), [(["--fence", "nonce"], []), ([], ["--fence", "nonce"])]
+)
+def test_resume_refuses_another_fence(rubric_file, judge, tmp_path, monkeypatch, before, now):
+    monkeypatch.delenv("TESSERA_FENCE", raising=False)
+    data = rows(tmp_path / "in.jsonl", [{"id": "a", "response": "Paris"}])
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, *before, "--manifest")[0] == 0
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert run(*args, *now, "--resume")[0] == 2
+    assert "graded with fence" in err.getvalue() and "--fence" in err.getvalue()
+    # the same fence picks up where it left off
+    assert run(*args, *before, "--resume")[0] == 0
+
+
+def test_resume_notes_changed_prompts(rubric_file, judge, tmp_path, monkeypatch):
+    monkeypatch.delenv("TESSERA_FENCE", raising=False)
+    data = rows(tmp_path / "in.jsonl", [{"id": "a", "response": "Paris"}])
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, "--manifest")[0] == 0
+    kept = manifest.sidecar(out_file)
+    found = json.loads(kept.read_text())
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert run(*args, "--resume")[0] == 0
+    assert "prompt templates changed" not in err.getvalue()
+    # as if an older tessera wrote it
+    kept.write_text(json.dumps({**found, "prompts": "0" * 64}))
+    with contextlib.redirect_stderr(err):
+        assert run(*args, "--resume")[0] == 0
+    assert "prompt templates changed" in err.getvalue()
+
+
 def test_resume_needs_an_output(rubric_file, judge, tmp_path):
     data = rows(tmp_path / "in.jsonl", [{"id": "a", "response": "Paris"}])
     assert run("grade", str(rubric_file), "-i", str(data), "-j", "f:m", "--resume")[0] == 2

@@ -3,10 +3,10 @@
 Two runs can only be compared when they were graded the same way. The manifest
 says what that way was: tessera's version, the grader and its settings, which
 judges it called and where, fingerprints of the rubric, the prompt templates and
-the input file, the git commit of the folder the run started in, the token
-estimator, the plugins it used, timing, and what went wrong how often. It never
-holds API keys, headers or the text that was graded, and judge addresses are cut
-down to their scheme and host.
+the input file, the fence when one was on, the git commit of the folder the run
+started in, the token estimator, the plugins it used, timing, and what went wrong
+how often. It never holds API keys, headers or the text that was graded, and judge
+addresses are cut down to their scheme and host.
 
 ``tessera grade --manifest`` writes one, :func:`build` makes one in code.
 """
@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from tessera import plugins, tokens
 
 if TYPE_CHECKING:
+    from tessera.fence import Fence
     from tessera.graders.base import Grader
     from tessera.rubric import Rubric
     from tessera.runner import Report, Tally
@@ -44,6 +45,8 @@ _TEMPLATES = (
     "tessera.agents.blame",
     "tessera.agents.mast",
 )
+# the text a fence adds, counted only when the fence is on so plain runs keep their value
+_FENCE_TEMPLATES = ("tessera.fence",)
 
 
 def now() -> str:
@@ -55,12 +58,17 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def prompts_fingerprint() -> str:
-    """sha256 over every prompt template tessera ships, so a template change shows."""
+def prompts_fingerprint(*, fence: Fence = "plain") -> str:
+    """sha256 over every prompt template tessera ships, so a template change shows.
+
+    With ``fence="nonce"`` it covers the text the fence adds as well, see
+    :mod:`tessera.fence`.
+    """
     import importlib
 
     found: list[tuple[str, str]] = []
-    for name in _TEMPLATES:
+    names = _TEMPLATES if fence == "plain" else (*_TEMPLATES, *_FENCE_TEMPLATES)
+    for name in names:
         module = importlib.import_module(name)
         for key, value in vars(module).items():
             if not key.isupper():
@@ -181,6 +189,10 @@ def describe_grader(grader: Grader) -> dict[str, Any]:
     calibrator = getattr(grader, "calibrator", None)
     if calibrator is not None:
         out["calibrator"] = describe_calibrator(calibrator)
+    fence = getattr(grader, "fence", "plain")
+    if fence != "plain":
+        # only when on, so a plain grader is described as it always was
+        out["fence"] = fence
     members = next(
         (getattr(grader, n) for n in ("jurors", "stages", "debaters") if hasattr(grader, n)),
         None,
@@ -319,7 +331,11 @@ def build(
         out["rubric"] = {"fingerprint": rubric.fingerprint(), "criteria": len(rubric.criteria)}
         if rubric_source:
             out["rubric"]["source"] = rubric_source
-    out["prompts"] = prompts_fingerprint()
+    # a panel and its members use the same fence, so the grader's own says it
+    fence: Fence = getattr(grader, "fence", "plain") if grader is not None else "plain"
+    out["prompts"] = prompts_fingerprint(fence=fence)
+    if fence != "plain":
+        out["fence"] = fence
     out["tokens"] = tokens.estimator_name()
     used = plugins.used()
     if used:

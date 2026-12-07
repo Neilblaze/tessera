@@ -168,6 +168,28 @@ def test_prompts_fingerprint_is_stable():
     assert manifest.prompts_fingerprint() == manifest.prompts_fingerprint()
 
 
+def test_prompts_fingerprint_is_pinned():
+    # resume and report compare this across runs. change it only along with a
+    # CHANGELOG line saying which prompts changed
+    plain = "479a4a03f0959b5f7ab65983c20168c36a3f1c94fd5e7b6ecb78db9f4e195c8c"
+    assert manifest.prompts_fingerprint() == plain
+    assert manifest.prompts_fingerprint(fence="plain") == plain
+    assert manifest.prompts_fingerprint(fence="nonce") != plain
+
+
+def test_manifest_says_the_fence_only_when_on(monkeypatch):
+    monkeypatch.delenv("TESSERA_FENCE", raising=False)
+    plain = manifest.build(grader=PerCriterion(FunctionJudge(yes, name="a")), rubric=RUBRIC)
+    assert "fence" not in plain and "fence" not in plain["grader"]
+    assert plain["prompts"] == manifest.prompts_fingerprint()
+    jury = Jury([FunctionJudge(yes, name="a"), FunctionJudge(yes, name="b")], fence="nonce")
+    fenced = manifest.build(grader=jury, rubric=RUBRIC)
+    assert fenced["fence"] == "nonce"
+    assert fenced["prompts"] == manifest.prompts_fingerprint(fence="nonce")
+    assert fenced["grader"]["fence"] == "nonce"
+    assert [m["fence"] for m in fenced["grader"]["members"]] == ["nonce", "nonce"]
+
+
 def test_manifest_holds_no_secrets():
     judge = OpenAICompatible(
         "m", base_url="http://user:pw@gpu-box:8000/v1?token=abc", api_key="sk-supersecret-key"

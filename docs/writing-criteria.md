@@ -75,4 +75,4 @@ note size keeps-it-short: how short is short? Give a number or use a length chec
 2 warnings, 2 notes
 ```
 
-It exits with status 1 when there are warnings, or notes too with `--strict`, so it can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the same issues.
+It exits with status 1 when there are warnings, or notes too with `--strict`, so it can run in CI next to the tests. From Python, `tessera.lint.lint(rubric)` returns the same issues. `--ids` looks at criterion ids as well, see [Criterion ids](rubrics.md#criterion-ids).

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -73,15 +73,7 @@ def build_rubric(data: Any, cls: type[Rubric]) -> Rubric:
     meta: dict[str, Any] = {}
     if isinstance(data, Mapping):
         meta = {k: data[k] for k in _RUBRIC_KEYS if k in data}
-        key = next((k for k in (*_LIST_KEYS, "sections") if k in data), None)
-        if key is None:
-            raise RubricFormatError("expected a 'criteria' or 'sections' key")
-        items = data[key]
-    else:
-        items = data
-    if not isinstance(items, list) or not items:
-        raise RubricFormatError("criteria must be a non empty list")
-    criteria, sections = _flatten(items)
+    criteria, sections = _flatten(_items(data))
     if sections:
         meta["sections"] = sections
     try:
@@ -90,26 +82,65 @@ def build_rubric(data: Any, cls: type[Rubric]) -> Rubric:
         raise RubricFormatError(str(exc)) from exc
 
 
-def _flatten(items: list[Any]) -> tuple[list[Criterion], dict[str, float]]:
-    criteria: list[Criterion] = []
-    sections: dict[str, float] = {}
+def given_ids(data: Any) -> list[str | None]:
+    """The id each criterion was given in loaded rubric data, None where it has none.
+
+    A criterion without one gets an id made from its text. The list is in the order
+    :func:`build_rubric` makes the criteria, so it lines up with the rubric's.
+    """
+    found: list[str | None] = []
+    for item, _, _, _ in _walk(_items(data)):
+        given = item.get("id") if isinstance(item, Mapping) else None
+        found.append(given if isinstance(given, str) and given else None)
+    return found
+
+
+def _items(data: Any) -> list[Any]:
+    """The list of criteria, or of sections, in loaded rubric data."""
+    if isinstance(data, Mapping):
+        key = next((k for k in (*_LIST_KEYS, "sections") if k in data), None)
+        if key is None:
+            raise RubricFormatError("expected a 'criteria' or 'sections' key")
+        items = data[key]
+    else:
+        items = data
+    if not isinstance(items, list) or not items:
+        raise RubricFormatError("criteria must be a non empty list")
+    return items
+
+
+def _walk(items: list[Any]) -> Iterator[tuple[Any, str, str | None, float]]:
+    """Each criterion entry in rubric order, with where it is, its section and that
+    section's weight. Sections are checked on the way."""
+    seen: set[str] = set()
     for index, item in enumerate(items):
         if isinstance(item, Mapping) and "criteria" in item:
             section = str(item.get("name") or f"section {index + 1}")
-            if section in sections:
+            if section in seen:
                 raise RubricFormatError(f"section {section!r} appears twice")
+            seen.add(section)
             weight = item.get("weight", 1.0)
             if isinstance(weight, bool) or not isinstance(weight, (int, float)):
                 raise RubricFormatError(f"section {section!r} has a weight that isn't a number")
-            sections[section] = float(weight)
             inner_items = item["criteria"]
             if not isinstance(inner_items, list) or not inner_items:
                 raise RubricFormatError(f"section {section!r} needs a non empty criteria list")
             for inner in inner_items:
-                found = _criterion(inner, section, extra_tags=(section,))
-                criteria.append(found.model_copy(update={"section": section}))
+                yield inner, section, section, float(weight)
             continue
-        criteria.append(_criterion(item, f"criterion {index}"))
+        yield item, f"criterion {index}", None, 1.0
+
+
+def _flatten(items: list[Any]) -> tuple[list[Criterion], dict[str, float]]:
+    criteria: list[Criterion] = []
+    sections: dict[str, float] = {}
+    for item, where, section, weight in _walk(items):
+        if section is None:
+            criteria.append(_criterion(item, where))
+            continue
+        sections[section] = weight
+        found = _criterion(item, where, extra_tags=(section,))
+        criteria.append(found.model_copy(update={"section": section}))
     return criteria, sections
 
 

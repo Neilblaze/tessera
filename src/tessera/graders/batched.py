@@ -9,6 +9,7 @@ from typing import Literal
 from tessera import observe, prompts
 from tessera.criterion import Criterion
 from tessera.errors import ContextLengthError, JudgeError
+from tessera.fence import Fence
 from tessera.graders.base import VERDICTS, FitPolicy, Grader
 from tessera.judges import Judge, Message
 from tessera.parsing import ParsedVerdict, parse_batch, split_reasoning
@@ -52,6 +53,7 @@ class Batched(Grader):
         on_error: ErrorPolicy = "exclude",
         fallback: Fallback = "always",
         refit: bool = False,
+        fence: Fence | None = None,
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
@@ -66,6 +68,7 @@ class Batched(Grader):
             retries=retries,
             on_error=on_error,
             refit=refit,
+            fence=fence,
         )
         self.max_criteria = max_criteria
         self.fallback: Fallback = fallback
@@ -74,7 +77,7 @@ class Batched(Grader):
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
         # a batch needs room for at least the longest criteria it might hold
         longest = sorted(criteria, key=lambda c: len(c.requirement), reverse=True)
-        return prompts.batch(longest[: self.max_criteria], "", query=None)
+        return prompts.batch(longest[: self.max_criteria], "", query=None, fence=self.fence)
 
     def _answer_tokens(self, count: int) -> int:
         if self._batch_tokens:
@@ -87,7 +90,7 @@ class Batched(Grader):
         self, criteria: Sequence[Criterion], response: str, query: str | None = None
     ) -> list[list[Criterion]]:
         """Greedy packing by count and by tokens."""
-        base = estimate_messages(prompts.batch([], response, query=query))
+        base = estimate_messages(prompts.batch([], response, query=query, fence=self.fence))
         chunks: list[list[Criterion]] = []
         current: list[Criterion] = []
         used = base
@@ -129,7 +132,7 @@ class Batched(Grader):
     async def _judge_chunk(
         self, chunk: list[Criterion], response: str, query: str | None
     ) -> list[CriterionResult]:
-        messages = prompts.batch(chunk, response, query=query)
+        messages = prompts.batch(chunk, response, query=query, fence=self.fence)
         parsed: dict[int, ParsedVerdict] = {}
         try:
             completion = await self.call_judge(

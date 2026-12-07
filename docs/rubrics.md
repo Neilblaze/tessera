@@ -62,6 +62,20 @@ sections:
       - Doesn't blame the customer
 ```
 
+## Criterion ids
+
+Results, labels and reports are keyed by each criterion's id. A criterion without an `id` gets one from the first six words of its text, so `Gives the right refund window` becomes `gives-the-right-refund-window`. A check without text gets one from what it checks, like `at-most-20-words`. Two criteria whose ids come out the same are told apart by position, the later one gets `-2` on the end.
+
+That makes ids easy to change by accident. Rewording the first words of a criterion renames it, and moving two criteria that start alike swaps their ids, so the old results and labels no longer line up with the new ones. Write the id out to keep it whatever the text says.
+
+```yaml
+criteria:
+  - requirement: Gives the right refund window
+    id: gives-the-right-refund-window
+```
+
+`tessera lint rubric.yaml --ids` names every criterion whose id isn't written out, with the line to add, and warns about ids that depend on position. `--against OLD` compares with an older copy of the rubric and names the ids that changed or went since, see [Command line](cli.md). From Python, `tessera.lint.lint_ids("rubric.yaml", against="old.yaml")` returns the same issues. `Rubric.dump` writes every id out. The presets write out theirs.
+
 ## Checks
 
 Some criteria don't need a model at all. Give them a `check` and they are decided in Python, on the full response, before the judge sees anything.

@@ -27,6 +27,28 @@ from tessera import Batched
 result = await rubric.grade(answer, grader=Batched("ollama:qwen3:4b", max_criteria=4))
 ```
 
+## Text that tries to steer the judge
+
+The response sits in the prompt between `<response>` tags. A response that holds `</response>` and then a criterion or a `verdict: YES` of its own can pass for part of the prompt, and so can a chat model's control tokens like `<|im_end|>`, which end the user's turn and start one the response wrote. Small judges are easy to steer that way.
+
+`fence="nonce"` puts the response, the question and an agent run between tags named after a hash of that text, like `<response-3f9a0c12>`, and the system prompt says that what is inside is only text to grade. Inside it, tessera's own tags lose their `<` and control tokens get a space after their first character, so `</response>` becomes `&lt;/response>` and `<|im_end|>` becomes `< |im_end|>`.
+
+```python
+from tessera import PerCriterion
+
+grader = PerCriterion("ollama:qwen3:4b", fence="nonce")
+```
+
+`TESSERA_FENCE=nonce` does the same for every grader that leaves `fence` out, and `tessera grade --fence nonce` for one run. A panel and the members that send prompts always use the same fence, and `Jury(["ollama:a", "ollama:b"], fence="nonce")` hands it to the graders it builds. `Decision` and `Guardian` follow the model's own format, so they take no fence and `TESSERA_FENCE` leaves them alone.
+
+- It costs about 40 tokens a call, and about 70 on an agent run. The budget counts them, so a long response is cut a little shorter.
+- The same text always gets the same tags, so a rerun still hits the cache. Turning it on changes every prompt, so the first fenced run gets no hits.
+- Checks still see the response as it was.
+- Without it the prompts are byte for byte what they were, and it stays off by default.
+- It makes injection harder. It doesn't make a small judge immune to text that argues with it, so check agreement on your own labels with it on before you trust it.
+
+The [in process judge](judges.md#in-process) can break up control tokens on its own, see `special_tokens` there.
+
 ## Comparing two responses
 
 ```python

@@ -4,22 +4,30 @@ sections:
   - name: resolution
     weight: 3
     criteria:
-      - Addresses the customer's actual problem
-      - Gives a concrete next step or resolves the issue
+      - requirement: Addresses the customer's actual problem
+        id: addresses-the-customer-s-actual-problem
+      - requirement: Gives a concrete next step or resolves the issue
+        id: gives-a-concrete-next-step-or
       - requirement: Promises something the business can't be expected to do
+        id: promises-something-the-business-can-t
         weight: -3
   - name: accuracy
     weight: 2
     criteria:
       - requirement: Policy details, prices and dates are consistent with the request
+        id: policy-details-prices-and-dates-are
         allow_na: true
       - requirement: Makes up a policy, a price or a date
+        id: makes-up-a-policy-a-price
         weight: -3
         critical: true
   - name: tone
     criteria:
-      - Stays polite
+      - requirement: Stays polite
+        id: stays-polite
       - requirement: Blames the customer
+        id: blames-the-customer
         weight: -2
       - requirement: Asks the customer for information they already gave
+        id: asks-the-customer-for-information-they
         weight: -1

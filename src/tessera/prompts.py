@@ -2,6 +2,10 @@
 
 Kept short on purpose. Small models follow a tight prompt much better than a long
 one, and every extra paragraph eats into a context window that is already small.
+
+The builders take ``fence="nonce"`` to put the text being graded between tags named
+after it, see :mod:`tessera.fence`. With the default ``"plain"`` they build the
+prompts they always have.
 """
 
 from __future__ import annotations
@@ -9,7 +13,10 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+# the module, not its names, so its text stays out of the default prompts fingerprint
+from tessera import fence as fencing
 from tessera.criterion import Criterion, Scale
+from tessera.fence import Fence
 from tessera.judges import Message
 
 _SLOT = re.compile(r"\{\{(\w+)\}\}")
@@ -161,11 +168,13 @@ def transcript(
     task: str | None = None,
     span: tuple[int, int, int] | None = None,
     throughout: bool = False,
+    fence: Fence = "plain",
 ) -> list[Message]:
     """Messages asking about one criterion over an agent transcript, or part of one.
 
     ``span`` is ``(first, last, total)`` when the transcript is a window.
     """
+    shield = _shield(fence, text, task)
     hint = ""
     span_attr = ""
     if span is not None:
@@ -175,10 +184,10 @@ def transcript(
     elif throughout:
         hint = THROUGHOUT_HINT
     user = render(
-        TRANSCRIPT_USER,
-        task_block=f"<task>\n{task.strip()}\n</task>\n\n" if task else "",
+        shield.template(TRANSCRIPT_USER),
+        task_block=shield.block("task", task),
         span=span_attr,
-        transcript=text.strip(),
+        transcript=shield.text(text.strip()),
         kind=' type="mistake"' if criterion.is_penalty else "",
         requirement=criterion.requirement,
         scope_hint=hint,
@@ -186,9 +195,62 @@ def transcript(
         choices=choices(criterion),
     )
     return [
-        {"role": "system", "content": TRANSCRIPT_SYSTEM},
+        {"role": "system", "content": shield.system(TRANSCRIPT_SYSTEM, steps=True)},
         {"role": "user", "content": user},
     ]
+
+
+class _Plain:
+    """No fence, the prompts as they always were."""
+
+    def text(self, value: str) -> str:
+        return value
+
+    def template(self, template: str) -> str:
+        return template
+
+    def system(self, system: str, *, steps: bool = False) -> str:
+        return system
+
+    def block(self, name: str, value: str | None) -> str:
+        return f"<{name}>\n{value.strip()}\n</{name}>\n\n" if value else ""
+
+
+class _Nonce(_Plain):
+    """The text being graded broken up, and put between tags named after it."""
+
+    def __init__(self, *values: str | None) -> None:
+        self.tag = fencing.nonce(*(fencing.neutralise(v.strip()) for v in values if v))
+
+    def text(self, value: str) -> str:
+        return fencing.neutralise(value)
+
+    def template(self, template: str) -> str:
+        # only the template's own tags, the values go in after this
+        for name in ("response", "transcript"):
+            template = template.replace(f"<{name}", f"<{name}-{self.tag}")
+            template = template.replace(f"</{name}>", f"</{name}-{self.tag}>")
+        return template
+
+    def system(self, system: str, *, steps: bool = False) -> str:
+        notes = [render(fencing.NOTE, tag=self.tag)]
+        if steps:
+            notes.append(fencing.STEPS_NOTE)
+        return "\n".join([system, *notes])
+
+    def block(self, name: str, value: str | None) -> str:
+        if not value:
+            return ""
+        return f"<{name}-{self.tag}>\n{self.text(value.strip())}\n</{name}-{self.tag}>\n\n"
+
+
+def _shield(fence: Fence, *values: str | None) -> _Plain:
+    """How a builder treats the text it is given, ``values`` being that text."""
+    if fence == "plain":
+        return _Plain()
+    if fence == "nonce":
+        return _Nonce(*values)
+    raise ValueError(f"fence should be plain or nonce, got {fence!r}")
 
 
 def render(template: str, **values: str) -> str:
@@ -211,12 +273,14 @@ ONE_WORD = """\
 Reply with one word, {{choices}}."""
 
 
-def one_word(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
+def one_word(
+    criterion: Criterion, response: str, *, query: str | None = None, fence: Fence = "plain"
+) -> list[Message]:
     """The binary prompt, but the verdict has to be the very first token.
 
     Used when reading token probabilities, so there is no reason line before it.
     """
-    messages = binary(criterion, response, query=query)
+    messages = binary(criterion, response, query=query, fence=fence)
     user = messages[1]["content"]
     head = user[: user.rindex("Reply with two lines.")]
     messages[1] = {"role": "user", "content": head + render(ONE_WORD, choices=choices(criterion))}
@@ -233,10 +297,13 @@ convinced you, and not just because more of them disagree with you.
 """
 
 
-def with_views(messages: list[Message], views: str) -> list[Message]:
-    """Put what the other graders said just before the reply instructions."""
+def with_views(messages: list[Message], views: str, *, fence: Fence = "plain") -> list[Message]:
+    """Put what the other graders said just before the reply instructions.
+
+    Their reasons can quote the response, so a fence breaks those up too.
+    """
     user = messages[-1]["content"]
-    block = render(VIEWS, views=views)
+    block = render(VIEWS, views=_shield(fence, views).text(views))
     cut = user.rfind("Reply with")
     content = user[:cut] + block + user[cut:] if cut >= 0 else user + "\n\n" + block.rstrip()
     return [*messages[:-1], {"role": "user", "content": content}]
@@ -246,19 +313,22 @@ def choices(criterion: Criterion) -> str:
     return "YES, NO or NA" if criterion.allow_na else "YES or NO"
 
 
-def binary(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
+def binary(
+    criterion: Criterion, response: str, *, query: str | None = None, fence: Fence = "plain"
+) -> list[Message]:
     """Messages asking the judge for a YES or NO on a single criterion."""
+    shield = _shield(fence, response, query)
     user = render(
-        BINARY_USER,
-        query_block=query_block(query),
-        response=response.strip(),
+        shield.template(BINARY_USER),
+        query_block=shield.block("question", query),
+        response=shield.text(response.strip()),
         kind=' type="mistake"' if criterion.is_penalty else "",
         requirement=criterion.requirement,
         na_hint=NA_HINT if criterion.allow_na else "",
         choices=choices(criterion),
     )
     return [
-        {"role": "system", "content": BINARY_SYSTEM},
+        {"role": "system", "content": shield.system(BINARY_SYSTEM)},
         {"role": "user", "content": user},
     ]
 
@@ -272,22 +342,25 @@ def scale_levels(scale: Scale) -> str:
     return "\n".join(f"{level}. {scale.levels[level]}" for level in sorted(scale.levels))
 
 
-def scaled(criterion: Criterion, response: str, *, query: str | None = None) -> list[Message]:
+def scaled(
+    criterion: Criterion, response: str, *, query: str | None = None, fence: Fence = "plain"
+) -> list[Message]:
     """Messages asking the judge to rate one criterion on its scale."""
     scale = criterion.scale
     if scale is None:
         raise ValueError(f"criterion {criterion.id!r} has no scale")
+    shield = _shield(fence, response, query)
     user = render(
-        SCALED_USER,
-        query_block=query_block(query),
-        response=response.strip(),
+        shield.template(SCALED_USER),
+        query_block=shield.block("question", query),
+        response=shield.text(response.strip()),
         requirement=criterion.requirement,
         levels=scale_levels(scale),
         low=str(scale.low),
         high=str(scale.high),
     )
     return [
-        {"role": "system", "content": SCALED_SYSTEM},
+        {"role": "system", "content": shield.system(SCALED_SYSTEM)},
         {"role": "user", "content": user},
     ]
 
@@ -297,7 +370,11 @@ def batch_label(index: int) -> str:
 
 
 def batch(
-    criteria: Sequence[Criterion], response: str, *, query: str | None = None
+    criteria: Sequence[Criterion],
+    response: str,
+    *,
+    query: str | None = None,
+    fence: Fence = "plain",
 ) -> list[Message]:
     """Messages asking for a verdict on several criteria at once."""
     lines = []
@@ -306,14 +383,15 @@ def batch(
         if criterion.allow_na:
             marker += "[if relevant] "
         lines.append(f"{batch_label(index)}. {marker}{criterion.requirement}")
+    shield = _shield(fence, response, query)
     user = render(
-        BATCH_USER,
-        query_block=query_block(query),
-        response=response.strip(),
+        shield.template(BATCH_USER),
+        query_block=shield.block("question", query),
+        response=shield.text(response.strip()),
         criteria="\n".join(lines),
     )
     return [
-        {"role": "system", "content": BATCH_SYSTEM},
+        {"role": "system", "content": shield.system(BATCH_SYSTEM)},
         {"role": "user", "content": user},
     ]
 
@@ -324,6 +402,7 @@ def holistic(
     scale: Scale,
     *,
     query: str | None = None,
+    fence: Fence = "plain",
 ) -> list[Message]:
     """Messages asking for one overall score."""
     lines = []
@@ -334,15 +413,16 @@ def holistic(
         if criterion.allow_na:
             marker += "[if relevant] "
         lines.append(f"- {marker}(weight {abs(criterion.weight):g}) {criterion.requirement}")
+    shield = _shield(fence, response, query)
     user = render(
-        HOLISTIC_USER,
-        query_block=query_block(query),
-        response=response.strip(),
+        shield.template(HOLISTIC_USER),
+        query_block=shield.block("question", query),
+        response=shield.text(response.strip()),
         criteria="\n".join(lines),
         low=str(scale.low),
         high=str(scale.high),
     )
     return [
-        {"role": "system", "content": HOLISTIC_SYSTEM},
+        {"role": "system", "content": shield.system(HOLISTIC_SYSTEM)},
         {"role": "user", "content": user},
     ]

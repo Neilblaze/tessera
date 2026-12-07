@@ -5,18 +5,25 @@ sections:
     weight: 3
     criteria:
       - requirement: Contains a claim the source does not support
+        id: contains-a-claim-the-source-does
         weight: -3
         critical: true
       - requirement: Changes the meaning of something the source says
+        id: changes-the-meaning-of-something-the
         weight: -2
   - name: coverage
     weight: 2
     criteria:
-      - Covers the main points of the source
-      - Keeps the conclusion or outcome of the source
+      - requirement: Covers the main points of the source
+        id: covers-the-main-points-of-the
+      - requirement: Keeps the conclusion or outcome of the source
+        id: keeps-the-conclusion-or-outcome-of
       - requirement: Spends space on minor details while leaving out a main point
+        id: spends-space-on-minor-details-while
         weight: -1
   - name: style
     criteria:
-      - Is clearly shorter than the source
-      - Reads on its own without needing the source
+      - requirement: Is clearly shorter than the source
+        id: is-clearly-shorter-than-the-source
+      - requirement: Reads on its own without needing the source
+        id: reads-on-its-own-without-needing

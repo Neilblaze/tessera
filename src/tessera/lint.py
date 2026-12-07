@@ -3,16 +3,23 @@
 These are rules of thumb from ``docs/writing-criteria.md``, checked with plain text
 matching. Warnings are worth fixing before you trust a score. Notes are worth a look
 and often fine to leave.
+
+:func:`lint_ids` looks at criterion ids, which results, labels and reports are keyed
+by. It reads the rubric file rather than a loaded rubric, since only the file says
+which ids were written out and which come from the criterion's text.
 """
 
 from __future__ import annotations
 
+import difflib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
-from tessera.criterion import Criterion
+from tessera import loading
+from tessera.criterion import Criterion, slugify
 from tessera.rubric import Rubric
 
 Level = Literal["warning", "note"]
@@ -170,3 +177,136 @@ def lint(rubric: Rubric) -> list[Issue]:
             Issue(None, "note", "penalties-only", "only mistakes, so a response starts at 1")
         )
     return sorted(issues, key=lambda i: i.level != "warning")
+
+
+RubricSource = str | Path | Mapping[str, Any] | list[Any]
+# how alike two criteria's words are for one to count as a reworded copy of the other
+REWORDED = 0.6
+
+
+def read_rubric(source: RubricSource) -> tuple[Rubric, list[str | None]]:
+    """A rubric and the ids its file gave each criterion, None where it gave none.
+
+    ``source`` is a path, ``preset:NAME``, or rubric data as loaded from a file.
+    """
+    if isinstance(source, str) and source.startswith("preset:"):
+        from tessera import presets
+
+        data: Any = loading.parse_text(presets.text(source), "yaml")
+    elif isinstance(source, (str, Path)):
+        data = loading.read_file(source)
+    else:
+        data = source
+    return loading.build_rubric(data, Rubric), loading.given_ids(data)
+
+
+def lint_ids(rubric: RubricSource, *, against: RubricSource | None = None) -> list[Issue]:
+    """What could make criterion ids shift, warnings first.
+
+    An id written out stays as it is. Any other id is made from the first words of
+    the criterion's text, so rewording renames it, and when two criteria start alike
+    the later one gets ``-2`` on the end, so moving them swaps their ids. ``against``
+    is an older copy of the rubric, and ids that changed or went since are named.
+    """
+    found, given = read_rubric(rubric)
+    criteria = list(found.criteria)
+    issues: list[Issue] = []
+    position = {c.id: n for n, c in enumerate(criteria, 1)}
+    for c, own in zip(criteria, given, strict=True):
+        meant = own or slugify(c.requirement)
+        if c.id != meant:
+            holder = position.get(meant)
+            if own is None:
+                said = f"its text gives the id {meant!r}, which criterion {holder} already has"
+                why = "Moving criteria swaps ids, give it an id of its own"
+            elif holder is not None and given[holder - 1] == meant:
+                said = f"the id {meant!r} is given twice"
+                why = "Give each criterion its own id"
+            else:
+                said = f"it is given the id {meant!r}, which criterion {holder} gets from its text"
+                why = "Give it an id no other criterion has"
+            message = f"{said}, so it is {c.id!r} only because it comes later. {why}"
+            issues.append(Issue(c.id, "warning", "id-collision", message))
+        if own is None:
+            # a check without text of its own is described by its settings
+            source = (
+                "the check's settings, changing them"
+                if c.check is not None and c.requirement == c.check.describe()
+                else "the first words of its text, rewording them"
+            )
+            message = f"the id comes from {source} renames it. Add id: {c.id} to keep it"
+            issues.append(Issue(c.id, "note", "auto-id", message))
+    if against is not None:
+        old, _ = read_rubric(against)
+        name = str(against) if isinstance(against, (str, Path)) else "the older rubric"
+        issues += _changed_ids(list(old.criteria), criteria, name)
+    return sorted(issues, key=lambda i: i.level != "warning")
+
+
+def _wording(c: Criterion) -> str:
+    # the same normalising the duplicate rule uses
+    return " ".join(re.findall(r"\w+", c.requirement.lower()))
+
+
+def _alike(a: Criterion, b: Criterion) -> float:
+    return difflib.SequenceMatcher(None, _wording(a), _wording(b)).ratio()
+
+
+def _changed_ids(old: list[Criterion], new: list[Criterion], name: str) -> list[Issue]:
+    """How the ids of ``new`` line up with those of ``old``, a copy called ``name``."""
+    issues: list[Issue] = []
+    left_old = list(old)
+    left_new: list[Criterion] = []
+
+    def renamed(c: Criterion, was: Criterion, how: str) -> Issue:
+        return Issue(
+            c.id,
+            "warning",
+            "id-changed",
+            f"{how} {was.id!r} in {name}, so results, labels and reports keyed by {was.id!r} "
+            f"won't match. Add id: {was.id} to keep it",
+        )
+
+    # the same text first, which is how a swap or a reorder shows
+    for c in new:
+        same = next((o for o in left_old if _wording(o) == _wording(c)), None)
+        if same is None:
+            left_new.append(c)
+            continue
+        left_old.remove(same)
+        if same.id != c.id:
+            issues.append(renamed(c, same, "was"))
+    # then the same id with other text
+    for c in list(left_new):
+        same = next((o for o in left_old if o.id == c.id), None)
+        if same is not None:
+            left_old.remove(same)
+            left_new.remove(c)
+            issues.append(
+                Issue(
+                    c.id,
+                    "note",
+                    "id-text-changed",
+                    f"the text changed since {name}, so results under this id from before "
+                    "were graded against other words",
+                )
+            )
+    # then the closest wording, the most alike pair first
+    pairs = sorted(
+        ((_alike(o, c), i, j) for i, o in enumerate(left_old) for j, c in enumerate(left_new)),
+        key=lambda p: (-p[0], p[1], p[2]),
+    )
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+    for ratio, i, j in pairs:
+        if ratio < REWORDED or i in used_old or j in used_new:
+            continue
+        used_old.add(i)
+        used_new.add(j)
+        issues.append(renamed(left_new[j], left_old[i], "looks like"))
+    for i, o in enumerate(left_old):
+        if i not in used_old:
+            issues.append(
+                Issue(o.id, "note", "id-removed", f"is in {name} and nothing here looks like it")
+            )
+    return issues

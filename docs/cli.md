@@ -13,6 +13,8 @@ Repeat `-j` to have several judges grade together. They vote as a jury by defaul
 
 The command line leaves judges as they are unless you say otherwise. `--tune` applies what tessera knows about each model, as the MCP server always does, so thinking goes off where it's optional and Ollama gets a context window big enough to grade in. `--num-ctx` sets that window for Ollama judges yourself, and `--temperature` and `--retries` set the sampling temperature and how many repair prompts a reply that can't be read gets. `--tokens v2` sizes prompts with the token estimate that becomes the default in 0.5, and `--refit` asks once more with less when a server says a prompt was too long, see [Context windows](judges.md#context-windows).
 
+`--fence nonce` puts each response, question and agent run between tags named after it and breaks up anything in it that looks like part of the prompt, see [Text that tries to steer the judge](graders.md#text-that-tries-to-steer-the-judge). It goes to every judge's grader, and `TESSERA_FENCE=nonce` does the same when the option is left out.
+
 A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, a sample that couldn't be graded at all counts as below it, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
 
 A few rubrics ship with tessera as starting points, for RAG answers, summaries, support replies, whole agent runs, refusals, instruction following and code answers.
@@ -23,9 +25,16 @@ tessera presets rag-answer > my-rag.yaml
 tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j ollama:qwen3:4b
 ```
 
+`tessera lint` reads a rubric for criteria a small judge is likely to read two ways, see [Writing criteria](writing-criteria.md). `--ids` also points out criteria whose [id](rubrics.md#criterion-ids) would change if their text were reworded, or if criteria that start alike were moved around. `--against OLD` names the ids that changed or went since an older copy of the rubric, and implies `--ids`. Without either option the output and exit status are what they always were.
+
+```bash
+git show main:rubric.yaml > /tmp/rubric-main.yaml
+tessera lint rubric.yaml --against /tmp/rubric-main.yaml
+```
+
 With `-o`, each result is written as soon as its sample is graded, so a run you stop halfway keeps what it had. When the run ends the file is rewritten in input order, swapped in whole when it is a plain file, and written through when it is a link or something like `/dev/stdout`. In a terminal, a progress line with the running mean goes to stderr.
 
-`--resume` picks a stopped run back up. It keeps the samples `-o` already has fully graded, grades the rest, and writes the file in input order as usual. A sample that failed, or that has criteria the judge never answered because the server went down, is graded again. When the run wrote a `--manifest`, a rubric that changed since is refused, since the old and new scores wouldn't mean the same thing. Without one the ids are all it goes on, so keep the input the same.
+`--resume` picks a stopped run back up. It keeps the samples `-o` already has fully graded, grades the rest, and writes the file in input order as usual. A sample that failed, or that has criteria the judge never answered because the server went down, is graded again. When the run wrote a `--manifest`, a rubric that changed since is refused, since the old and new scores wouldn't mean the same thing, and so is a fence other than the one the run used. When only tessera's prompt templates changed since, after an upgrade say, stderr says so and the run goes on. Without a manifest the ids are all it goes on, so keep the input the same.
 
 `--stream` is for files too big to hold. The input is read as the graders free up, only running numbers are kept, and `-o` stays in the order samples finished. The summary has the same fields, with the interval for the mean from the normal approximation rather than the bootstrap. It works with `--resume` too.
 
@@ -52,7 +61,7 @@ tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
 
 `--usage` adds the judge calls, tokens and time each sample took to its result and the totals to the summary, `--manifest` writes a record of how the run was made next to `-o`, and `-v` logs retries, repairs and failures on stderr. [Seeing what a run did](observability.md) has the details.
 
-`report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs.
+`report` writes markdown with each run's mean and interval, the gap to the baseline (the first run unless `--baseline` names another) measured on the samples both runs graded, the criteria whose pass rate moved, and the samples that moved most. `--fail-if-worse` exits with status 1 when a run is clearly worse. When two runs share too few graded samples there is nothing to compare, so add `--min-paired 20` to fail in that case too, and `--min-coverage` to leave thinly graded samples out of both runs. When the runs have a manifest next to them and those say a run was graded with other prompts than the baseline, after an upgrade or with another fence, stderr says so, since part of any change may come from the prompts. The exit status stays the same.
 
 Samples that come in groups, like several tries of each task or several questions about one document, aren't independent, and counting them as if they were makes every interval too narrow. `--cluster KEY` resamples whole groups instead. `--cluster id` groups the tries that share a sample id, and any other key groups samples by that key in their metadata. The report then says how many groups the shared samples came in, and `--fail-if-worse` and `--no-worse-than` go by the grouped interval. With fewer than about 10 groups the interval is still a little narrow. When ids repeat and no grouping was asked for, `report` prints a note, since grouping by id becomes the default in 0.5. `--no-cluster` keeps each try separate, as now, without the note.
 
@@ -88,7 +97,7 @@ tessera export graded.jsonl --to langfuse --no-reasons -o scores.jsonl
 
 ## As an MCP server
 
-`tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra.
+`tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra, and runs on version 1 or 2 of the `mcp` package.
 
 ```json
 {
@@ -114,9 +123,12 @@ Whoever calls these tools may be a model that has read untrusted text, so the se
 | `TESSERA_MCP_MAX_CHARS` | characters of text per call, 100000 by default |
 | `TESSERA_MCP_MAX_CLAIMS` | sentences per grounding check, 200 by default |
 | `TESSERA_MCP_VERBOSE_ERRORS` | `1` returns the full error text, which can include what the judge's server sent back |
+| `TESSERA_FENCE` | `nonce` fences the text `grade` sends the judge, see [Text that tries to steer the judge](graders.md#text-that-tries-to-steer-the-judge) |
 
 A spec a call picked through `*` never gets an API key from the environment sent anywhere but that provider's own host. `TESSERA_JUDGE` and the specs you list by name follow the usual [key rules](judges.md), since you chose them. Errors come back as a short kind, like `judge failed`.
 
 `grade` takes a `min_coverage` as well. When less than that share of the rubric's weight could be graded, its `score` is `null` and `error` says why, so an agent can't mistake a judge outage for a verdict.
 
 `check_grounding` returns the `score`, the `unsupported` sentences, how many were `checked`, the `unchecked` ones the judge gave no readable answer for, and the `coverage`. When there were sentences but none got an answer, the score is 0 rather than 1.
+
+Each tool comes with a title and annotations that clients can show or act on. All four have `readOnlyHint` set, since none of them changes anything. `grade`, `compare` and `check_grounding` have `openWorldHint` set too, since the judge they call can be a server elsewhere, and `list_presets` doesn't. A call the server refuses, like one naming a judge you didn't allow, says why on either version of the `mcp` package.

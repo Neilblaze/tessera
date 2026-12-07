@@ -10,12 +10,18 @@ Needs the ``local`` extra, ``pip install "tessera-evals[local]"``.
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
+import warnings
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message, shape_messages
+
+SpecialTokens = Literal["escape", "keep"]
+
+_warned = False
 
 
 class Transformers:
@@ -25,6 +31,14 @@ class Transformers:
     objects you already loaded to skip loading. ``template_kwargs`` go to the chat
     template on every call, ``{"enable_thinking": False}`` for Qwen3 and friends,
     which :func:`tessera.profiles.tune` sets for you.
+
+    The chat template reads a control token like ``<|im_end|>`` in a message as the
+    real thing, so a response holding one can end its turn and write the judge's
+    reply. ``special_tokens="escape"`` puts a space after the first character of each
+    control token the model's template uses, and of its bos and eos tokens, in every
+    message before the template reads it. ``"keep"`` leaves the messages as they are.
+    Left out, it keeps them too, with a ``FutureWarning`` the first time a message
+    holds one, and escaping becomes the default in 0.5.
     """
 
     def __init__(
@@ -38,7 +52,16 @@ class Transformers:
         template_kwargs: Mapping[str, Any] | None = None,
         fold_system: bool = False,
         system_suffix: str = "",
+        special_tokens: SpecialTokens | None = None,
     ) -> None:
+        if special_tokens not in (None, "escape", "keep"):
+            raise ValueError(
+                f"special_tokens should be escape, keep or None, got {special_tokens!r}"
+            )
+        self.special_tokens = special_tokens
+        # read from the tokenizer once it is loaded
+        self._controls: re.Pattern[str] | None = None
+        self._controls_read = False
         if isinstance(model, str):
             self.model = model
             self._model: Any = None
@@ -64,7 +87,32 @@ class Transformers:
             found["fold_system"] = True
         if self.system_suffix:
             found["system_suffix"] = self.system_suffix
+        if self.special_tokens == "escape":
+            # only when on, so the keys of every judge that leaves it out stay the same
+            found["special_tokens"] = "escape"
         return found
+
+    def _guard(self, tokenizer: Any, messages: list[Message]) -> list[Message]:
+        """``messages`` with the model's control tokens broken up, when escaping is on."""
+        if self.special_tokens == "keep":
+            return messages
+        if not self._controls_read:
+            self._controls = control_pattern(tokenizer)
+            self._controls_read = True
+        pattern = self._controls
+        if pattern is None:
+            return messages
+        if self.special_tokens is None:
+            found = next((m for m in (pattern.search(x["content"]) for x in messages) if m), None)
+            if found is not None:
+                _warn_once(self.model, found.group())
+            return messages
+
+        def escape(match: re.Match[str]) -> str:
+            token = match.group()
+            return token[0] + " " + token[1:]
+
+        return [{"role": m["role"], "content": pattern.sub(escape, m["content"])} for m in messages]
 
     def _load(self) -> tuple[Any, Any]:
         if self._model is not None and self._tokenizer is not None:
@@ -112,6 +160,7 @@ class Transformers:
             shaped = shape_messages(
                 messages, fold_system=self.fold_system, system_suffix=self.system_suffix
             )
+            shaped = self._guard(tokenizer, shaped)
             try:
                 inputs = tokenizer.apply_chat_template(
                     shaped,
@@ -187,3 +236,49 @@ class Transformers:
                 ]
             )
         return out
+
+
+def control_tokens(tokenizer: Any) -> list[str]:
+    """The special tokens ``tokenizer``'s chat template writes, and its bos and eos.
+
+    Longest first, so a token that starts another one is matched after it.
+    """
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, Mapping):
+        # named templates, tool use and the like
+        template = "\n".join(str(t) for t in template.values())
+    if not isinstance(template, str):
+        template = ""
+    found: set[str] = set()
+    added = getattr(tokenizer, "added_tokens_decoder", None)
+    for token in added.values() if isinstance(added, Mapping) else ():
+        content = getattr(token, "content", None)
+        if getattr(token, "special", False) and isinstance(content, str) and content.strip():
+            if content in template:
+                found.add(content)
+    for name in ("bos_token", "eos_token"):
+        value = getattr(tokenizer, name, None)
+        if isinstance(value, str) and value.strip():
+            found.add(value)
+    return sorted(found, key=lambda t: (-len(t), t))
+
+
+def control_pattern(tokenizer: Any) -> re.Pattern[str] | None:
+    """A pattern for :func:`control_tokens`, None when the tokenizer has none."""
+    tokens = control_tokens(tokenizer)
+    return re.compile("|".join(re.escape(t) for t in tokens)) if tokens else None
+
+
+def _warn_once(model: str, token: str) -> None:
+    global _warned
+    if _warned:
+        return
+    _warned = True
+    warnings.warn(
+        f"a message to {model} holds {token!r}, one of its control tokens, and the chat "
+        "template reads it as one, so graded text can end its turn early. Pass "
+        "special_tokens='escape' to break such tokens up, which becomes the default in "
+        "0.5, or special_tokens='keep' to keep this",
+        FutureWarning,
+        stacklevel=2,
+    )

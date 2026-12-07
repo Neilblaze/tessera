@@ -134,7 +134,12 @@ class Guardian(Grader):
     Criteria tagged ``prompt`` are checked against the query alone, the way the
     jailbreak risk works. Pass ``documents`` to :meth:`grade` for the groundedness
     and context relevance risks.
+
+    The prompts follow Granite Guardian's own format, so there is no fence to choose
+    and ``TESSERA_FENCE`` leaves them alone.
     """
+
+    takes_fence = False
 
     def __init__(
         self,

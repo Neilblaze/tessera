@@ -148,17 +148,35 @@ class Trajectory(BaseModel):
         return estimate_tokens(self.render(max_step_tokens=max_step_tokens))
 
 
-def render_step(index: int, step: Step, max_tokens: int = 300) -> str:
+def render_step(index: int, step: Step, max_tokens: int = 300, *, mark_lines: bool = False) -> str:
+    """One step as the judge reads it, like ``[3] tool search: two results``.
+
+    With ``mark_lines`` each line after the first of a step's text, error and tool
+    calls starts with ``|``, so a tool output holding ``[4] assistant: ...`` can't pass
+    for a step of its own.
+    """
     who: str = step.role
     if step.role == "tool":
         who = f"tool {step.name}" if step.name else "tool"
     elif step.agent:
         who = f"{step.role} ({step.agent})"
     body, _ = truncate_middle(step.content.strip(), max_tokens) if step.content else ("", False)
+    error = step.error
+    calls = [call.signature() for call in step.tool_calls]
+    if mark_lines:
+        who = " ".join(who.splitlines())
+        body = _marked(body)
+        error = _marked(error) if error else error
+        calls = [_marked(call) for call in calls]
     head = f"[{index}] {who}"
     parts = [f"{head}: {body}" if body else head]
-    if step.error:
-        parts.append(f"    error: {step.error}")
-    for call in step.tool_calls:
-        parts.append(f"    calls {call.signature()}")
+    if error:
+        parts.append(f"    error: {error}")
+    for call in calls:
+        parts.append(f"    calls {call}")
     return "\n".join(parts)
+
+
+def _marked(text: str) -> str:
+    # every kind of line break, some tokenizers read a lone \r as one too
+    return "\n  | ".join(text.splitlines())

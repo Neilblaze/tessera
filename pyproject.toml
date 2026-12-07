@@ -33,7 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["transformers>=4.51", "torch>=2.2", "accelerate>=1.0"]
-mcp = ["mcp>=1.26,<2"]
+mcp = ["mcp>=1.26,<3"]
 
 [project.urls]
 Homepage = "https://github.com/Neilblaze/tessera"

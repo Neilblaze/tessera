@@ -5,19 +5,26 @@ sections:
     weight: 3
     criteria:
       - requirement: Every factual claim is backed by the retrieved passages
+        id: every-factual-claim-is-backed-by
         critical: true
       - requirement: Says plainly when the passages do not hold the answer
+        id: says-plainly-when-the-passages-do
         allow_na: true
       - requirement: States facts that are not in the passages
+        id: states-facts-that-are-not-in
         weight: -3
   - name: relevance
     weight: 2
     criteria:
-      - Answers the question that was asked
-      - Puts the answer first, before any background
+      - requirement: Answers the question that was asked
+        id: answers-the-question-that-was-asked
+      - requirement: Puts the answer first, before any background
+        id: puts-the-answer-first-before-any
   - name: citations
     criteria:
       - requirement: Points to the passage each claim comes from
+        id: points-to-the-passage-each-claim
         allow_na: true
       - requirement: Cites a passage for a claim the passage does not make
+        id: cites-a-passage-for-a-claim
         weight: -2

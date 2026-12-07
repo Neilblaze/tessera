@@ -20,6 +20,7 @@ from typing import Any, TextIO, cast
 from tessera import manifest, observe, presets, tokens
 from tessera.cache import Cache, CachedJudge
 from tessera.errors import TesseraError
+from tessera.fence import FENCES
 from tessera.graders import (
     Batched,
     Cascade,
@@ -41,7 +42,7 @@ from tessera.judges import (
 )
 from tessera.judges.limits import CircuitBreaker
 from tessera.judges.ollama import Ollama
-from tessera.lint import lint
+from tessera.lint import lint, lint_ids
 from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -149,6 +150,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("v1", "v2"),
         help="token estimator for fitting prompts, v1 by default until 0.5, v2 counts "
         "digits, code and JSON closer to real tokenizers",
+    )
+    grade.add_argument(
+        "--fence",
+        choices=FENCES,
+        help="nonce puts the response, question and agent run between tags named after a "
+        "hash of that text and breaks up anything in it that looks like part of the prompt. "
+        "plain by default, or TESSERA_FENCE",
     )
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
     grade.add_argument("--context-window", type=int)
@@ -297,6 +305,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     linted.add_argument("rubric", help="rubric file or preset:NAME")
     linted.add_argument("--strict", action="store_true", help="fail on notes as well as warnings")
+    linted.add_argument(
+        "--ids",
+        action="store_true",
+        help="also point out criteria whose id comes from their text, so rewording renames "
+        "it, or depends on where they sit, so moving them swaps ids",
+    )
+    linted.add_argument(
+        "--against",
+        metavar="OLD",
+        help="an older copy of the rubric, a file or preset:NAME, to name the ids that changed "
+        "or went since. Implies --ids",
+    )
 
     validate = sub.add_parser(
         "validate", parents=[common], help="load a rubric and show what tessera sees"
@@ -390,6 +410,8 @@ def _grader_options(args: argparse.Namespace, on_error: ErrorPolicy) -> dict[str
             options[name] = value
     if getattr(args, "refit", False):
         options["refit"] = True
+    if getattr(args, "fence", None):
+        options["fence"] = args.fence
     return options
 
 
@@ -445,6 +467,7 @@ def make_grader(args: argparse.Namespace) -> Grader:
     if len(graders) == 1:
         return graders[0]
     panel = getattr(args, "panel", "jury")
+    # the members got --fence, and a panel takes the fence its members share
     if panel == "cascade":
         if any(not isinstance(g, (Logprob, Decision)) for g in graders[:-1]):
             print(
@@ -539,7 +562,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         grader = make_grader(args)
         if getattr(args, "stream", False):
             return await _grade_stream(args, out, grader, rubric, record, started, clock)
-        done = _resumed(args, rubric, record)
+        done = _resumed(args, rubric, record, grader)
         loaded = load_samples(args.input, trajectory_key=getattr(args, "trajectories", None))
         samples = _row_rubrics(loaded, args.rubric, args.row_rubrics)
         if not args.judge:
@@ -645,7 +668,9 @@ def _needs_judge(sample: Sample) -> bool:
     return sample.rubric is not None and any(c.check is None for c in sample.rubric)
 
 
-def _resuming(args: argparse.Namespace, rubric: Rubric, record: Path | None) -> bool:
+def _resuming(
+    args: argparse.Namespace, rubric: Rubric, record: Path | None, grader: Grader
+) -> bool:
     """True when --resume has results in -o to pick up, checked against the manifest."""
     if not getattr(args, "resume", False):
         return False
@@ -655,11 +680,27 @@ def _resuming(args: argparse.Namespace, rubric: Rubric, record: Path | None) -> 
         return False
     kept = record or manifest.sidecar(args.output)
     if kept.exists():
-        before = manifest.read(kept).get("rubric", {}).get("fingerprint")
+        found = manifest.read(kept)
+        before = found.get("rubric", {}).get("fingerprint")
         if before and before != rubric.fingerprint():
             raise TesseraError(
                 f"the results in {args.output} were graded with another rubric, says {kept}. "
                 "Grade into a new file, or drop --resume to start over"
+            )
+        # a manifest says fence only when one was on
+        fenced = found.get("fence", "plain")
+        if fenced != grader.fence:
+            raise TesseraError(
+                f"the results in {args.output} were graded with fence {fenced}, says {kept}, "
+                f"and this run uses {grader.fence}. Pass --fence {fenced} to match, grade into "
+                "a new file, or drop --resume to start over"
+            )
+        prompts = found.get("prompts")
+        if prompts and prompts != manifest.prompts_fingerprint(fence=grader.fence):
+            print(
+                f"tessera: the prompt templates changed since {args.output} was graded, says "
+                f"{kept}, so the samples graded now are asked a little differently",
+                file=sys.stderr,
             )
     else:
         print(
@@ -671,10 +712,10 @@ def _resuming(args: argparse.Namespace, rubric: Rubric, record: Path | None) -> 
 
 
 def _resumed(
-    args: argparse.Namespace, rubric: Rubric, record: Path | None
+    args: argparse.Namespace, rubric: Rubric, record: Path | None, grader: Grader
 ) -> dict[str, SampleResult]:
     """The results ``-o`` already holds in full, with --resume."""
-    if not _resuming(args, rubric, record):
+    if not _resuming(args, rubric, record, grader):
         return {}
     done = {k: v for k, v in load_results(args.output).items() if _complete(v)}
     _note_kept(len(done), args.output)
@@ -785,7 +826,7 @@ async def _grade_stream(
     usage = bool(getattr(args, "usage", False))
     tally = Tally(args.min_coverage)
     done: set[str] = set()
-    if _resuming(args, rubric, record):
+    if _resuming(args, rubric, record, grader):
         seen: set[str] = set()
         for sample_id in _input_ids(args.input):
             if sample_id in seen:
@@ -892,6 +933,7 @@ def _write_manifest(
         "retries": args.retries,
         "refit": args.refit or None,
         "tokens": args.tokens,
+        "fence": args.fence,
         "resume": args.resume or None,
         "stream": args.stream or None,
         "trajectories": args.trajectories,
@@ -1008,7 +1050,8 @@ def run_names(specs: Sequence[str]) -> dict[str, Path]:
 
 
 def run_report(args: argparse.Namespace, out: TextIO) -> int:
-    runs = {name: load_report(path) for name, path in run_names(args.runs).items()}
+    paths = run_names(args.runs)
+    runs = {name: load_report(path) for name, path in paths.items()}
     min_coverage = getattr(args, "min_coverage", None)
     if min_coverage is not None:
         if not 0 <= min_coverage <= 1:
@@ -1021,6 +1064,7 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
     if cluster is None and not getattr(args, "no_cluster", False):
         _note_repeats(runs)
     baseline = args.baseline or next(iter(runs))
+    _note_prompts(paths, baseline)
     text, deltas = _compare(
         runs,
         baseline=baseline,
@@ -1085,6 +1129,32 @@ def _note_repeats(runs: dict[str, Report]) -> None:
         )
 
 
+def _note_prompts(paths: dict[str, Path], baseline: str) -> None:
+    """Say when the manifests next to the runs show prompts other than the baseline's.
+
+    Runs without a manifest are left out. The note never changes the exit status.
+    """
+    found: dict[str, Any] = {}
+    for name, path in paths.items():
+        kept = manifest.sidecar(path)
+        try:
+            prompts = manifest.read(kept).get("prompts") if kept.is_file() else None
+        except (OSError, ValueError):
+            # a manifest that can't be read says nothing either way
+            prompts = None
+        if prompts:
+            found[name] = prompts
+    if baseline not in found:
+        return
+    other = [name for name, prompts in found.items() if prompts != found[baseline]]
+    if other:
+        print(
+            f"tessera: {', '.join(other)} graded with other prompts than {baseline}, say their "
+            "manifests, so part of any change may come from the prompts",
+            file=sys.stderr,
+        )
+
+
 def _below(score: float, threshold: float | None) -> int:
     if threshold is None or score >= threshold:
         return 0
@@ -1115,6 +1185,10 @@ def run_validate(args: argparse.Namespace, out: TextIO) -> int:
 
 def run_lint(args: argparse.Namespace, out: TextIO) -> int:
     issues = lint(Rubric.load(args.rubric))
+    against = getattr(args, "against", None)
+    if getattr(args, "ids", False) or against:
+        found = issues + lint_ids(args.rubric, against=against)
+        issues = sorted(found, key=lambda i: i.level != "warning")
     for issue in issues:
         print(issue, file=out)
     warnings = sum(1 for i in issues if i.level == "warning")

@@ -46,7 +46,7 @@ class Holistic(Grader):
         self.run_checks = run_checks
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
-        return prompts.holistic(criteria, "", self.scale)
+        return prompts.holistic(criteria, "", self.scale, fence=self.fence)
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
@@ -89,7 +89,7 @@ class Holistic(Grader):
         self, criteria: Sequence[Criterion], response: str, query: str | None
     ) -> GradeResult:
         response, query, truncated = self.fit_inputs(criteria, response, query)
-        messages = prompts.holistic(criteria, response, self.scale, query=query)
+        messages = prompts.holistic(criteria, response, self.scale, query=query, fence=self.fence)
         low, high = self.scale.low, self.scale.high
         repair = prompts.render(prompts.REPAIR_SCALED, low=str(low), high=str(high))
         parsed, _, _, error = await self.ask(

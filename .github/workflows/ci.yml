@@ -53,3 +53,5 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked --extra mcp --group integrations
       - run: uv run --locked --extra mcp --group integrations pytest -q -rs
+      # the lock holds mcp 1, the server runs on mcp 2 as well
+      - run: uv run --locked --extra mcp --with "mcp==2.3.0" pytest -q -rs tests/test_server.py

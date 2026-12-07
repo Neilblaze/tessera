@@ -26,9 +26,9 @@ from typing import Any, Literal, TypeVar
 
 from tessera import observe
 from tessera.criterion import Criterion
+from tessera.fence import Fence
 from tessera.graders.base import Grader, assemble, run_check
-from tessera.graders.decision import grader_for
-from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
+from tessera.graders.panels import PanelMode, explicit, member, panel_mode, warn_legacy
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -156,7 +156,8 @@ class Jury(Grader):
     escalates when most of a jury failed. ``panels`` decides how the jury answers
     prompts made elsewhere, like the windows of an agent run, see
     :mod:`tessera.graders.panels`. Each juror fits the response to its own window,
-    so ``refit`` goes on the jurors.
+    so ``refit`` goes on the jurors. ``fence`` goes on the jurors built here from
+    judges and specs, and jurors passed in as graders have to use the same one.
     """
 
     takes_decision_models = True
@@ -173,6 +174,7 @@ class Jury(Grader):
         timeout: float | None = None,
         confidence: Share = "answered",
         panels: PanelMode | None = None,
+        fence: Fence | None = None,
     ) -> None:
         if isinstance(jurors, str) or len(jurors) < 2:
             raise ValueError("a jury needs at least two jurors")
@@ -180,7 +182,7 @@ class Jury(Grader):
             raise ValueError(f"unknown method {method!r}")
         if confidence not in ("answered", "all"):
             raise ValueError(f"confidence should be answered or all, got {confidence!r}")
-        self.jurors = [grader_for(j, concurrency=concurrency) for j in jurors]
+        self.jurors = [member(j, concurrency=concurrency, fence=fence) for j in jurors]
         if weights is not None:
             if len(weights) != len(self.jurors):
                 raise ValueError("give one weight per juror")
@@ -206,6 +208,7 @@ class Jury(Grader):
             context_window=min(j.context_window for j in self.jurors),
             retries=first.retries,
             on_error=on_error,
+            fence=fence,
         )
 
     def pool(self, criterion: Criterion, votes: Sequence[CriterionResult]) -> CriterionResult:

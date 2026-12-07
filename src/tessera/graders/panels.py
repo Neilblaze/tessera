@@ -6,13 +6,22 @@ Debate asked only its first debater, a Cascade escalated only failed answers and
 Jury voted without a confidence and without its ``method``. ``panels="full"`` makes
 them answer as the panel they are, and becomes the default in 0.5. Until then
 ``TESSERA_PANELS=full`` turns it on everywhere.
+
+A panel and the members that send prompts use the same fence, see
+:mod:`tessera.fence`.
 """
 
 from __future__ import annotations
 
 import os
 import warnings
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+from tessera.fence import Fence, fence_mode
+
+if TYPE_CHECKING:
+    from tessera.graders.base import Grader
+    from tessera.judges import Judge
 
 PanelMode = Literal["legacy", "full"]
 MODES: tuple[PanelMode, ...] = ("legacy", "full")
@@ -33,6 +42,23 @@ def panel_mode(given: PanelMode | None) -> PanelMode:
 def explicit(given: PanelMode | None) -> bool:
     """True when the mode was chosen, so there's nothing to warn about."""
     return given is not None or bool(os.environ.get("TESSERA_PANELS", "").strip())
+
+
+def member(judge: Grader | Judge | str, *, concurrency: int, fence: Fence | None) -> Grader:
+    """``judge`` as a member of a panel.
+
+    A grader is used as it is. A judge or spec gets Decision or PerCriterion, and the
+    panel's fence when one was given.
+    """
+    from tessera.graders.base import Grader, writes_prompts
+    from tessera.graders.decision import grader_for
+
+    if isinstance(judge, Grader):
+        return judge
+    made = grader_for(judge, concurrency=concurrency)
+    if fence is not None and writes_prompts(made):
+        made.fence = fence_mode(fence)
+    return made
 
 
 def warn_legacy(kind: str, what: str) -> None:

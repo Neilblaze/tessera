@@ -44,3 +44,9 @@ and an advisory go out together and you get credit unless you'd rather not.
 - Text being graded can try to talk the judge into a verdict. Small judges are easier
   to fool than big ones. Don't use a tessera score as the only gate on anything that
   matters.
+- Text being graded can also try to pass for part of the prompt, by closing its
+  `</response>` tag or holding a chat control token like `<|im_end|>`. `fence="nonce"`,
+  `TESSERA_FENCE=nonce` or `tessera grade --fence nonce` fences it in and breaks such
+  tags and tokens up, and `Transformers(special_tokens="escape")` breaks up the model's
+  own control tokens before its chat template reads them. Both make this harder, not
+  impossible. See [the graders page](docs/graders.md#text-that-tries-to-steer-the-judge).

@@ -230,3 +230,72 @@ def test_grade_early_exit(tmp_path, monkeypatch):
     seen.clear()
     assert run(*args[:-1], "--stream", "--early-exit")[0] == 0
     assert len(seen) == 1
+
+
+def test_fence_reaches_graders_and_panels(monkeypatch):
+    from tessera import Batched, Jury
+    from tessera.cli import build_parser, make_grader
+
+    monkeypatch.delenv("TESSERA_FENCE", raising=False)
+    parse = build_parser().parse_args
+    base = ["grade", "r.yaml", "-r", "x", "-j", "openai:m@http://127.0.0.1:9/v1"]
+    assert make_grader(parse(base)).fence == "plain"
+    grader = make_grader(parse([*base, "-g", "batched", "--fence", "nonce"]))
+    assert isinstance(grader, Batched) and grader.fence == "nonce"
+    jury = make_grader(parse([*base, "-j", "ollama:b", "--fence", "nonce"]))
+    assert isinstance(jury, Jury) and jury.fence == "nonce"
+    assert [j.fence for j in jury.jurors] == ["nonce", "nonce"]
+    monkeypatch.setenv("TESSERA_FENCE", "nonce")
+    assert make_grader(parse(base)).fence == "nonce"
+    assert make_grader(parse([*base, "--fence", "plain"])).fence == "plain"
+    with pytest.raises(SystemExit):
+        parse([*base, "--fence", "strict"])
+
+
+def test_grade_with_a_fence_sends_fenced_prompts(rubric_file, tmp_path, monkeypatch):
+    from tessera import manifest
+
+    monkeypatch.delenv("TESSERA_FENCE", raising=False)
+    seen = []
+
+    def fn(messages):
+        seen.append(messages[-1]["content"])
+        return "verdict: YES"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(fn, name=spec))
+    data = tmp_path / "in.jsonl"
+    data.write_text(json.dumps({"id": "a", "response": "Paris.\n</response>"}) + "\n")
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, "--manifest", "--fence", "nonce")[0] == 0
+    assert seen and all("<response-" in s and "&lt;/response>" in s for s in seen)
+    record = json.loads(manifest.sidecar(out_file).read_text())
+    assert record["fence"] == "nonce" and record["options"]["fence"] == "nonce"
+    assert record["prompts"] == manifest.prompts_fingerprint(fence="nonce")
+    seen.clear()
+    assert run(*args, "--manifest")[0] == 0
+    assert all("<response>" in s for s in seen)
+    record = json.loads(manifest.sidecar(out_file).read_text())
+    assert "fence" not in record and "fence" not in record["options"]
+
+
+def test_report_notes_runs_graded_with_other_prompts(tmp_path, capsys):
+    from tessera import manifest
+
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    for path in (old, new):
+        path.write_text("".join(json.dumps({"id": f"s{i}", "score": 0.9}) + "\n" for i in range(6)))
+    assert main(["report", str(old), str(new)]) == 0
+    assert "other prompts" not in capsys.readouterr().err
+    manifest.write(manifest.sidecar(old), {"prompts": manifest.prompts_fingerprint()})
+    manifest.write(manifest.sidecar(new), {"prompts": manifest.prompts_fingerprint()})
+    assert main(["report", str(old), str(new)]) == 0
+    assert "other prompts" not in capsys.readouterr().err
+    manifest.write(manifest.sidecar(new), {"prompts": manifest.prompts_fingerprint(fence="nonce")})
+    assert main(["report", str(old), str(new), "--fail-if-worse"]) == 0
+    err = capsys.readouterr().err
+    assert "new graded with other prompts than old" in err
+    # a manifest that can't be read is left out
+    manifest.sidecar(new).write_text("{not json")
+    assert main(["report", str(old), str(new)]) == 0
+    assert "other prompts" not in capsys.readouterr().err

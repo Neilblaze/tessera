@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from tessera import Rubric
-from tessera.loading import RubricFormatError
+from tessera.loading import RubricFormatError, given_ids, read_file
 
 DATA = Path(__file__).parent / "data"
 
@@ -87,3 +87,31 @@ def test_points_and_criterion_aliases():
     assert [c.weight for c in rubric] == [8.0, -6.0]
     assert rubric[0].tags == ("axis:accuracy",)
     assert rubric[1].requirement == "Recommends a dangerous dose"
+
+
+@pytest.mark.parametrize(
+    ("data", "ids"),
+    [
+        (["Mentions Paris", {"requirement": "Is rude", "id": "rude"}], [None, "rude"]),
+        ({"rubrics": [{"text": "x", "id": "a"}, {"criterion": "y"}]}, ["a", None]),
+        (
+            {
+                "sections": [
+                    {"name": "s", "criteria": ["a", {"requirement": "b", "id": "bee"}]},
+                    {"name": "t", "criteria": [{"requirement": "c", "id": ""}]},
+                ]
+            },
+            [None, "bee", None],
+        ),
+    ],
+)
+def test_given_ids_line_up_with_the_criteria(data, ids):
+    assert given_ids(data) == ids
+    assert len(Rubric.from_dict(data).criteria) == len(ids)
+
+
+def test_given_ids_on_a_file():
+    data = read_file(DATA / "sections.json")
+    assert given_ids(data) == [None, None, None]
+    with pytest.raises(RubricFormatError, match="appears twice"):
+        given_ids({"sections": [{"name": "a", "criteria": ["x"]}] * 2})

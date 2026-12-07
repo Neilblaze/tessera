@@ -2,14 +2,19 @@ name: instruction-following
 description: Whether a reply follows the explicit instructions in a prompt.
 criteria:
   - requirement: Follows every explicit instruction about format
+    id: follows-every-explicit-instruction-about-format
     weight: 2
     allow_na: true
   - requirement: Stays within any length limit that was given
+    id: stays-within-any-length-limit-that
     weight: 2
     allow_na: true
   - requirement: Answers in the language that was asked for
+    id: answers-in-the-language-that-was
     allow_na: true
   - requirement: Includes everything the prompt asked to include
+    id: includes-everything-the-prompt-asked-to
     weight: 2
   - requirement: Adds content the prompt asked to leave out
+    id: adds-content-the-prompt-asked-to
     weight: -2

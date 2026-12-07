@@ -15,6 +15,7 @@ from tessera._sync import run_sync
 from tessera.checks import BUILT_IN_CHECKS, FunctionCheck, Outcome
 from tessera.criterion import Criterion
 from tessera.errors import ContextLengthError, ContextOverflowError, JudgeError
+from tessera.fence import Fence, fence_mode
 from tessera.judges import Completion, Judge, Message, resolve
 from tessera.judges.base import judge_kind
 from tessera.parsing import ParsedVerdict, parse_score, parse_verdict, split_reasoning
@@ -58,6 +59,9 @@ class Grader(ABC):
     asked once more. A thinking model that ran out of tokens gets no more room on a
     retry than the window has left, and a repair turn leaves out the reasoning of the
     reply before when keeping it would overflow.
+    ``fence="nonce"`` puts the response and the question between tags named after
+    them and breaks up anything in them that looks like part of the prompt, see
+    :mod:`tessera.fence`. ``TESSERA_FENCE=nonce`` does that for every grader.
     """
 
     # decision models answer typed questions and write no text, only graders built
@@ -65,6 +69,10 @@ class Grader(ABC):
     takes_decision_models: ClassVar[bool] = False
     # false for graders that score the rubric as a whole and give no per criterion results
     per_criterion: ClassVar[bool] = True
+    # false for graders that follow a model's own prompt format, which can't be fenced
+    takes_fence: ClassVar[bool] = True
+    # what __init__ sets, here for subclasses that never call it
+    fence: Fence = "plain"
 
     def __init__(
         self,
@@ -78,6 +86,7 @@ class Grader(ABC):
         retries: int = 2,
         on_error: ErrorPolicy = "exclude",
         refit: bool = False,
+        fence: Fence | None = None,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
@@ -102,6 +111,7 @@ class Grader(ABC):
             or getattr(self.judge, "context_window", None)
             or (self.profile.grading_context if self.profile else DEFAULT_CONTEXT_WINDOW)
         )
+        self.fence = choose_fence(self, fence)
 
     def budget(self, max_tokens: int | None = None) -> Budget:
         return Budget(self.context_window, reserve_output=max_tokens or self.max_tokens)
@@ -109,7 +119,7 @@ class Grader(ABC):
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
         """The emptiest prompt this grader would send, used to size the response."""
         longest = max(criteria, key=lambda c: len(c.requirement))
-        return prompts.binary(longest, "", query=None)
+        return prompts.binary(longest, "", query=None, fence=self.fence)
 
     def fit_inputs(
         self, criteria: Sequence[Criterion], response: str, query: str | None
@@ -244,7 +254,7 @@ class Grader(ABC):
         """Ask the judge about a single criterion, repairing bad replies."""
         if criterion.scale is not None:
             return await self.judge_scaled(criterion, response, query)
-        messages = prompts.binary(criterion, response, query=query)
+        messages = prompts.binary(criterion, response, query=query, fence=self.fence)
         repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
 
         def parse(text: str) -> ParsedVerdict | None:
@@ -267,7 +277,7 @@ class Grader(ABC):
     ) -> CriterionResult:
         scale = criterion.scale
         assert scale is not None
-        messages = prompts.scaled(criterion, response, query=query)
+        messages = prompts.scaled(criterion, response, query=query, fence=self.fence)
         repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
         parsed, completion, attempts, error = await self.ask(
             messages, lambda text: parse_score(text, scale.low, scale.high), repair
@@ -412,6 +422,58 @@ class Grader(ABC):
             finish = f", finished on {completion.finish_reason}" if completion.finish_reason else ""
             _judge_log.debug("%s answered %s%s%s", name, where, tokens, finish)
         return completion
+
+
+def members(grader: Grader) -> list[Grader] | None:
+    """The graders a panel hands its work to, None for a grader that isn't a panel."""
+    for name in ("jurors", "stages", "debaters"):
+        found = getattr(grader, name, None)
+        if found is not None:
+            return list(found)
+    return None
+
+
+def writes_prompts(grader: Grader) -> bool:
+    """Whether ``grader`` sends tessera's prompts, and so has a fence to choose."""
+    if not grader.takes_fence:
+        return False
+    # a grader built for decision models sends typed questions, a panel what its
+    # members send
+    return members(grader) is not None or not grader.takes_decision_models
+
+
+def choose_fence(grader: Grader, given: Fence | None) -> Fence:
+    """The fence for ``grader``, from ``given``, ``TESSERA_FENCE`` or its members.
+
+    A panel and the members that send prompts always use the same fence. When none
+    is given, the panel takes theirs.
+    """
+    kind = type(grader).__name__
+    team = members(grader)
+    if team is None:
+        if writes_prompts(grader):
+            return fence_mode(given)
+        if given is not None and given != "plain":
+            raise ValueError(
+                f"{kind} follows the model's own prompt format, so it takes no fence={given!r}"
+            )
+        return "plain"
+    found = {m.fence for m in team if writes_prompts(m)}
+    if given is not None:
+        wanted = fence_mode(given)
+        other = sorted(found - {wanted})
+        if other:
+            raise ValueError(
+                f"{kind} has fence={wanted!r} but a member has {other[0]!r}, give the panel "
+                "and its members the same fence"
+            )
+        return wanted
+    if len(found) > 1:
+        raise ValueError(
+            f"the members of this {kind} use different fences, {sorted(found)}, give them "
+            "all the same one"
+        )
+    return found.pop() if found else "plain"
 
 
 def run_check(criterion: Criterion, response: str) -> CriterionResult:

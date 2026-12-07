@@ -52,6 +52,9 @@ class TrajectoryGrader:
     judge calls, and only ``attempts`` differs. Scaled and ``final`` criteria are
     asked as before. With fewer criteria than the grader's concurrency a run can
     take longer, since one criterion's windows are no longer asked at once.
+
+    The run is fenced when the grader is, see :mod:`tessera.fence`, and then each
+    line after the first of a step starts with ``|``.
     """
 
     def __init__(
@@ -72,13 +75,16 @@ class TrajectoryGrader:
     def room(self, criteria: Sequence[Criterion], task: str | None) -> int:
         """Tokens left for transcript text once the prompt around it is counted."""
         longest = max(criteria, key=lambda c: len(c.requirement))
-        empty = prompts.transcript(longest, "", task=task, span=(1, 1, 1), throughout=True)
+        empty = prompts.transcript(
+            longest, "", task=task, span=(1, 1, 1), throughout=True, fence=self.grader.fence
+        )
         return self.grader.budget().prompt_tokens - estimate_messages(empty)
 
     def windows(self, trajectory: Trajectory, room: int) -> list[Window]:
         """Pack rendered steps into windows of at most ``room`` tokens."""
+        marked = self.grader.fence == "nonce"
         blocks = [
-            (i, render_step(i, step, self.max_step_tokens))
+            (i, render_step(i, step, self.max_step_tokens, mark_lines=marked))
             for i, step in enumerate(trajectory.steps, start=1)
             if step.role != "system"
         ]
@@ -133,6 +139,7 @@ class TrajectoryGrader:
                 task=task,
                 span=span,
                 throughout=THROUGHOUT in criterion.tags,
+                fence=self.grader.fence,
             )
             async with gate:
                 result = await self.grader.judge_messages(criterion, messages)

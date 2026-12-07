@@ -1,3 +1,4 @@
+import random
 import warnings
 
 import pytest
@@ -184,6 +185,86 @@ def test_generic_handoff_arguments_are_matched_too():
         ]
     )
     assert [h.target for h in handoffs(run, match_names=True)] == ["Billing Agent"]
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """How many times the run was read, matching names or not."""
+    found: list[bool] = []
+    plain = multi._handoffs
+
+    def counting(trajectory, *, match, **kwargs):
+        found.append(match)
+        return plain(trajectory, match=match, **kwargs)
+
+    monkeypatch.setattr(multi, "_handoffs", counting)
+    return found
+
+
+def test_the_default_reads_the_run_once_when_matching_cannot_rename(fresh_warning, reads):
+    exact = Trajectory(
+        steps=[
+            say("triage", calls=[ToolCall(name="transfer_to_billing", id="h1")]),
+            say("billing", "Let me check."),
+        ]
+    )
+    speakers = Trajectory(steps=[say("Triage Agent", "hi"), say("Billing Agent", "hello")])
+    # billing_agent matches two speakers, so it stays as it is
+    two = sdk_run("Billing Agent", "billing-agent")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for run in (exact, speakers, two):
+            reads.clear()
+            assert handoffs(run) == handoffs(run, match_names=False)
+            assert reads == [False, False]
+            HandoffGraph.of(run)
+    # a target matching could rename takes the second read, and the warning
+    reads.clear()
+    with pytest.warns(FutureWarning):
+        handoffs(sdk_run("Billing Agent"))
+    assert reads == [False, True]
+    # once warned there is nothing left to say, so no second read
+    reads.clear()
+    handoffs(sdk_run("Billing Agent"))
+    assert reads == [False]
+
+
+def random_handoff_run(rng) -> Trajectory:
+    names = ["Billing Agent", "billing_agent", "billing-agent", "triage", "Triage", "Refunds"]
+    steps = [Step(role="user", content="help")]
+    for _ in range(rng.randint(1, 12)):
+        target = rng.choice([*names, "billing", "refunds", "nobody"])
+        key = target.lower().replace(" ", "_").replace("-", "_")
+        calls = rng.choice(
+            [
+                [],
+                [ToolCall(name=f"transfer_to_{key}")],
+                [ToolCall(name="transfer_to_agent", arguments={"agent_name": target})],
+            ]
+        )
+        meta = {"handoff_to": target} if rng.random() < 0.1 else {}
+        steps.append(
+            Step(
+                role=rng.choice(["assistant", "assistant", "tool"]),
+                agent=rng.choice([*names, None]),
+                tool_calls=calls,
+                metadata=meta,
+            )
+        )
+    return Trajectory(steps=steps)
+
+
+def test_the_default_gives_what_reading_both_ways_did(monkeypatch):
+    rng = random.Random("handoffs")
+    for _ in range(400):
+        run = random_handoff_run(rng)
+        plain = multi._handoffs(run, match=False)
+        changes = plain != multi._handoffs(run, match=True)
+        monkeypatch.setattr(multi, "_warned", False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert handoffs(run) == plain
+        assert bool([w for w in caught if w.category is FutureWarning]) == changes
 
 
 # ---------------------------------------------------------------------------

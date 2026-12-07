@@ -435,3 +435,160 @@ async def test_step_by_step_renders_each_step_about_once(monkeypatch):
     assert found.step is None
     assert found.asked == 200
     assert len(rendered) <= 2 * len(run.steps)
+
+
+# ---------------------------------------------------------------------------
+# a step too big to show, which only bounded cuts
+
+
+def big_step_run(steps: int = 4, words: int = 4000) -> Trajectory:
+    """Agent steps whose tool calls carry a long argument, which render_step never cuts."""
+    out = [Step(role="user", content="Write the report file")]
+    for i in range(steps):
+        call = ToolCall(name="write_file", arguments={"path": f"p{i}.md", "body": "word " * words})
+        out.append(Step(role="assistant", content=f"writing part {i}", tool_calls=[call]))
+        out.append(Step(role="tool", name="write_file", content="ok"))
+    return Trajectory(task="Write the report", steps=out)
+
+
+def recording(reply: str = "reason: r\nverdict: NO"):
+    sent: list[list] = []
+
+    def fn(messages):
+        sent.append(messages)
+        content = messages[-1]["content"]
+        if "step: the number" in content:
+            return "reason: r\nstep: 4\nagent: none"
+        if "FIRST or SECOND" in content:
+            return "reason: r\nanswer: FIRST"
+        return reply
+
+    return FunctionJudge(fn), sent
+
+
+async def test_step_by_step_with_a_step_too_big(fresh_warning):
+    run = big_step_run()
+    sent: dict[object, list] = {}
+    caught: dict[object, list] = {}
+    for bounded in (None, True, False):
+        judge, sent[bounded] = recording()
+        grader = PerCriterion(judge, context_window=4096)
+        with warnings.catch_warnings(record=True) as found:
+            warnings.simplefilter("always")
+            blame_module._warned = False
+            await Blamer(grader, bounded=bounded).blame(run, method="step_by_step")
+        caught[bounded] = [w for w in found if w.category is FutureWarning]
+    budget = grader.budget().prompt_tokens
+    sizes = {b: [estimate_messages(m) for m in sent[b]] for b in sent}
+    # the default sends what 0.4 sent, too big, and says bounded=True would change it
+    assert len(caught[None]) == 1
+    assert "cuts a step too big to show" in str(caught[None][0].message)
+    assert max(sizes[None]) > budget
+    assert sent[None] == sent[False]
+    # bounded cuts each big step so every prompt fits, and keeps the step's header
+    assert not caught[True]
+    assert max(sizes[True]) <= budget
+    assert sent[True] != sent[None]
+    for messages in sent[True]:
+        asked = re.search(r"Is step (\d+) the", messages[-1]["content"]).group(1)
+        assert f"[{asked}] assistant: writing part" in messages[-1]["content"]
+    # false is quiet and sends the 0.4 prompts
+    assert not caught[False]
+    blamer = Blamer(PerCriterion(FunctionJudge(str), context_window=4096), bounded=False)
+    assert [m[-1]["content"] for m in sent[False]] == old_step_by_step(blamer, run, None)
+
+
+@pytest.mark.parametrize("estimator", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "method", ["auto", "all_at_once", "step_by_step", "binary_search", "hybrid"]
+)
+async def test_bounded_fits_a_step_too_big_for_any_method(method, estimator):
+    before = use_estimator(estimator)
+    try:
+        judge, sent = recording("reason: r\nverdict: YES")
+        grader = PerCriterion(judge, context_window=4096)
+        found = await Blamer(grader, bounded=True).blame(big_step_run(8), method=method)
+        assert max(estimate_messages(m) for m in sent) <= grader.budget().prompt_tokens
+        assert found.step is not None
+    finally:
+        use_estimator(before)
+
+
+def billing_run() -> Trajectory:
+    steps = [Step(role="user", content="Refund the duplicate charge.")]
+    for i in range(4):
+        call = ToolCall(name="lookup", arguments={"q": "x" * 400})
+        steps.append(
+            Step(
+                role="assistant",
+                agent="billing",
+                content=f"step {i} " + "word " * 300,
+                tool_calls=[call],
+            )
+        )
+        steps.append(Step(role="tool", name="lookup", content="result " * 300))
+    return Trajectory(steps=steps)
+
+
+@pytest.mark.parametrize("method", ["all_at_once", "step_by_step", "binary_search", "hybrid"])
+async def test_bounded_with_a_long_failure(method):
+    failure = "the refund went to the wrong card " * 50
+    judge, sent = recording()
+    grader = PerCriterion(judge, context_window=1024)
+    await Blamer(grader, bounded=True).blame(billing_run(), method=method, failure=failure)
+    assert sent
+    assert max(estimate_messages(m) for m in sent) <= grader.budget().prompt_tokens
+    # a failure that fills the window leaves no room to show any of the run
+    judge, sent = recording()
+    blamer = Blamer(PerCriterion(judge, context_window=1024), bounded=True)
+    with pytest.raises(ValueError, match="too small to show any part of the run"):
+        await blamer.blame(billing_run(), method=method, failure=failure * 2)
+    assert not sent
+
+
+async def test_bounded_never_sends_a_prompt_too_big(monkeypatch):
+    # should a prompt slip past the cutting, the last check still stops it
+    judge, sent = recording()
+    blamer = Blamer(PerCriterion(judge, context_window=4096), bounded=True)
+    monkeypatch.setattr(blamer, "_user", lambda *args, **slots: "word " * 20000, raising=False)
+    with pytest.raises(ValueError, match="too small for a blame prompt"):
+        await blamer.blame(failed_run(), method="step_by_step")
+    assert not sent
+
+
+def random_big_run(rng: random.Random, n: int) -> Trajectory:
+    run = random_run(rng, n)
+    steps = []
+    for step in run.steps:
+        if step.role == "assistant" and rng.random() < 0.3:
+            body = " ".join(rng.choice(["def f(x):", "ok", "4417", "Ünïcode"]) for _ in range(900))
+            step = step.model_copy(
+                update={"tool_calls": [ToolCall(name="write_file", arguments={"body": body})]}
+            )
+        if step.role == "assistant" and rng.random() < 0.1:
+            step = step.model_copy(update={"error": "trace " * rng.randint(300, 1500)})
+        steps.append(step)
+    return Trajectory(steps=steps, task=rng.choice([None, "Refund it", "long task " * 60]))
+
+
+@pytest.mark.parametrize("estimator", ["v1", "v2"])
+async def test_bounded_prompts_always_fit(estimator):
+    rng = random.Random(f"bounded-{estimator}")
+    before = use_estimator(estimator)
+    try:
+        for _ in range(30):
+            run = random_big_run(rng, rng.choice([3, 8, 20]))
+            failure = rng.choice([None, "it refunded the wrong charge", "bad " * 200])
+            method = rng.choice(["auto", "all_at_once", "step_by_step", "binary_search", "hybrid"])
+            window = rng.choice([700, 1024, 2048, 4096])
+            judge, sent = recording(rng.choice(["verdict: NO", "verdict: YES"]))
+            grader = PerCriterion(judge, context_window=window)
+            blamer = Blamer(grader, max_step_tokens=rng.choice([60, 250]), bounded=True)
+            try:
+                await blamer.blame(run, method=method, failure=failure)
+            except ValueError as exc:
+                assert "too small" in str(exc)
+            budget = grader.budget().prompt_tokens
+            assert all(estimate_messages(m) <= budget for m in sent), (method, window)
+    finally:
+        use_estimator(before)

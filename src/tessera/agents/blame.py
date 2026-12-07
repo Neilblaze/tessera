@@ -30,7 +30,7 @@ from tessera.graders.per_criterion import PerCriterion
 from tessera.judges import Completion, Judge, Message
 from tessera.parsing import parse_verdict
 from tessera.prompts import render
-from tessera.tokens import estimate_messages, estimate_tokens
+from tessera.tokens import estimate_messages, estimate_tokens, truncate_middle
 
 Method = Literal["auto", "all_at_once", "step_by_step", "binary_search", "hybrid"]
 T = TypeVar("T")
@@ -140,13 +140,15 @@ class Blamer:
     ``failure`` describes what went wrong, and ``expected`` what the right outcome
     would have been. Either helps the judge a lot, small ones especially.
 
-    ``bounded=True`` keeps every prompt inside the judge's context window. A run too
-    long to show whole, even with every step cut short, is first split into windows
-    that are asked in order whether they hold the mistake, and the search runs
-    inside the first one that does. ``None``, the default in 0.4, sends such a run
-    whole as before, with a ``FutureWarning`` the first time a prompt is too big,
-    and ``False`` does the same without the warning. ``True`` becomes the default
-    in 0.5.
+    ``bounded=True`` keeps every prompt inside the judge's context window, for every
+    method. A run too long to show whole, even with every step cut short, is first
+    split into windows that are asked in order whether they hold the mistake, and
+    the search runs inside the first one that does. A step too big to show even on
+    its own, like a tool call with a long argument, is cut down the middle, and when
+    the task, failure and expected text leave too little room to show any of the
+    run a ``ValueError`` is raised. ``None``, the default in 0.4, sends a prompt too
+    big as before, with a ``FutureWarning`` the first time, and ``False`` does the
+    same without the warning. ``True`` becomes the default in 0.5.
     """
 
     def __init__(
@@ -179,6 +181,63 @@ class Blamer:
                 return text
             per_step = max(30, per_step * 2 // 3)
 
+    def _cut(self, trajectory: Trajectory, steps: list[int], room: int) -> str:
+        """``steps`` made to fit ``room`` tokens, for a bounded prompt.
+
+        Each step is shrunk as :meth:`_render` does first. Tool calls and errors are
+        never shrunk there, so a step still too big, like a call with a long argument,
+        is then cut down the middle to its share of the room.
+        """
+        text = self._render(trajectory, steps, room)
+        if estimate_tokens(text) <= room:
+            return text
+        if room < _MIN_ROOM:
+            raise self._too_small()
+        parts = [
+            render_step(i, trajectory.steps[i - 1], min(self.max_step_tokens, 30)) for i in steps
+        ]
+        costs = [estimate_tokens(p) for p in parts]
+        limit = room
+        for _ in range(16):
+            share = _share(costs, limit)
+            text = "\n".join(truncate_middle(p, share)[0] for p in parts)
+            over = estimate_tokens(text) - room
+            if over <= 0:
+                return text
+            # the estimate of the joined text can come out over the sum of its parts
+            limit -= over
+        text, _ = truncate_middle(text, room)
+        return text
+
+    def _user(
+        self,
+        template: str,
+        context: str,
+        trajectory: Trajectory,
+        steps: list[int],
+        room: int,
+        text: str,
+        **slots: str,
+    ) -> str:
+        """``template`` filled in with ``text``, cut to fit the window when bounded."""
+        if self.bounded and estimate_tokens(text) > room:
+            text = self._cut(trajectory, steps, room)
+        user = render(template, context=context, transcript=text, **slots)
+        if self.bounded:
+            limit = self.grader.budget().prompt_tokens
+            # the whole prompt can come out a token or two over its parts
+            while (over := estimate_messages(self._messages(user)) - limit) > 0:
+                room -= over
+                text = self._cut(trajectory, steps, room)
+                user = render(template, context=context, transcript=text, **slots)
+        return user
+
+    def _too_small(self) -> ValueError:
+        return ValueError(
+            f"the judge's context window ({self.grader.context_window}) is too small "
+            "to show any part of the run"
+        )
+
     def _room(self, template: str, context: str, **slots: str) -> int:
         empty = render(template, context=context, transcript="", **slots)
         messages: list[Message] = [
@@ -194,11 +253,16 @@ class Blamer:
         self, user: str, parse: Callable[[str], T | None], repair: str, count: _Count
     ) -> tuple[T | None, Completion | None]:
         messages = self._messages(user)
-        if (
-            self.bounded is None
-            and estimate_messages(messages) > self.grader.budget().prompt_tokens
-        ):
-            _warn_size()
+        if self.bounded is not False:
+            size = estimate_messages(messages)
+            limit = self.grader.budget().prompt_tokens
+            if size > limit and self.bounded:
+                raise ValueError(
+                    f"the judge's context window ({self.grader.context_window}) is too small "
+                    f"for a blame prompt of {size} tokens, the budget is {limit}"
+                )
+            if size > limit:
+                _warn_size()
         parsed, completion, used, _ = await self.grader.ask(messages, parse, repair)
         count.calls += used
         count.asked += 1
@@ -260,7 +324,7 @@ class Blamer:
             shown = window
             candidates = [c for c in candidates if window[0] <= c <= window[-1]]
             text = self._render(trajectory, shown, room)
-        user = render(ALL_USER, context=context, transcript=text)
+        user = self._user(ALL_USER, context, trajectory, shown, room, text)
 
         def parse(reply: str) -> tuple[int, str] | None:
             found = _STEP.findall(reply)
@@ -339,7 +403,7 @@ class Blamer:
             text = joined(visible)
             if estimate_tokens(text) > room:
                 text = self._render(trajectory, visible, room)
-            user = render(STEP_USER, context=context, transcript=text, step=str(step))
+            user = self._user(STEP_USER, context, trajectory, visible, room, text, step=str(step))
             parsed, _ = await self._ask(
                 user, parse_verdict, "Answer again. verdict: YES or NO", count
             )
@@ -413,8 +477,9 @@ class Blamer:
                 "mid": str(candidates[mid]),
                 "next": str(candidates[mid + 1]),
             }
-            text = self._render(trajectory, steps, self._room(HALF_USER, context, **slots))
-            user = render(HALF_USER, context=context, transcript=text, **slots)
+            room = self._room(HALF_USER, context, **slots)
+            text = self._render(trajectory, steps, room)
+            user = self._user(HALF_USER, context, trajectory, steps, room, text, **slots)
             parsed, _ = await self._ask(
                 user, _parse_half, "Answer again. answer: FIRST or SECOND", count
             )
@@ -476,16 +541,14 @@ class Blamer:
         widest = str(steps[-1])
         room = min(room, self._room(WINDOW_USER, context, lo=widest, hi=widest))
         if room < _MIN_ROOM:
-            raise ValueError(
-                f"the judge's context window ({self.grader.context_window}) is too small "
-                "to show any part of the run"
-            )
+            raise self._too_small()
         for window in self._windows(trajectory, steps, room):
             if not any(window[0] <= c <= window[-1] for c in candidates):
                 continue
             slots = {"lo": str(window[0]), "hi": str(window[-1])}
-            text = self._render(trajectory, window, self._room(WINDOW_USER, context, **slots))
-            user = render(WINDOW_USER, context=context, transcript=text, **slots)
+            asked = self._room(WINDOW_USER, context, **slots)
+            text = self._render(trajectory, window, asked)
+            user = self._user(WINDOW_USER, context, trajectory, window, asked, text, **slots)
             parsed, _ = await self._ask(
                 user, parse_verdict, "Answer again. verdict: YES or NO", count
             )
@@ -515,6 +578,18 @@ def _nothing(method: str, count: _Count) -> Blame:
     return _blame(None, None, reason, method, count)
 
 
+def _share(costs: list[int], room: int) -> int:
+    """The most each step may take so that, cut to it, the steps fit ``room`` together."""
+    left = room
+    ordered = sorted(costs)
+    for k, cost in enumerate(ordered):
+        share = left // (len(ordered) - k)
+        if cost > share:
+            return max(share, 0)
+        left -= cost
+    return ordered[-1]
+
+
 def _warn_size() -> None:
     global _warned
     if _warned:
@@ -522,8 +597,9 @@ def _warn_size() -> None:
     _warned = True
     warnings.warn(
         "Blamer sent a prompt too big for the judge's context window, as 0.4 does. Pass "
-        "bounded=True to narrow a long run down to the part that holds the mistake first, "
-        "which becomes the default in 0.5, or bounded=False to keep this without the warning",
+        "bounded=True to keep every prompt inside the window, which narrows a long run down "
+        "to the part that holds the mistake first and cuts a step too big to show, and "
+        "becomes the default in 0.5, or bounded=False to keep this without the warning",
         FutureWarning,
         stacklevel=4,
     )

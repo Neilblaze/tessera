@@ -17,7 +17,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from tessera.agents.multi import HandoffGraph, _call_key, find_loops, handoff_target
+from tessera.agents.multi import (
+    HandoffGraph,
+    _call_key,
+    _unmatched,
+    find_loops,
+    handoff_target,
+)
 from tessera.agents.trajectory import Step, Trajectory
 
 
@@ -89,7 +95,9 @@ def swarm_stats(
 
     ``roster`` lists every agent that could have taken part, so the ones that never
     did show up in ``unused`` and pull ``balance`` down. ``match_names`` reads
-    handoff tool names as in :func:`~tessera.agents.handoffs`.
+    handoff tool names as in :func:`~tessera.agents.handoffs`. Only the number of
+    handoffs depends on it, so the ``FutureWarning`` comes only when matching would
+    change that number.
     """
     stats = SwarmStats()
     names = list(dict.fromkeys([*(roster or []), *trajectory.agents()]))
@@ -125,7 +133,12 @@ def swarm_stats(
             if owner in stats.agents:
                 stats.agents[owner].tool_errors += 1
 
-    graph = HandoffGraph.of(trajectory, match_names=match_names)
+    if match_names is None:
+        # only the count is kept, so warn only when matching names would change it
+        found = _unmatched(trajectory, lambda found, matched: len(found) != len(matched))
+        graph = HandoffGraph._build(trajectory, found)
+    else:
+        graph = HandoffGraph.of(trajectory, match_names=match_names)
     stats.handoffs = sum(graph.edges.values())
     stats.bounces = graph.bounces()
     stats.loops = len(find_loops(trajectory))

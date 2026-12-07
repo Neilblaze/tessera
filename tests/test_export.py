@@ -10,7 +10,16 @@ import sys
 import pytest
 from test_snapshots import check_snapshot
 
-from tessera import Criterion, CriterionResult, GradeResult, Verdict, __version__
+from tessera import (
+    Criterion,
+    CriterionResult,
+    FunctionJudge,
+    GradeResult,
+    PerCriterion,
+    Rubric,
+    Verdict,
+    __version__,
+)
 from tessera.agents import Step, Trajectory, from_otel, load_otel
 from tessera.agents.blame import Blame
 from tessera.agents.steps import StepReport, StepVerdict
@@ -29,9 +38,11 @@ from tessera.export import (
     to_otel,
     to_phoenix,
     trace_id,
+    try_numbers,
     write_jsonl,
 )
 from tessera.graders.base import assemble, run_check
+from tessera.graders.jury import Jury
 from tessera.runner import Report, SampleResult
 
 TRACE = "5b8efff798038103d269b633813fc60c"
@@ -245,7 +256,17 @@ def test_phoenix_shape():
     spans = {i["span_id"] for i in items if "span_id" in i}
     assert spans == {SPAN, OTHER}
     assert {i["trace_id"] for i in items if "trace_id" in i} == {TRACE}
-    assert {i["identifier"] for i in to_phoenix(found, identifier="run-7")} == {"run-7"}
+    # each sample's annotations are its own, after any identifier given
+    assert [i["identifier"] for i in items if i["name"] == "tessera"] == [
+        "both",
+        "trace-only",
+        "not-graded",
+    ]
+    assert {i["identifier"] for i in to_phoenix(found, identifier="run-7")} == {
+        "run-7:both",
+        "run-7:trace-only",
+        "run-7:not-graded",
+    }
 
 
 def test_langfuse_shape():
@@ -267,6 +288,62 @@ def test_langfuse_shape():
         next(i for i in items if i["name"] == "tessera.invents-a-number")["metadata"]["label"]
         == "fail"
     )
+
+
+async def test_annotator_follows_the_error_kind():
+    def down(messages):
+        raise ConnectionError("server down")
+
+    jurors = [PerCriterion(FunctionJudge(down, name=n)) for n in ("j1", "j2")]
+    result = await Jury(jurors, quorum=1).grade(Rubric(["Names Paris"]), "Paris.")
+    # every juror failed before a call got through, so no attempt was counted
+    assert (result.criteria[0].verdict, result.criteria[0].attempts) == (Verdict.ERROR, 0)
+    found = evaluations(result, link=Link(TRACE))[1]
+    assert (found.error, found.annotator) == ("judge_error", "LLM")
+    assert to_phoenix([found])[0]["annotator_kind"] == "LLM"
+    by_name = {e.name: e for e in evaluations(report().samples[0])}
+    assert (by_name["tessera.custom"].error, by_name["tessera.custom"].annotator) == (
+        "check_error",
+        "CODE",
+    )
+    assert by_name["tessera.stays-polite"].annotator == "LLM"
+
+
+def tries_report() -> Report:
+    """Three tries of ``a`` and one ``b``, all on the same span."""
+    scores = [("a", 1.0), ("a", 0.0), ("b", 0.5), ("a", 0.5)]
+    return Report(
+        samples=[
+            SampleResult(id=i, score=v, metadata={"trace_id": TRACE, "span_id": SPAN})
+            for i, v in scores
+        ]
+    )
+
+
+def test_every_row_keeps_its_own_records():
+    samples = tries_report().samples
+    assert try_numbers(samples) == [1, 2, None, 3]
+    found = evaluations(tries_report())
+    assert [e.attributes.get("tessera.try") for e in found] == [1, 2, None, 3]
+    # one sample at a time, as the command line reads a file, gives the same records
+    tries = try_numbers(samples)
+    one_by_one = [
+        e for s, n in zip(samples, tries, strict=True) for e in evaluations(s, try_number=n)
+    ]
+    assert one_by_one == found
+    scores = to_langfuse(found)
+    assert len({x["id"] for x in scores}) == 4
+    assert to_langfuse(evaluations(tries_report())) == scores
+    annotations = to_phoenix(found)
+    assert [x["identifier"] for x in annotations] == ["a", "a#2", "b", "a#3"]
+    # the first try reads as a single one would, so adding tries keeps its records
+    single = evaluations(samples[0])
+    assert to_langfuse(single)[0]["id"] == scores[0]["id"]
+    assert to_phoenix(single)[0]["identifier"] == "a"
+    # records that are no sample's keep the identifier given
+    plain = evaluations(full_result(), link=Link(TRACE, SPAN), criteria=False)
+    assert to_phoenix(plain, identifier="run-7")[0]["identifier"] == "run-7"
+    assert to_phoenix(plain)[0]["identifier"] == ""
 
 
 def test_write_jsonl(tmp_path):
@@ -476,14 +553,52 @@ def test_cli_export_with_nothing_linked(fmt, tmp_path, capsys, no_network):
     assert "wrote 0" in capsys.readouterr().err
 
 
-def test_cli_export_keeps_repeated_ids(tmp_path, capsys):
+def distinct(fmt: str, lines: list[dict]) -> int:
+    """How many records the store would keep, going by what it updates on."""
+    if fmt == "langfuse":
+        return len({x["id"] for x in lines})
+    if fmt == "phoenix":
+        return len(
+            {(x["name"], x.get("span_id"), x.get("trace_id"), x["identifier"]) for x in lines}
+        )
+    return len(lines)
+
+
+@pytest.mark.parametrize("fmt", ["langfuse", "phoenix"])
+def test_cli_export_keeps_samples_on_one_trace_apart(fmt, tmp_path):
+    rows = tmp_path / "rows.jsonl"
+    row = {"id": "turn-1", "score": 1.0, "metadata": {"trace_id": TRACE}}
+    rows.write_text(json.dumps(row) + "\n" + json.dumps({**row, "id": "turn-2"}) + "\n")
+    code, out = run("export", str(rows), "--to", fmt, "--no-criteria")
+    assert code == 0
+    lines = [json.loads(x) for x in out.splitlines()]
+    assert len(lines) == distinct(fmt, lines) == 2
+    assert run("export", str(rows), "--to", fmt, "--no-criteria")[1] == out
+
+
+# the tries of a repeated id need run_export to pass try_number to evaluations
+needs_tries = pytest.mark.xfail(strict=True, reason="run_export does not number the tries yet")
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [
+        "otel",
+        pytest.param("langfuse", marks=needs_tries),
+        pytest.param("phoenix", marks=needs_tries),
+    ],
+)
+def test_cli_export_keeps_repeated_ids(fmt, tmp_path, capsys):
     rows = tmp_path / "rows.jsonl"
     row = {"id": "a", "score": 1.0, "metadata": {"trace_id": TRACE}}
-    rows.write_text(json.dumps(row) + "\n" + json.dumps({**row, "score": 0.0}) + "\n")
-    code, out = run("export", str(rows), "--to", "otel", "--no-criteria")
+    found = [row, {**row, "score": 0.0}, {**row, "id": "b"}]
+    rows.write_text("".join(json.dumps(r) + "\n" for r in found))
+    code, out = run("export", str(rows), "--to", fmt, "--no-criteria")
     assert code == 0
-    assert len(out.splitlines()) == 2
-    assert "for 2 samples" in capsys.readouterr().err
+    assert "for 3 samples" in capsys.readouterr().err
+    lines = [json.loads(x) for x in out.splitlines()]
+    assert len(lines) == distinct(fmt, lines) == 3
+    assert run("export", str(rows), "--to", fmt, "--no-criteria")[1] == out
 
 
 def test_import_tessera_leaves_export_alone():

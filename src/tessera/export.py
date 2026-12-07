@@ -31,6 +31,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -149,6 +150,11 @@ class Evaluation:
     ``fail`` for a criterion. ``error`` is set instead of a value when there was
     nothing to record, ``judge_error``, ``check_error`` or ``not_graded``.
     ``annotator`` is ``CODE`` for checks run in Python and ``LLM`` otherwise.
+
+    A sample's records carry its id as ``tessera.sample_id``, and ``tessera.try``
+    when the id repeats, counting its tries from 1. Langfuse score ids and Phoenix
+    identifiers are made from the id, and the try from the second on, so every row
+    of a results file keeps its own and the first try reads as a single one would.
     """
 
     name: str
@@ -172,6 +178,7 @@ def evaluations(
     reasons: bool = True,
     trace_keys: Sequence[str] = TRACE_KEYS,
     span_keys: Sequence[str] = SPAN_KEYS,
+    try_number: int | None = None,
 ) -> list[Evaluation]:
     """Records for graded samples, one per sample and one per criterion.
 
@@ -187,19 +194,39 @@ def evaluations(
     which a :class:`~tessera.GradeResult` needs since it carries none.
     ``reasons=False`` leaves out the judge's reasons and error texts, which can
     quote the graded text.
+
+    Given several samples, the tries of an id that repeats are numbered as in
+    :func:`try_numbers`. ``try_number`` gives that number for a single sample
+    taken from such a file.
     """
     if isinstance(results, GradeResult):
         return _records(results, None, link or Link(), name, criteria, threshold, reasons)
     if isinstance(results, SampleResult):
-        samples: Iterable[SampleResult] = [results]
-    elif isinstance(results, Report):
-        samples = results.samples
+        samples: list[SampleResult] = [results]
+        tries = [try_number]
     else:
-        samples = results
+        samples = list(results.samples if isinstance(results, Report) else results)
+        tries = try_numbers(samples)
     out: list[Evaluation] = []
-    for sample in samples:
+    for sample, n in zip(samples, tries, strict=True):
         found = link or link_of(sample.metadata, trace_keys=trace_keys, span_keys=span_keys)
-        out += _records(sample.result, sample, found, name, criteria, threshold, reasons)
+        out += _records(sample.result, sample, found, name, criteria, threshold, reasons, n)
+    return out
+
+
+def try_numbers(samples: Iterable[SampleResult]) -> list[int | None]:
+    """Which try of its id each sample is, from 1, and None for an id seen once.
+
+    A results file can hold the same id more than once, each line another try at
+    the same sample, and their records are told apart by this number.
+    """
+    samples = list(samples)
+    total = Counter(s.id for s in samples)
+    seen: Counter[str] = Counter()
+    out: list[int | None] = []
+    for sample in samples:
+        seen[sample.id] += 1
+        out.append(seen[sample.id] if total[sample.id] > 1 else None)
     return out
 
 
@@ -211,8 +238,11 @@ def _records(
     criteria: bool,
     threshold: float | None,
     reasons: bool,
+    try_number: int | None = None,
 ) -> list[Evaluation]:
     ident: dict[str, Attribute] = {"tessera.sample_id": sample.id} if sample else {}
+    if sample and try_number is not None:
+        ident["tessera.try"] = try_number
     score = sample.score if sample is not None else result.score if result else None
     error = sample.error if sample is not None else None
     attributes = dict(ident)
@@ -258,12 +288,14 @@ def _criterion(
     if r.verdict is Verdict.ERROR:
         text = r.error or ""
         kind = "check_error" if text.startswith("check raised") else "judge_error"
+        # a judge that failed before any call, like a jury whose jurors all raised,
+        # made no attempt either, so the kind of error says who it was
         return Evaluation(
             f"{name}.{r.id}",
             error=kind,
             explanation=text if reasons and text else None,
             link=link,
-            annotator=annotator,
+            annotator="CODE" if kind == "check_error" else "LLM",
             attributes=attributes,
         )
     label = "na" if r.verdict is Verdict.NA else "pass" if r.ok else "fail"
@@ -436,6 +468,17 @@ def to_otel(
     }
 
 
+def _row(ev: Evaluation) -> tuple[str, int | None] | None:
+    """The sample id a record came from, and its try when past the first, if any."""
+    found = ev.attributes.get("tessera.sample_id")
+    if found is None:
+        return None
+    n = ev.attributes.get("tessera.try")
+    if isinstance(n, int) and not isinstance(n, bool) and n > 1:
+        return str(found), n
+    return str(found), None
+
+
 def to_phoenix(evals: Iterable[Evaluation], *, identifier: str = "") -> list[dict[str, Any]]:
     """Phoenix span annotations, or trace annotations for records with no span.
 
@@ -443,6 +486,12 @@ def to_phoenix(evals: Iterable[Evaluation], *, identifier: str = "") -> list[dic
     a ``trace_id`` to ``/v1/trace_annotations``, each wrapped as ``{"data": [...]}``.
     Records with neither id are left out. Phoenix keeps one annotation per name,
     span and ``identifier``, so sending again replaces what was there.
+
+    A sample's record is identified by its sample id, with ``#2``, ``#3`` and so
+    on added for later tries of an id that repeats, so samples sharing a span or
+    a trace keep their own annotations. ``identifier`` goes in front, followed by
+    a ``:`` when there is a sample id too. Other records, step labels and blame,
+    get ``identifier`` alone.
     """
     out: list[dict[str, Any]] = []
     for ev in evals:
@@ -464,7 +513,12 @@ def to_phoenix(evals: Iterable[Evaluation], *, identifier: str = "") -> list[dic
         else:
             item["result"] = {"label": ev.label, "score": ev.value, "explanation": ev.explanation}
         item["metadata"] = metadata
-        item["identifier"] = identifier
+        row = _row(ev)
+        if row is None:
+            item["identifier"] = identifier
+        else:
+            own = row[0] if row[1] is None else f"{row[0]}#{row[1]}"
+            item["identifier"] = f"{identifier}:{own}" if identifier else own
         out.append(item)
     return out
 
@@ -479,14 +533,20 @@ def to_langfuse(
 
     Records with no value, like N/A criteria, errors and samples that weren't
     graded, are left out, and so are records with no trace id. Each score's ``id``
-    comes from its trace, span and name, so sending the same records again, with
-    the same ``timestamp``, updates the scores rather than adding new ones.
+    comes from its trace, span and name, and the sample id and try of a sample's
+    record, so sending the same records again, with the same ``timestamp``,
+    updates the scores rather than adding new ones, while samples on the same
+    trace, and the tries of a repeated id, each keep their own.
     """
     out: list[dict[str, Any]] = []
     for ev in evals:
         if ev.value is None or ev.link.trace_id is None:
             continue
         key = f"{ev.link.trace_id}|{ev.link.span_id or ''}|{ev.name}"
+        row = _row(ev)
+        if row is not None:
+            # json, so no sample id can pass for another and no key for an old one
+            key = json.dumps([ev.link.trace_id, ev.link.span_id, ev.name, *row])
         item: dict[str, Any] = {
             "id": "tessera-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32],
             "traceId": ev.link.trace_id,

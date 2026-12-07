@@ -11,7 +11,7 @@ import json
 import re
 import warnings
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from tessera.agents.trajectory import Step, ToolCall, Trajectory
@@ -65,22 +65,46 @@ def handoffs(trajectory: Trajectory, *, match_names: bool | None = None) -> list
     ``FutureWarning`` the first time matching would have changed the result, and
     ``False`` does the same without it. Matching becomes the default in 0.5.
     """
-    found = _handoffs(trajectory, match=False)
-    if match_names is False:
-        return found
-    matched = _handoffs(trajectory, match=True)
     if match_names:
-        return matched
-    if matched != found:
-        _warn_names()
+        return _handoffs(trajectory, match=True)
+    if match_names is False:
+        return _handoffs(trajectory, match=False)
+    return _unmatched(trajectory, lambda found, matched: found != matched)
+
+
+def _unmatched(
+    trajectory: Trajectory, changed: Callable[[list[Handoff], list[Handoff]], bool]
+) -> list[Handoff]:
+    """The 0.4 reading, with the warning when ``changed`` says matching would differ.
+
+    The run is read again with names matched only when that can rename a target,
+    so a run whose targets are all speakers, or match none, is read once.
+    """
+    targets: set[str] = set()
+    found = _handoffs(trajectory, match=False, targets=targets)
+    if not _warned and _renames(trajectory, targets):
+        if changed(found, _handoffs(trajectory, match=True)):
+            _warn_names()
     return found
+
+
+def _renames(trajectory: Trajectory, targets: set[str]) -> bool:
+    """Whether matching names would rename any of ``targets``, as ``_handoffs`` does."""
+    if not targets:
+        return False
+    speakers = {s.agent for s in trajectory.steps if s.role == "assistant" and s.agent}
+    keys = Counter(_name_key(name) for name in speakers)
+    return any(t not in speakers and keys[_name_key(t)] == 1 for t in targets)
 
 
 def _name_key(name: str) -> str:
     return _NOT_NAME.sub("_", name).lower()
 
 
-def _handoffs(trajectory: Trajectory, *, match: bool) -> list[Handoff]:
+def _handoffs(
+    trajectory: Trajectory, *, match: bool, targets: set[str] | None = None
+) -> list[Handoff]:
+    """Handoffs as read with or without matching names, and the explicit targets seen."""
     names: dict[str, set[str]] = {}
     if match:
         for step in trajectory.steps:
@@ -98,6 +122,8 @@ def _handoffs(trajectory: Trajectory, *, match: bool) -> list[Handoff]:
         target = step.metadata.get("handoff_to") if step.metadata else None
         for call in step.tool_calls:
             target = handoff_target(call) or target
+        if targets is not None and isinstance(target, str) and target:
+            targets.add(target)
         if match and isinstance(target, str) and target:
             speakers = names.get(_name_key(target), set())
             # an exact name stays, and only one agent may match, no guessing
@@ -135,8 +161,12 @@ class HandoffGraph:
     @classmethod
     def of(cls, trajectory: Trajectory, *, match_names: bool | None = None) -> HandoffGraph:
         """The graph of ``trajectory``, with ``match_names`` as in :func:`handoffs`."""
+        return cls._build(trajectory, handoffs(trajectory, match_names=match_names))
+
+    @classmethod
+    def _build(cls, trajectory: Trajectory, found: list[Handoff]) -> HandoffGraph:
         graph = cls()
-        for h in handoffs(trajectory, match_names=match_names):
+        for h in found:
             graph.edges[(h.source, h.target)] += 1
         for step in trajectory.steps:
             if step.role == "assistant" and step.agent:

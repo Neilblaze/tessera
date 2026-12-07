@@ -21,7 +21,7 @@ Every sample gets a record named after `--name`, `tessera` by default, holding i
 
 A criterion's record has the value tessera gave it, 1 when it was met and 0 when it wasn't, or the level mapped onto 0 to 1 for a scaled one. Its label says whether that was good for the response, `pass` or `fail`, so a penalty that was found reads value 1 and label `fail`. A criterion that didn't apply has the label `na` and no value. One the judge failed on, or whose Python check raised, has no value and an error type of `judge_error` or `check_error`. A sample that couldn't be graded has the error type `not_graded`.
 
-A sample's record has no label unless you give `--threshold`, which labels it `pass` at or above that score and `fail` below it. Records carry the judge's reason as their explanation, and `tessera.*` attributes with the coverage, whether a critical criterion gated the score, the criterion's verdict, weight and requirement, the steps a verdict came from, and the sample id.
+A sample's record has no label unless you give `--threshold`, which labels it `pass` at or above that score and `fail` below it. Records carry the judge's reason as their explanation, and `tessera.*` attributes with the coverage, whether a critical criterion gated the score, the criterion's verdict, weight and requirement, the steps a verdict came from, and the sample id. A results file can hold the same id more than once, each line another try at that sample, and then every try's records also carry `tessera.try`, counting from 1.
 
 `--no-reasons` leaves out the reasons and error texts. They are the same text the results file holds, but they can quote what was graded, and a trace store is often shared more widely.
 
@@ -43,7 +43,7 @@ Runs graded with `--trajectories` keep their trace id inside the run, not in the
 
 ## Sending the files
 
-Every line is a JSON document, the results file's time is the event time, and the ids are the same each time, so exporting the same file again gives the same bytes and sending it again replaces what was there rather than adding to it. Two rubrics or judges exported under the same `--name` onto the same trace replace each other's records the same way, so give each its own name.
+Every line is a JSON document, the results file's time is the event time, and the ids are the same each time, so exporting the same file again gives the same bytes and sending it again replaces what was there rather than adding to it. A record is told apart by its trace, span, name and sample id, and by its try from the second try of a repeated id on, so several samples on one trace, like the graded turns of one conversation, and each try of a repeated id keep their own score or annotation. The first try's records are the ones a single try would have, so adding tries to a file leaves them where they were. Two rubrics or judges exported under the same `--name` for the same samples replace each other's records, so give each its own name.
 
 An OpenTelemetry collector reads the file with its `otlpjsonfile` receiver,
 
@@ -61,7 +61,7 @@ while read -r line; do
 done < events.jsonl
 ```
 
-Phoenix takes annotations wrapped as `{"data": [...]}`, the ones with a `span_id` on `/v1/span_annotations` and the ones with a `trace_id` on `/v1/trace_annotations`. Older Phoenix servers have no trace annotations, so records of whole runs fail there while span records still go in.
+Phoenix takes annotations wrapped as `{"data": [...]}`, the ones with a `span_id` on `/v1/span_annotations` and the ones with a `trace_id` on `/v1/trace_annotations`. Older Phoenix servers have no trace annotations, so records of whole runs fail there while span records still go in. Phoenix keeps one annotation per name, span or trace, and `identifier`, so each annotation's `identifier` is its sample id, with `#2`, `#3` and so on after it for the later tries of an id that repeats.
 
 ```bash
 jq -s '{data: [.[] | select(.span_id)]}' annotations.jsonl |
@@ -70,7 +70,7 @@ jq -s '{data: [.[] | select(.trace_id)]}' annotations.jsonl |
   curl -s http://localhost:6006/v1/trace_annotations -H 'Content-Type: application/json' -d @-
 ```
 
-Langfuse's current API takes a JSON array of scores in one request, and older servers one score per request. Each score's `id` comes from its trace, span and name, and its `timestamp` from the results file, so sending it again updates the score.
+Langfuse's current API takes a JSON array of scores in one request, and older servers one score per request. Each score's `id` comes from its trace, span, name and sample id, and the try from the second try of a repeated id on, and its `timestamp` from the results file, so sending it again updates the score.
 
 ```bash
 jq -s . scores.jsonl | curl -s -u "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" \
@@ -79,7 +79,7 @@ jq -s . scores.jsonl | curl -s -u "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" \
 
 ## From Python
 
-`tessera.export` builds the same records from a report, a single result, or a `GradeResult` with the `link` it belongs to. It is not imported by `import tessera`.
+`tessera.export` builds the same records from a report, a single result, or a `GradeResult` with the `link` it belongs to. It is not imported by `import tessera`. Given a report or a list of samples, `evaluations` numbers the tries of a repeated id itself. A single sample taken from such a list needs `try_number=`, which `export.try_numbers(samples)` gives for each.
 
 ```python
 from tessera import export

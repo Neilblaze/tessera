@@ -117,7 +117,7 @@ report = await StepGrader("ollama:qwen3:4b").grade(run)
 report.score, report.first_error
 ```
 
-A step the judge gave no label, because its reply was cut short, left the step out or couldn't be read, stays in `report.verdicts` with `good` set to `None` and `error` saying which. The score counts only labelled steps, so read it next to `report.coverage`, the share of steps that got a label, and `report.unlabelled`. A score of 1.0 at a coverage of 0.2 says little. `report.calls` is how many judge calls the report took, and a report with unlabelled steps logs a warning on the `tessera.agents` logger. Steps that [`by_agent`](multi-agent.md#grading-one-agents-part) kept only as context are shown to the judge but never labelled. To see the labels next to the run in a trace viewer, [`step_evaluations`](export.md) turns a report into records for each step's span.
+A step the judge gave no label, because its reply was cut short, left the step out or couldn't be read, stays in `report.verdicts` with `ok` set to `None` and `error` saying which. The score counts only labelled steps, so read it next to `report.coverage`, the share of steps that got a label, and `report.unlabelled`. A score of 1.0 at a coverage of 0.2 says little. `report.calls` is how many judge calls the report took, and a report with unlabelled steps logs a warning on the `tessera.agents` logger. Steps that [`by_agent`](multi-agent.md#grading-one-agents-part) kept only as context are shown to the judge but never labelled. To see the labels next to the run in a trace viewer, [`step_evaluations`](export.md) turns a report into records for each step's span.
 
 ## Runs that sometimes work
 

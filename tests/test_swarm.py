@@ -1,4 +1,5 @@
 import json
+import warnings
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from tessera.agents import (
     ToolCall,
     Trajectory,
     from_any,
+    multi,
     share_of_work,
     summarize,
     swarm_stats,
@@ -95,3 +97,28 @@ def test_summaries():
     assert found["unused_rate.b"] == 0.5
     assert share_of_work([one, two]) == {"a": pytest.approx(1 / 3), "b": pytest.approx(2 / 3)}
     assert summarize([]) == {}
+
+
+def handed_on(*speakers):
+    """Triage hands off to Billing Agent by tool, then ``speakers`` take their turns."""
+    call = ToolCall(name="transfer_to_billing_agent")
+    steps = [Step(role="user", content="My card was charged twice.")]
+    steps += [say("Triage", "Passing you on.", calls=[call]), *(say(s, "...") for s in speakers)]
+    return Trajectory(steps=steps)
+
+
+def test_swarm_stats_warns_only_when_the_count_would_change(monkeypatch):
+    # support speaks before billing, so matching renames the target but counts the same
+    later = handed_on("Support", "Billing Agent")
+    monkeypatch.setattr(multi, "_warned", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = swarm_stats(later)
+    assert found == swarm_stats(later, match_names=True) == swarm_stats(later, match_names=False)
+    assert found.handoffs == 3
+    # billing speaks straight after, so 0.4 counts the handoff twice
+    at_once = handed_on("Billing Agent")
+    with pytest.warns(FutureWarning, match="match_names=True"):
+        found = swarm_stats(at_once)
+    assert found == swarm_stats(at_once, match_names=False)
+    assert (found.handoffs, swarm_stats(at_once, match_names=True).handoffs) == (2, 1)

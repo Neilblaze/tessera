@@ -116,7 +116,7 @@ class Logprob(Grader):
     async def judge_probability(
         self, criterion: Criterion, response: str, query: str | None = None
     ) -> CriterionResult:
-        messages = prompts.one_word(criterion, response, query=query)
+        messages = prompts.one_word(criterion, response, query=query, fence=self.fence)
         try:
             completion = await self.call_judge(
                 messages,

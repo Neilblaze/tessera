@@ -22,9 +22,9 @@ from typing import TypeVar
 
 from tessera import observe
 from tessera.criterion import Criterion
+from tessera.fence import Fence
 from tessera.graders.base import Grader, assemble, run_check
-from tessera.graders.decision import grader_for
-from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
+from tessera.graders.panels import PanelMode, explicit, member, panel_mode, warn_legacy
 from tessera.judges import Completion, Judge, Message
 from tessera.metrics.calibration import GRID, SelectiveThreshold, selective_threshold
 from tessera.results import CriterionResult, GradeResult, Verdict
@@ -91,6 +91,9 @@ class Cascade(Grader):
     the index of the stage whose answer was kept, counted from 0 like ``decided`` and
     the thresholds. Both apply to plain grades and, with ``panels="full"``, to the
     windows of an agent run.
+
+    ``fence`` goes on the stages built here from judges and specs, and stages passed
+    in as graders have to use the same one, see :mod:`tessera.fence`.
     """
 
     takes_decision_models = True
@@ -105,10 +108,11 @@ class Cascade(Grader):
         panels: PanelMode | None = None,
         escalate_unscored: bool = False,
         abstain: float | None = None,
+        fence: Fence | None = None,
     ) -> None:
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
-        self.stages = [grader_for(s, concurrency=concurrency) for s in stages]
+        self.stages = [member(s, concurrency=concurrency, fence=fence) for s in stages]
         self.panels: PanelMode = panel_mode(panels)
         self._chose_panels = explicit(panels)
         if isinstance(threshold, (int, float)):
@@ -137,6 +141,7 @@ class Cascade(Grader):
             context_window=min(s.context_window for s in self.stages),
             retries=first.retries,
             on_error=on_error,
+            fence=fence,
         )
 
     def sure(self, result: CriterionResult, stage: int) -> bool:

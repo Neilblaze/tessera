@@ -566,6 +566,8 @@ FENCED = (
     "jury_mean",
     "jury_unanimous",
     "debate",
+    "logprob",
+    "cascade",
 )
 
 

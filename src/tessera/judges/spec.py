@@ -11,11 +11,11 @@ A trailing ``@url`` points at a server somewhere other than the default port.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 
 from tessera.judges.base import Judge
+from tessera.judges.keys import env_key, same_host
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
 from tessera.judges.systemone import DECISION_PROVIDERS
@@ -58,8 +58,13 @@ def parse_spec(spec: str) -> tuple[str, str, str | None]:
     return provider, rest, None
 
 
-def from_spec(spec: str, **options: Any) -> Judge:
-    """Make a judge from ``spec``. Extra keyword arguments go to the judge class."""
+def from_spec(spec: str, *, forward_keys: bool | None = None, **options: Any) -> Judge:
+    """Make a judge from ``spec``. Extra keyword arguments go to the judge class.
+
+    A hosted provider's key, like ``OPENAI_API_KEY``, comes from the environment.
+    ``forward_keys`` says whether it goes along when ``@url`` points somewhere else,
+    see :mod:`tessera.judges.keys`.
+    """
     provider, model, url = parse_spec(spec)
     if provider in DECISION_PROVIDERS:
         raise ValueError(
@@ -80,8 +85,9 @@ def from_spec(spec: str, **options: Any) -> Judge:
         raise ValueError(f"unknown judge provider {provider!r}, try one of {names}")
     options.setdefault("base_url", url or known.base_url)
     if known.key_env and "api_key" not in options:
-        key = os.environ.get(known.key_env)
-        if not key:
+        target = str(options["base_url"])
+        key = env_key(provider, known.key_env, target, known.base_url, forward_keys)
+        if key is None and same_host(target, known.base_url):
             raise ValueError(f"{provider} needs an api key, set {known.key_env}")
         options["api_key"] = key
     return OpenAICompatible(model, **options)

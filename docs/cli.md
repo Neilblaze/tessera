@@ -47,3 +47,17 @@ tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -o old.jsonl
   }
 }
 ```
+
+Whoever calls these tools may be a model that has read untrusted text, so the server only uses judges you set up. Every call uses `TESSERA_JUDGE` unless its `judge` argument names one you allowed.
+
+| Variable | What it does |
+| --- | --- |
+| `TESSERA_JUDGE` | the judge every call uses by default |
+| `TESSERA_MCP_JUDGES` | other specs a call may pick, comma separated. `*` allows any spec except ones with an `@url` and `transformers:` ones |
+| `TESSERA_MCP_ALLOW_URLS` | `1` lets `*` cover specs with an `@url` |
+| `TESSERA_MCP_MAX_CRITERIA` | criteria per call, 50 by default, `0` for no cap |
+| `TESSERA_MCP_MAX_CHARS` | characters of text per call, 100000 by default |
+| `TESSERA_MCP_MAX_CLAIMS` | sentences per grounding check, 200 by default |
+| `TESSERA_MCP_VERBOSE_ERRORS` | `1` returns the full error text, which can include what the judge's server sent back |
+
+A spec that a call picked never gets an API key from the environment sent anywhere but that provider's own host. Errors come back as a short kind, like `judge failed`.

@@ -17,6 +17,9 @@ from tessera.judges.base import Message, shape_messages
 
 # 529 is how TypeSafe says it is overloaded
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+# headers whose values are secrets, kept out of error messages
+_SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "api-key", "x-api-key"})
+_BEARER = re.compile(r"(?i)\b(bearer\s+)[\w.~+/=-]{8,}")
 
 
 class HTTPJudge:
@@ -46,6 +49,19 @@ class HTTPJudge:
         # chat template workarounds, usually set by profiles.tune
         self.fold_system = False
         self.system_suffix = ""
+
+    def redact(self, text: str) -> str:
+        """``text`` with this judge's key and any bearer token blanked out.
+
+        Servers sometimes echo the key back in an error, and error text ends up in
+        results, logs and tool output.
+        """
+        secrets = [self.api_key or ""]
+        secrets += [v for k, v in self.headers.items() if k.lower() in _SECRET_HEADERS]
+        for secret in secrets:
+            if len(secret) >= 8:
+                text = text.replace(secret, "[redacted]")
+        return _BEARER.sub(r"\1[redacted]", text)
 
     def shape(self, messages: Sequence[Message]) -> list[Message]:
         return shape_messages(
@@ -83,7 +99,7 @@ class HTTPJudge:
             try:
                 response = await self._http().post(url, json=payload)
             except httpx.TransportError as exc:
-                error = RetryableJudgeError(f"could not reach {url}: {exc}")
+                error = RetryableJudgeError(self.redact(f"could not reach {url}: {exc}"))
             else:
                 if response.status_code < 400:
                     try:
@@ -91,19 +107,20 @@ class HTTPJudge:
                     except ValueError as exc:
                         raise JudgeError(f"non json response from {url}") from exc
                     return result
-                overflow = _context_overflow(response)
+                text = self.redact(response.text[:2000])
+                overflow = _context_overflow(response.status_code, text)
                 if overflow is not None:
                     raise overflow
                 if response.status_code not in _RETRY_STATUS:
                     raise JudgeError(
-                        f"{response.status_code} from {url}: {response.text[:200]}",
+                        f"{response.status_code} from {url}: {text[:200]}",
                         status=response.status_code,
-                        body=response.text[:2000],
+                        body=text,
                     )
                 error = RetryableJudgeError(
                     f"{response.status_code} from {url}",
                     status=response.status_code,
-                    body=response.text[:500],
+                    body=text[:500],
                     retry_after=_retry_after(response),
                 )
             if attempt == self.max_retries:
@@ -141,10 +158,9 @@ _OVERFLOW = re.compile(
 )
 
 
-def _context_overflow(response: httpx.Response) -> ContextLengthError | None:
-    if response.status_code not in (400, 413, 422, 500):
+def _context_overflow(status: int, text: str) -> ContextLengthError | None:
+    if status not in (400, 413, 422, 500):
         return None
-    text = response.text[:2000]
     match = _OVERFLOW.search(text)
     if match is None:
         return None
@@ -155,7 +171,7 @@ def _context_overflow(response: httpx.Response) -> ContextLengthError | None:
     hint = f", the server allows {limit} tokens" if limit else ""
     return ContextLengthError(
         f"prompt too long for the judge{hint}, set context_window lower",
-        status=response.status_code,
+        status=status,
         body=text,
         limit=limit,
     )

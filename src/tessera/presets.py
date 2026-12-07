@@ -35,10 +35,11 @@ def names() -> list[str]:
 def text(name: str) -> str:
     """The preset as YAML, for copying and editing."""
     name = name.removeprefix(PREFIX)
-    item = _folder().joinpath(f"{name}.yaml")
-    if not item.is_file():
-        raise KeyError(f"no preset called {name!r}, there is {', '.join(names())}")
-    return str(item.read_text("utf-8"))
+    known = names()
+    # only names from the folder listing, so a name can't walk out of the folder
+    if name not in known:
+        raise KeyError(f"no preset called {name!r}, there is {', '.join(known)}")
+    return str(_folder().joinpath(f"{name}.yaml").read_text("utf-8"))
 
 
 def load(name: str) -> Rubric:

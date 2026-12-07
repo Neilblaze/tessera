@@ -297,8 +297,9 @@ def test_specs(monkeypatch):
     assert long.headers["TypeSafe-Danger-Zone-Long-Context"] == "true"
     assert long.context_window == 262_144
 
-    other = decision_model("jev:openjev-latest@https://decide.example.com")
-    assert other.base_url == "https://decide.example.com"
+    with pytest.warns(FutureWarning, match="TYPESAFE_API_KEY"):
+        other = decision_model("jev:openjev-latest@https://decide.example.com")
+    assert other.base_url == "https://decide.example.com" and other.api_key == "k"
 
     clef = decision_model("systemone:Cloudflare/clef")
     assert clef.base_url == "http://localhost:30000" and clef.model == "Cloudflare/clef"

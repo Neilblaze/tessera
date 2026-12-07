@@ -1,8 +1,19 @@
 """Tessera as an MCP server, so an agent or an editor can grade with it.
 
 Run ``tessera mcp`` and point an MCP client at it over stdio. The judge comes from
-the ``judge`` argument of each tool, or from ``TESSERA_JUDGE`` when that is left out,
-for example ``TESSERA_JUDGE=ollama:qwen3:4b``.
+``TESSERA_JUDGE``, for example ``TESSERA_JUDGE=ollama:qwen3:4b``.
+
+Whoever calls the tools may be a model reading untrusted text, so the server only
+uses judges its operator set up. A tool's ``judge`` argument has to match
+``TESSERA_JUDGE`` or be listed in ``TESSERA_MCP_JUDGES``, a comma separated list.
+``*`` in that list lets any spec through except ones with an ``@url``, which also
+need ``TESSERA_MCP_ALLOW_URLS=1``, and ``transformers:`` ones, which have to be
+listed by name. Specs that came in this way never get an env API key sent to a
+host other than the provider's own.
+
+Each call is capped on criteria, characters and grounding claims, see
+:data:`LIMITS`. Errors come back as a short kind, like ``judge failed``, without
+whatever the server said, unless ``TESSERA_MCP_VERBOSE_ERRORS=1``.
 
 Needs the ``mcp`` extra, ``pip install "tessera-evals[mcp]"``.
 """
@@ -16,8 +27,9 @@ from typing import Any
 import yaml
 
 from tessera import presets
-from tessera.grounding import GroundingChecker
-from tessera.judges import Judge, decision_model, is_decision_spec, resolve
+from tessera.grounding import GroundingChecker, sentences
+from tessera.judges import Judge, decision_model, from_spec, is_decision_spec
+from tessera.judges.spec import parse_spec
 from tessera.pairwise import Pairwise
 from tessera.profiles import tune
 from tessera.results import GradeResult, Verdict
@@ -30,6 +42,43 @@ check_grounding to find sentences that the source documents don't support, and \
 list_presets to see the ready made rubrics."""
 
 _SUFFIXES = {".yaml", ".yml", ".json", ".toml"}
+_TRUE = {"1", "true", "yes", "on"}
+
+# per call caps, each can be changed with its env variable, 0 turns one off
+LIMITS = {
+    "TESSERA_MCP_MAX_CRITERIA": 50,
+    "TESSERA_MCP_MAX_CHARS": 100_000,
+    "TESSERA_MCP_MAX_CLAIMS": 200,
+}
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+def _listed(name: str) -> list[str]:
+    return [part.strip() for part in os.environ.get(name, "").split(",") if part.strip()]
+
+
+def limit(name: str) -> int:
+    """The cap called ``name``, from its env variable or the default in :data:`LIMITS`."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return LIMITS[name]
+    try:
+        return max(0, int(raw))
+    except ValueError as exc:
+        raise ValueError(f"{name} should be a whole number, got {raw!r}") from exc
+
+
+def _within(name: str, size: int, what: str) -> None:
+    cap = limit(name)
+    if cap and size > cap:
+        raise ValueError(f"{what} is {size}, over this server's limit of {cap}, set by {name}")
+
+
+def _check_chars(*texts: str | None) -> None:
+    _within("TESSERA_MCP_MAX_CHARS", sum(len(t) for t in texts if t), "the text to grade")
 
 
 def load_rubric(spec: str) -> Rubric:
@@ -53,15 +102,55 @@ def load_rubric(spec: str) -> Rubric:
     return Rubric.from_dict(data)
 
 
-def pick_judge(judge: Judge | str | None) -> Judge:
-    if judge is None or judge == "":
-        judge = os.environ.get("TESSERA_JUDGE")
-        if not judge:
-            raise ValueError("no judge given, pass judge or set TESSERA_JUDGE")
-    if isinstance(judge, str) and is_decision_spec(judge):
+def _build(spec: str, forward_keys: bool | None) -> Judge:
+    if is_decision_spec(spec):
         # grade picks the Decision grader for these, compare and grounding refuse them
-        return decision_model(judge)
-    return tune(resolve(judge))
+        return decision_model(spec, forward_keys=forward_keys)
+    return tune(from_spec(spec, forward_keys=forward_keys))
+
+
+def allow_spec(spec: str) -> None:
+    """Raise unless a tool call may use ``spec``, a judge its operator didn't name."""
+    allowed = _listed("TESSERA_MCP_JUDGES")
+    if "*" not in allowed:
+        raise ValueError(
+            f"this server doesn't use judge {spec!r}. Leave judge out to use "
+            "TESSERA_JUDGE, or have the operator add it to TESSERA_MCP_JUDGES"
+        )
+    provider, _, url = parse_spec(spec)
+    if url and not _flag("TESSERA_MCP_ALLOW_URLS"):
+        raise ValueError("judge urls are off on this server, TESSERA_MCP_ALLOW_URLS=1 allows them")
+    if provider == "transformers":
+        raise ValueError(
+            "transformers judges load model weights into the server, list the spec in "
+            "TESSERA_MCP_JUDGES to allow it"
+        )
+
+
+def pick_judge(judge: Judge | str | None) -> Judge:
+    """The judge for a tool call, from its ``judge`` argument or ``TESSERA_JUDGE``."""
+    configured = os.environ.get("TESSERA_JUDGE", "").strip()
+    if judge is None or (isinstance(judge, str) and not judge.strip()):
+        if not configured:
+            raise ValueError("no judge given, pass judge or set TESSERA_JUDGE")
+        return _build(configured, None)
+    if not isinstance(judge, str):
+        return tune(judge)
+    spec = judge.strip()
+    if spec == configured or spec in _listed("TESSERA_MCP_JUDGES"):
+        return _build(spec, None)
+    allow_spec(spec)
+    # a spec the caller made up never takes an env key to some other host
+    return _build(spec, False)
+
+
+def error_kind(error: str) -> str:
+    """What kind of failure ``error`` was, without the detail a server sent back."""
+    if _flag("TESSERA_MCP_VERBOSE_ERRORS"):
+        return error
+    if error.startswith("check raised"):
+        return "check raised an exception"
+    return error.split(", ", 1)[0][:80]
 
 
 def summarise(result: GradeResult) -> dict[str, Any]:
@@ -70,13 +159,18 @@ def summarise(result: GradeResult) -> dict[str, Any]:
         "score": round(result.score, 4),
         "coverage": round(result.coverage, 4),
         "gated": result.gated,
+        "truncated": result.truncated,
         "sections": result.sections,
         "failed": [
             {"criterion": r.requirement, "weight": r.weight, "reason": r.reason}
             for r in result.failed
         ],
         "criteria": [
-            {"id": r.id, "verdict": r.verdict.value, "reason": r.reason or r.error or ""}
+            {
+                "id": r.id,
+                "verdict": r.verdict.value,
+                "reason": r.reason or (error_kind(r.error) if r.error else ""),
+            }
             for r in result.criteria
         ],
         "not_graded": [r.id for r in result.criteria if r.verdict is Verdict.ERROR],
@@ -86,8 +180,11 @@ def summarise(result: GradeResult) -> dict[str, Any]:
 async def grade(
     rubric: str, response: str, query: str | None = None, judge: Judge | str | None = None
 ) -> dict[str, Any]:
+    _check_chars(response, query)
     found = load_rubric(rubric)
-    needs_judge = any(c.check is None for c in found.criteria)
+    asked = sum(1 for c in found.criteria if c.check is None)
+    _within("TESSERA_MCP_MAX_CRITERIA", asked, "the number of criteria")
+    needs_judge = asked > 0
     result = await found.grade(
         response, judge=pick_judge(judge) if needs_judge else None, query=query
     )
@@ -101,9 +198,11 @@ async def compare(
     rubric: str | None = None,
     judge: Judge | str | None = None,
 ) -> dict[str, Any]:
-    found = await Pairwise(pick_judge(judge)).compare(
-        a, b, query=query, rubric=load_rubric(rubric) if rubric else None
-    )
+    _check_chars(a, b, query)
+    criteria = load_rubric(rubric) if rubric else None
+    if criteria is not None:
+        _within("TESSERA_MCP_MAX_CRITERIA", len(criteria), "the number of criteria")
+    found = await Pairwise(pick_judge(judge)).compare(a, b, query=query, rubric=criteria)
     return {
         "winner": found.winner,
         "preference": round(found.preference, 4),
@@ -115,6 +214,8 @@ async def compare(
 async def check_grounding(
     response: str, documents: list[str], judge: Judge | str | None = None
 ) -> dict[str, Any]:
+    _check_chars(response, *documents)
+    _within("TESSERA_MCP_MAX_CLAIMS", len(sentences(response)), "the number of sentences")
     found = await GroundingChecker(pick_judge(judge)).check(response, documents)
     return {
         "score": round(found.score, 4),
@@ -143,8 +244,8 @@ def build_server() -> Any:
         """Grade a response against a rubric and return the score and what was missed.
 
         rubric is a preset name like rag-answer, a path to a rubric file, or the rubric
-        itself as YAML. query is the question the response answers. judge is a spec
-        like ollama:qwen3:4b, TESSERA_JUDGE is used when it is left out.
+        itself as YAML. query is the question the response answers. Leave judge out to
+        use the server's own judge.
         """
         return await grade(rubric, response, query, judge)
 

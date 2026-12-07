@@ -29,6 +29,7 @@ import httpx
 from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message
 from tessera.judges.http import HTTPJudge
+from tessera.judges.keys import env_key, same_host
 
 if TYPE_CHECKING:
     from tessera.cache import Cache
@@ -40,6 +41,12 @@ MAX_QUESTIONS = 64
 
 TYPESAFE_URL = "https://api.typesafe.ai"
 WORKERS_AI_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run"
+CLOUDFLARE_HOME = "https://api.cloudflare.com"
+# default address and key variable for the servers people run themselves
+LOCAL_SERVERS = {
+    "laya": ("http://localhost:8000", "LAYA_API_KEY"),
+    "systemone": ("http://localhost:30000", "SYSTEMONE_API_KEY"),
+}
 
 # token windows from each model's own docs, Jev's is the per question limit
 JEV_CONTEXT = 32_768
@@ -227,17 +234,21 @@ def distribution(answer: Mapping[str, Any], keys: Sequence[str]) -> dict[str, fl
     return {k: p / total for k, p in probs.items()}
 
 
-def decision_model(spec: str, **options: Any) -> SystemOne:
-    """Make a decision model client from a spec like ``jev:jev-latest``."""
+def decision_model(spec: str, *, forward_keys: bool | None = None, **options: Any) -> SystemOne:
+    """Make a decision model client from a spec like ``jev:jev-latest``.
+
+    ``forward_keys`` says whether the provider's env key goes along when ``@url``
+    points somewhere else, see :mod:`tessera.judges.keys`.
+    """
     from tessera.judges.spec import parse_spec
 
     provider, model, url = parse_spec(spec)
     if provider == "jev":
-        hosted = url is None
         options.setdefault("base_url", url or TYPESAFE_URL)
         if "api_key" not in options:
-            key = os.environ.get("TYPESAFE_API_KEY")
-            if hosted and not key:
+            target = str(options["base_url"])
+            key = env_key("jev", "TYPESAFE_API_KEY", target, TYPESAFE_URL, forward_keys)
+            if key is None and same_host(target, TYPESAFE_URL):
                 raise ValueError("jev needs an api key, set TYPESAFE_API_KEY")
             options["api_key"] = key
         long = bool(options.get("long_context"))
@@ -253,20 +264,26 @@ def decision_model(spec: str, **options: Any) -> SystemOne:
         elif url is not None:
             options.setdefault("base_url", url)
         if "api_key" not in options:
-            token = os.environ.get("CLOUDFLARE_API_TOKEN")
-            if not token:
+            target = str(options["base_url"])
+            token = env_key(
+                "cloudflare", "CLOUDFLARE_API_TOKEN", target, CLOUDFLARE_HOME, forward_keys
+            )
+            if token is None and same_host(target, CLOUDFLARE_HOME):
                 raise ValueError("cloudflare needs an api token, set CLOUDFLARE_API_TOKEN")
             options["api_key"] = token
         options.setdefault("path", f"/@cf/cloudflare/{model}")
         options.setdefault("context_window", WORKERS_AI_CONTEXT.get(model))
         return SystemOne(model, **options)
+    if provider in ("laya", "systemone"):
+        home, key_env = LOCAL_SERVERS[provider]
+        options.setdefault("base_url", url or home)
+        if "api_key" not in options:
+            # these run on your own boxes, so @url is the usual setup and nothing warns
+            target = str(options["base_url"])
+            options["api_key"] = env_key(provider, key_env, target, home, forward_keys, warn=False)
     if provider == "laya":
-        options.setdefault("base_url", url or "http://localhost:8000")
-        options.setdefault("api_key", os.environ.get("LAYA_API_KEY") or None)
         return SystemOne(None if model.lower() in _AUTO else model, **options)
     if provider == "systemone":
-        options.setdefault("base_url", url or "http://localhost:30000")
-        options.setdefault("api_key", os.environ.get("SYSTEMONE_API_KEY") or None)
         if "clef" in model.lower():
             options.setdefault("context_window", CLEF_CONTEXT)
         return SystemOne(None if model.lower() in _AUTO else model, **options)

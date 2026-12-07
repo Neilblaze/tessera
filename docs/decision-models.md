@@ -26,7 +26,7 @@ result = await rubric.grade(answer, grader=grader, query=question)
 | `laya:auto` | `laya-serve` on `localhost:8000` | `LAYA_API_KEY`, only if the server sets one |
 | `systemone:MODEL` | any other server, `localhost:30000` unless an `@url` says otherwise | `SYSTEMONE_API_KEY`, if it wants one |
 
-For Jev, `jev-latest` follows each new release, so its answers can move when the alias does. Pin a version such as `jev:jev-1.14.0` for evals you want to compare over time. `jev:` with an `@url` points at any other server that takes a TypeSafe style key.
+For Jev, `jev-latest` follows each new release, so its answers can move when the alias does. Pin a version such as `jev:jev-1.14.0` for evals you want to compare over time. `jev:` with an `@url` points at any other server that takes a TypeSafe style key. `TYPESAFE_API_KEY` only goes to that server when you say so, with `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, or pass `api_key` yourself. Until 0.5 it still goes with a warning. Laya and SystemOne servers are your own, so their keys follow the `@url` without a warning.
 
 Laya is small enough to run on a laptop CPU, and fast there. It is also a much weaker judge than Jev or Clef, and on rubric criteria it leans towards no. Measure it on your own labels before trusting it alone, or put it first in a cascade.
 
@@ -40,11 +40,13 @@ laya-serve
 The open Clef weights serve with SGLang. On a single H200:
 
 ```bash
-docker run --gpus all --shm-size 32g -p 30000:30000 --ipc=host \
+docker run --gpus all --shm-size 32g -p 127.0.0.1:30000:30000 --ipc=host \
   -v ~/.cache/huggingface:/root/.cache/huggingface \
   lmsysorg/sglang:dev-clef \
   sglang serve --model-path Cloudflare/clef --host 0.0.0.0 --port 30000
 ```
+
+The server has no key, so the port is published on loopback only. Inside the container it listens on `0.0.0.0`, which is what lets Docker reach it.
 
 Then grade with `systemone:Cloudflare/clef`.
 

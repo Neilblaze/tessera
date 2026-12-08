@@ -32,6 +32,8 @@ each other.
 > [!NOTE]
 > Early days. The API may still change before 1.0.
 
+![breaker](https://user-images.githubusercontent.com/48355572/209539106-8e1cbfc6-2f3d-4afd-b96a-890d967dd9ab.png)
+
 ## Install
 
 Not on PyPI yet, so it installs from GitHub.
@@ -47,6 +49,8 @@ for the [MCP](https://modelcontextprotocol.io) server.
 > The distribution is `tessera-evals` and the import name is `tessera`. The plain
 > `tessera` on PyPI is an unrelated Graphite dashboard that installs a `tessera`
 > package of its own, so the two can't share an environment.
+
+<br/>
 
 ## A first rubric
 
@@ -152,6 +156,8 @@ s = \frac{\sum_k W_k \, s_k}{\sum_k W_k}
 | **Where you already work** | Grading OpenTelemetry traces straight from the file, an [Inspect](https://inspect.aisi.org.uk/) scorer, a [promptfoo](https://www.promptfoo.dev/) assertion, a pytest helper and a GitHub Action, plus runs split over machines and merged, and replicas of one judge sharing the calls. |
 | **Checking the judge** | Agreement with people through [kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa), [weighted kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa#Weighted_kappa) and [Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha), calibration with [Platt scaling](https://en.wikipedia.org/wiki/Platt_scaling), and a benchmark script. |
 
+<br/>
+
 ### Graders
 
 | Grader | Judge calls | When to use it |
@@ -182,6 +188,8 @@ picks the backend and the rest is the model.
 An `@url` on the end points at a server somewhere other than the default port, as in
 `vllm:Qwen/Qwen3-4B@http://gpu-box:8000/v1`.
 
+<br/>
+
 ## Command line
 
 ```bash
@@ -203,6 +211,8 @@ OpenTelemetry events, Phoenix annotations or Langfuse scores on the traces they 
 from. The
 [command line page](https://github.com/Neilblaze/tessera/blob/main/docs/cli.md) has
 the rest.
+
+<br/>
 
 ## The math
 
@@ -562,6 +572,8 @@ w_{\text{critical}} = 25
 ```
 
 Scripts written without spaces count words by character.
+
+<br/>
 
 ## Contributing
 

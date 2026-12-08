@@ -611,14 +611,23 @@ def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None)
 
     ``turns`` is ``"suffix"``, the default, or ``"count"``, see the module notes.
     ``"count"`` gives the run 0.4 gave for a trace 0.4 read, and reads the rest with
-    everything ``"suffix"`` knows. It also reads spans of several traces as one run,
-    where ``"suffix"`` refuses them and :func:`load_otel` splits them.
+    everything ``"suffix"`` knows. Spans of several traces are read as one run by
+    counting, as before 0.5, when ``turns`` is left out, and ``"suffix"`` refuses
+    them. :func:`load_otel` splits them into one run per trace.
     """
     if turns not in (None, "count", "suffix"):
         raise ValueError(f"turns should be count or suffix, got {turns!r}")
     raw = _raw_list(data)
     spans = _spans(raw)
     traces = {s["trace"] for s in spans if s["trace"]}
+    if turns is None and len(traces) > 1:
+        # 0.4 read these as one run without a word, so that stays
+        _log.warning(
+            "these spans come from %d traces and were read as one run by counting turns, "
+            "load_otel splits them into one run per trace",
+            len(traces),
+        )
+        turns = "count"
     if turns != "count":
         if len(traces) > 1:
             raise ValueError(

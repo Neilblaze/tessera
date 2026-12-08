@@ -296,7 +296,7 @@ class Grader(ABC):
         """Ask about ``criterion`` with prompts made elsewhere, a window of an agent run say.
 
         The reply is read as a verdict, or as a level for a scaled criterion. Panels
-        built with ``panels="full"`` answer as a whole panel.
+        answer as a whole panel, unless built with ``panels="legacy"``.
         """
         scale = criterion.scale
         if scale is not None:

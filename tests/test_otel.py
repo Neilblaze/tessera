@@ -322,18 +322,20 @@ def test_suffix_keeps_a_repeated_message():
     ]
 
 
-def test_suffix_refuses_several_traces():
+def test_suffix_refuses_several_traces(caplog):
     spans = [chat("1", 10, [U1], [A2]), chat("2", 20, [U2], [A2], trace="t2")]
     with pytest.raises(ValueError, match="2 traces"):
         from_otel(spans, turns="suffix")
-    with pytest.raises(ValueError, match="turns='count' reads them as one"):
-        from_otel(spans)
     # count reads them as one run, as the default did before
     assert roles(from_otel(spans, turns="count")) == [
         "user:find flights",
         "assistant:found 3",
         "assistant:found 3",
     ]
+    # and so does the default, as 0.4 did without a word, with a line in the log
+    with caplog.at_level(logging.WARNING, logger="tessera.agents"):
+        assert from_otel(spans) == from_otel(spans, turns="count")
+    assert "2 traces and were read as one run" in caplog.text
     with pytest.raises(ValueError, match="count or suffix"):
         from_otel(spans, turns="tail")  # type: ignore[arg-type]
 

@@ -436,3 +436,53 @@ def test_resume_notes_another_estimator(tmp_path, monkeypatch, capsys):
     assert main([*args, "--resume"]) == 0
     err = capsys.readouterr().err
     assert "graded with the custom token estimator" in err and "--tokens" not in err
+
+
+def test_resume_reads_a_manifest_without_tokens_as_v1(tmp_path, capsys):
+    rubric, data = checked(tmp_path, "ab")
+    out = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric), "-i", str(data), "-o", str(out)]
+    assert main([*args, "--manifest"]) == 0
+    # manifests before 0.4.1 don't name the estimator, and those runs all used v1
+    kept = manifest.sidecar(out)
+    old = json.loads(kept.read_text())
+    del old["tokens"]
+    kept.write_text(json.dumps(old))
+    capsys.readouterr()
+    assert main([*args, "--resume"]) == 0
+    assert "graded with the v1 token estimator" in capsys.readouterr().err
+    assert main([*args, "--tokens", "v1", "--resume"]) == 0
+    assert "token estimator" not in capsys.readouterr().err
+
+
+def test_resume_notes_another_panel_mode(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        "tessera.cli.from_spec", lambda spec: FunctionJudge(lambda m: "verdict: YES", name=spec)
+    )
+    rubric, data = checked(tmp_path, "ab")
+    out = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric), "-i", str(data), "-o", str(out), "-j", "f:a", "-j", "f:b"]
+    assert main([*args, "--manifest"]) == 0
+    kept = manifest.sidecar(out)
+    assert manifest.read(kept)["grader"]["panels"] == "full"
+    capsys.readouterr()
+    assert main([*args, "--resume"]) == 0
+    assert "panels" not in capsys.readouterr().err
+    # a run graded the 0.4 way, said outright or by a manifest from before panels had a mode
+    old = json.loads(kept.read_text())
+    legacy = {**old["grader"], "panels": "legacy"}
+    before = {k: v for k, v in old["grader"].items() if k != "panels"}
+    for grader in (legacy, before):
+        kept.write_text(json.dumps({**old, "grader": grader}))
+        assert main([*args, "--resume"]) == 0
+        err = capsys.readouterr().err
+        assert f"tessera: {out} was graded with panels=legacy, says {kept}" in err
+        assert "this run uses full" in err and "Set TESSERA_PANELS=legacy to match" in err
+        monkeypatch.setenv("TESSERA_PANELS", "legacy")
+        assert main([*args, "--resume"]) == 0
+        assert "panels" not in capsys.readouterr().err
+        monkeypatch.delenv("TESSERA_PANELS")
+    # one judge is no panel, so there is nothing to say
+    one = ["grade", str(rubric), "-i", str(data), "-o", str(out), "-j", "f:a"]
+    assert main([*one, "--resume"]) == 0
+    assert "panels" not in capsys.readouterr().err

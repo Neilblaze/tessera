@@ -47,7 +47,7 @@ grader = PerCriterion("ollama:qwen3:4b", fence="nonce")
 - Without it the prompts are byte for byte what they were, and it stays off by default.
 - It makes injection harder. It doesn't make a small judge immune to text that argues with it, so check agreement on your own labels with it on before you trust it.
 
-The [in process judge](judges.md#in-process) can break up control tokens on its own, see `special_tokens` there.
+The [in process judge](judges.md#in-process) also breaks up its model's control tokens on its own, unless you pass `special_tokens="keep"`.
 
 ## Comparing two responses
 

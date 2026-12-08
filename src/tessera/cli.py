@@ -706,13 +706,22 @@ def _resuming(
                 f"{kept}, so the samples graded now are asked a little differently",
                 file=sys.stderr,
             )
-        used, now = found.get("tokens"), tokens.estimator_name()
+        # manifests before 0.4.1 don't say, and those runs all used v1
+        used, now = found.get("tokens", "v1"), tokens.estimator_name()
         if isinstance(used, str) and used and used != now:
             match = f". Pass --tokens {used} to match" if used in tokens.ESTIMATORS else ""
             print(
                 f"tessera: {args.output} was graded with the {used} token estimator, says "
                 f"{kept}, and this run uses {now}, so long responses may be cut in other "
                 f"places{match}",
+                file=sys.stderr,
+            )
+        was, mode = _panels_used(found), getattr(grader, "panels", None)
+        if was and isinstance(mode, str) and was != mode:
+            print(
+                f"tessera: {args.output} was graded with panels={was}, says {kept}, and this "
+                f"run uses {mode}, so agent runs, and the reasons given when a member fails, "
+                f"may come out differently. Set TESSERA_PANELS={was} to match",
                 file=sys.stderr,
             )
     else:
@@ -722,6 +731,18 @@ def _resuming(
             file=sys.stderr,
         )
     return True
+
+
+def _panels_used(found: dict[str, Any]) -> str | None:
+    """How the panel in a manifest answered, None when the run had no panel."""
+    grader = found.get("grader")
+    if not isinstance(grader, dict):
+        return None
+    mode = grader.get("panels")
+    if isinstance(mode, str):
+        return mode
+    # panels came in 0.4.1, and before that every panel answered the legacy way
+    return "legacy" if grader.get("type") in ("Jury", "Cascade", "Debate") else None
 
 
 def _resumed(

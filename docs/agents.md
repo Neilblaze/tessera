@@ -40,7 +40,7 @@ run = load_otel("traces/refund-4417.jsonl")
 counted = load_otel("traces/refund-4417.jsonl", turns="count")
 ```
 
-`from_otel` reads the spans of one trace, and refuses spans from several unless `turns="count"`, which reads them as one run. That is also how to get the one run `load_otel` used to give for an `instrumentationLibrarySpans` export of several traces: pass the parsed file to `from_otel(data, turns="count")`.
+`from_otel` reads the spans of one trace. Given spans from several, it reads them as one run by counting turns, as it did before 0.5, and says so in the `tessera` log, while `turns="suffix"` refuses them. That is also how to get the one run `load_otel` used to give for an `instrumentationLibrarySpans` export of several traces: pass the parsed file to `from_otel(data, turns="count")`.
 
 The task is taken from the first user message unless you set `run.task`.
 

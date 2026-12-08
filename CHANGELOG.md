@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.4.2 (2026-12-08)
 
 New features here are off until you ask for them, and the few things set to change
 in 0.5 warn first. Rubrics, result files, cache files, CLI flags and judge specs

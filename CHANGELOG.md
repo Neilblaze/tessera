@@ -2,6 +2,100 @@
 
 Notable changes per release. Dates are when the tag went up.
 
+## Unreleased
+
+The defaults 0.4 said would change now have, and nothing else changes. Each but
+the `Sample` one keeps what it did in 0.4 behind a setting, which gives the 0.4
+result exactly and without a warning, and passing `None` gets the new default.
+See [Upgrading to 0.5](docs/upgrading.md) for each one. Rubrics, result files and
+CLI flags from 0.4.2 work as they did, and so do judge specs, apart from keys for
+an `@url` on another host.
+
+### Changed defaults
+
+- `Jury`, `Cascade` and `Debate` default to `panels="full"`. The windows of an
+  agent run are graded by the whole panel: a jury pools them with its method and
+  gives a confidence, a cascade escalates unsure answers, and a debate argues them
+  out. A debate asks every debater about step labels, pairwise picks, blame,
+  grounding and MQM too. A jury's or debate's verdicts and pairwise picks on those
+  go by vote, and a tie no longer depends on member order. A Jury or Debate reason
+  also says how many members failed, plain grades included. `panels="legacy"`, or
+  `TESSERA_PANELS=legacy` for every panel, keeps the 0.4 answers.
+- `Blamer` and `blame` default to `bounded=True`. Runs that fit the judge's window
+  send the same prompts as before. A longer run is narrowed first and a step too
+  big to show is cut, so `calls`, and sometimes the blamed step, can change. A
+  window too small to show any of the run raises `ValueError` instead of sending a
+  prompt too big. `bounded=False` keeps the 0.4 prompts.
+- `handoffs`, `HandoffGraph.of` and `swarm_stats` default to `match_names=True`. A
+  tool like `transfer_to_billing_agent` reads as a handoff to `Billing Agent` when
+  that agent speaks in the run. It counts once and adds no agent that doesn't
+  exist, so handoff counts and graph agents can drop. `match_names=False` keeps the
+  0.4 reading.
+- Prompts are sized with the `v2` token estimate. It counts digits, code and JSON
+  at or above what small judges' tokenizers count, where the old estimate
+  undercounted digits about 3.7 times and minified JSON 2.7 times. Long responses
+  are cut in other places, and so are agent run steps, debate reasons and
+  grounding chunks, which are trimmed to a fixed size. Those prompts, their results
+  and their cache keys can change, and run manifests say `"tokens": "v2"`.
+  `TESSERA_TOKENS=v1`, `tessera.tokens.use_estimator("v1")` or
+  `tessera grade --tokens v1` keep the 0.4 estimate and cut in the same places.
+- `Transformers` breaks up its model's control tokens in messages by default, as
+  `special_tokens="escape"` did. Only messages holding one change. The judge's
+  cache key records the escaping, so replies cached by 0.4 for a `Transformers`
+  judge at its default settings are missed once. `special_tokens="keep"` keeps the
+  0.4 messages and cache keys, and so does the new `TESSERA_SPECIAL_TOKENS=keep`
+  for judges given no setting, like those built from a spec on the command line or
+  in the MCP server.
+- A hosted provider's key from the environment no longer goes to an `@url` or
+  `base_url` on another host unless you pass `forward_keys=True` or set
+  `TESSERA_FORWARD_KEYS=1`. A proxy that relied on it now answers 401, and the
+  `tessera` logger names the key held back, once for each key and host (`-v` on
+  the command line). Laya and systemone keys still follow their `@url`. The MCP
+  server's `TESSERA_JUDGE` and listed specs follow the same rule, so run it with
+  `TESSERA_FORWARD_KEYS=1` for a judge behind a proxy.
+- `load_otel` and `from_otel` default to `turns="suffix"`, following each agent's
+  history as it grows. It also reads agent names, status descriptions, span events
+  and OpenInference spans on traces 0.4 read without them, so steps can gain an
+  agent or error text even where 0.4 gave no warning. `turns="count"` gives the
+  run 0.4 gave for a trace 0.4 could read. `from_otel` handed spans from several
+  traces with `turns` left out still reads them as one run by counting, as
+  before, and says so in the `tessera` log.
+- `load_otel` on an `instrumentationLibrarySpans` export of several traces returns
+  one run per trace, like any other export. Pass the parsed file to
+  `from_otel(data, turns="count")` for the one run 0.4 gave.
+- A `Sample` given a `trajectory` that isn't a `Trajectory`, like chat messages or
+  a saved run, reads it with `from_any` and grades it as the sample's agent run in
+  place of the response, which it can now leave out. 0.4 dropped such a value with
+  a `FutureWarning`. A value `from_any` can't read, a list holding anything but
+  objects and messages that come to no steps are refused with an error naming the
+  problem. Leave the value out, or keep a reference run under another key such as
+  `metadata`. Rows read by `load_samples`, `iter_samples`, `evaluate` and
+  `tessera grade` are unchanged, and their `trajectory` stays metadata unless you
+  pass `trajectory_key=` or `--trajectories`.
+- `delta`, `compare_runs` and `tessera report` group repeated sample ids by id, as
+  `cluster="id"` does, and the report says so. When no id repeats, reports are the
+  same as 0.4's. `cluster=False` or `--no-cluster` keeps each try separate.
+
+### Command line
+
+- `tessera grade --resume` says on stderr when the results it picks up were graded
+  with another token estimator or panel mode than this run uses, as a run from 0.4
+  was, and goes on. A manifest from before 0.4.1 counts as `v1` and, for a panel,
+  as `legacy`. `--tokens v1` or `TESSERA_PANELS=legacy` match such a run.
+
+### Fixed
+
+- A span whose status description isn't text, like a bare `429`, is read as that
+  text instead of failing the trace, which the `suffix` reading now on by default
+  did.
+
+### Removed
+
+- The `FutureWarning`s announcing these changes, and the note `tessera report`
+  wrote on stderr about repeated ids.
+- `tessera.graders.panels.explicit` and `tessera.graders.panels.warn_legacy`, which
+  only decided those warnings and were never documented.
+
 ## 0.4.2 (2026-12-08)
 
 New features here are off until you ask for them, and the few things set to change

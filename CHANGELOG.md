@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.5.0 (2026-12-08)
 
 The defaults 0.4 said would change now have, and nothing else changes. Each but
 the `Sample` one keeps what it did in 0.4 behind a setting, which gives the 0.4

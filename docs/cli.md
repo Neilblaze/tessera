@@ -116,6 +116,41 @@ tessera export graded.jsonl --to langfuse --no-reasons -o scores.jsonl
 
 `--name` names each sample's record and starts each criterion's, `tessera` by default, so give each rubric or judge its own. `--no-criteria` writes one record per sample, `--no-reasons` leaves out the judge's reasons, `--threshold` labels each sample `pass` or `fail`, and `--trace-key` and `--span-key` read the ids from other metadata keys. Stderr says how many records were written and how many samples had no id the format could use. It exits with status 1 when it wrote nothing. [Sending results to a trace store](export.md) has the details and how to send each file.
 
+`grade --otel traces.jsonl` grades each trace of an OpenTelemetry file as an agent run, with the trace id as the sample id, in place of `-i`, and `--turns` says how to read the conversations. `--export FORMAT --export-output PATH` writes the records `export` would write for the results with its defaults, once grading is done, with `-i` or `--otel`. See [Grading straight from traces](export.md#grading-straight-from-traces).
+
+## Big runs on several machines or servers
+
+`--shard K/N` grades only the samples of `-i` or `--otel` whose id falls in shard K of N, counted from 1. The shard comes from a sha256 hash of the id taken modulo N, so it is the same on every machine and Python, and every sample is on exactly one of the N shards. A row without an id goes by its line number, which is then its id. It works with `--resume`, `--stream` and `--manifest`, and the manifest records it as `"shard": "2/4"`.
+
+```bash
+# on each of four machines, with K from 1 to 4
+tessera grade rubric.yaml -i answers.jsonl -j vllm:Qwen/Qwen3-4B@http://localhost:8000/v1 \
+  --shard 2/4 -o graded-2.jsonl --manifest
+# then, with the four files in one place
+tessera merge graded-*.jsonl -i answers.jsonl -o graded.jsonl --manifest
+```
+
+`merge` joins the shards' results into the file one run would have written, and prints the summary `grade` prints. With `-i` the results come in the input's order, and when ids of the input have no result, because a shard is missing or stopped early, it writes what it has, names them on stderr and exits with status 1. Without `-i` they come file by file. An id in two of the files, or one the input doesn't have, is refused with status 2, since such files aren't the shards of one run. `--manifest` writes one manifest for the joined run, next to `-o` unless given a path, from the manifest next to each shard, with each shard's options and timing in its `shards` list. It refuses shards graded with other rubrics, graders, judges, prompts or fences, or from different splits, so the merged scores mean one thing. How a shard got its replies, like its cache, server address or limits, may differ.
+
+`--spread` makes the `-j` judges replicas of one model on several servers, rather than a panel. Each call goes to the replica with the fewest calls in flight, taking turns when they are level, and a call that failed because its server couldn't be reached, stayed busy past the retries or had its circuit breaker open is tried once more on another replica. The judges have to be the same model with the same settings. `--max-in-flight` and `--circuit-breaker` work per server as ever, and the manifest lists each replica with the calls it took.
+
+```bash
+tessera grade rubric.yaml -i answers.jsonl -o graded.jsonl --spread --max-in-flight 16 \
+  -j vllm:Qwen/Qwen3-4B@http://gpu1:8000/v1 -j vllm:Qwen/Qwen3-4B@http://gpu2:8000/v1
+```
+
+From Python, `JudgePool` takes judges or specs, and goes wherever a judge does.
+
+```python
+from tessera.judges import JudgePool
+
+pool = JudgePool(
+    ["vllm:Qwen/Qwen3-4B@http://gpu1:8000/v1", "vllm:Qwen/Qwen3-4B@http://gpu2:8000/v1"]
+)
+```
+
+A pool goes by its first replica's name and context window. Its cache identity is the first replica's without the server address, so in a [cache](judges.md#caching) its replies are keyed as that model's at its provider's usual address, whichever replica gave them, and a pool shares replies with that judge and with pools of other servers. `tessera.shards.merge` and `merge_manifests` do what `merge` does, for files you already have.
+
 ## As an MCP server
 
 `tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra, and runs on version 1 or 2 of the `mcp` package.

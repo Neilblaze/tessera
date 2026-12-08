@@ -88,6 +88,11 @@ plugins = ["pydantic.mypy"]
 module = ["transformers", "transformers.*", "torch", "torch.*", "mcp", "mcp.*", "smolagents", "smolagents.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# inspect-ai isn't in the lock, the Inspect scorer imports it when it's there
+module = ["inspect_ai", "inspect_ai.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

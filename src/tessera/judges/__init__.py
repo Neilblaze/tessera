@@ -21,6 +21,7 @@ from tessera.judges.http import HTTPJudge
 from tessera.judges.local import Transformers
 from tessera.judges.ollama import Ollama
 from tessera.judges.openai import OpenAICompatible
+from tessera.judges.pool import JudgePool
 from tessera.judges.spec import PROVIDERS, Provider, from_spec, parse_spec, resolve
 from tessera.judges.systemone import (
     Answers,
@@ -38,6 +39,7 @@ __all__ = [
     "FunctionJudge",
     "HTTPJudge",
     "Judge",
+    "JudgePool",
     "JudgeWrapper",
     "Message",
     "Ollama",

@@ -109,6 +109,14 @@ def build_parser() -> argparse.ArgumentParser:
     source = grade.add_mutually_exclusive_group(required=True)
     source.add_argument("-r", "--response", help="response text, or - to read stdin")
     source.add_argument("-i", "--input", type=Path, help="jsonl file with one sample per line")
+    source.add_argument(
+        "--otel",
+        type=Path,
+        metavar="FILE",
+        help="OpenTelemetry traces to grade, an OTLP JSON export or a collector's file output. "
+        "Each trace is an agent run, graded as --trajectories grades one, with the trace id as "
+        "its sample id",
+    )
     grade.add_argument("-q", "--query", help="the question the response answers")
     grade.add_argument(
         "-j",
@@ -262,6 +270,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="a judge card from tessera calibrate. A card made for another rubric is refused, "
         "stderr says where this run is set up otherwise, and its calibration and cascade "
         "thresholds are applied",
+    )
+    grade.add_argument(
+        "--turns",
+        choices=("suffix", "count"),
+        help="how --otel puts each conversation back together. suffix follows each agent's "
+        "history as it grows, count counts user messages as 0.4 did. suffix by default",
+    )
+    grade.add_argument(
+        "--export",
+        choices=EXPORTS,
+        help="after grading, also write the results as OpenTelemetry events, Phoenix "
+        "annotations or Langfuse scores to --export-output, as tessera export would",
+    )
+    grade.add_argument(
+        "--export-output", type=Path, metavar="PATH", help="the file --export writes"
+    )
+    grade.add_argument(
+        "--shard",
+        metavar="K/N",
+        help="grade only the samples whose id hashes to shard K of N, counted from 1, so N "
+        "machines can split one input. tessera merge joins their results",
+    )
+    grade.add_argument(
+        "--spread",
+        action="store_true",
+        help="repeated -j are replicas of one model, each call going to the least busy one, "
+        "instead of judges that vote",
+    )
+
+    merged = sub.add_parser(
+        "merge", parents=[common], help="join the results of the shards of one run"
+    )
+    merged.add_argument("results", nargs="+", type=Path, help="jsonl files written by grade -o")
+    merged.add_argument(
+        "-o", "--output", type=Path, required=True, help="write the joined results here"
+    )
+    merged.add_argument(
+        "-i",
+        "--input",
+        type=Path,
+        help="the input the shards graded, to write the results in its order and say which "
+        "ids have none",
+    )
+    merged.add_argument(
+        "--manifest",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help="write one manifest for the joined run from the manifest next to each shard, "
+        "refusing shards graded differently. Next to -o when no path is given",
     )
 
     sub.add_parser(
@@ -496,6 +554,8 @@ def make_grader(args: argparse.Namespace) -> Grader:
     limit = _limits(args)
     graders: list[Grader] = []
     specs = args.judge or []
+    if getattr(args, "spread", False) and specs:
+        return cls(_pool(args, specs, limit, cache), **options)
     # decision models get their own grader, so only chat judges would get this one
     chat = [s for s in specs if not is_decision_spec(s)]
     if len(specs) > 1 and chat and not cls.per_criterion:
@@ -544,6 +604,24 @@ def make_grader(args: argparse.Namespace) -> Grader:
         return Debate(graders, concurrency=args.concurrency, on_error=on_error, refit=refit)
     # jurors grade on their own, each one refits with --refit
     return Jury(graders, concurrency=args.concurrency, on_error=on_error)
+
+
+def _pool(
+    args: argparse.Namespace,
+    specs: Sequence[str],
+    limit: Callable[[Judge], Judge],
+    cache: Cache | None,
+) -> Judge:
+    """--spread, the judges as replicas of one model in a pool."""
+    from tessera.judges.pool import JudgePool
+
+    decided = [s for s in specs if is_decision_spec(s)]
+    if decided:
+        raise ValueError(
+            f"--spread pools replicas of a chat model, and {decided[0]} is a decision model"
+        )
+    pool: Judge = JudgePool([limit(_chat_judge(args, spec)) for spec in specs])
+    return CachedJudge(pool, cache) if cache is not None else pool
 
 
 def print_result(result: GradeResult, out: TextIO) -> None:
@@ -611,13 +689,14 @@ class Progress:
 async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     if args.min_coverage is not None and not 0 <= args.min_coverage <= 1:
         raise ValueError("--min-coverage is a share of the criteria weight, between 0 and 1")
+    _check_sources(args)
     record = _manifest_path(args)
     started, clock = manifest.now(), time.perf_counter()
     rubric = Rubric.load(args.rubric)
     card = _card_for(args, rubric)
     needs_judge = any(c.check is None for c in rubric.criteria)
     usage = bool(getattr(args, "usage", False))
-    if args.input:
+    if args.input or getattr(args, "otel", None):
         if needs_judge and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
@@ -625,7 +704,13 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         if getattr(args, "stream", False):
             return await _grade_stream(args, out, grader, rubric, record, started, clock)
         done = _resumed(args, rubric, record, grader)
-        loaded = load_samples(args.input, trajectory_key=getattr(args, "trajectories", None))
+        if getattr(args, "otel", None):
+            loaded = _traces(args)
+        else:
+            loaded = load_samples(args.input, trajectory_key=getattr(args, "trajectories", None))
+        if getattr(args, "shard", None):
+            # a shard sees only its own rows, as it would reading them with --stream
+            loaded = [s for s in loaded if _in_shard(args, s.id)]
         samples = _row_rubrics(loaded, args.rubric, args.row_rubrics)
         if not args.judge:
             judged = next((s for s in samples if _needs_judge(s)), None)
@@ -671,6 +756,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         _warn_ungraded(len(report.failed), len(report.incomplete), len(report.samples))
         code = _below(report.mean if report.scored else 0.0, args.min_score)
         code = max(code, _short_of_coverage(report, args.min_coverage))
+        code = max(code, _export_after(args, report.samples))
         unexpected = [s for s in report.samples if s.error and s.error.startswith(UNEXPECTED)]
         first = unexpected[0] if unexpected else None
         return max(code, _crashed(len(unexpected), len(report.samples), first))
@@ -924,6 +1010,8 @@ async def _grade_stream(
     if _resuming(args, rubric, record, grader):
         seen: set[str] = set()
         for sample_id in _input_ids(args.input):
+            if getattr(args, "shard", None) and not _in_shard(args, sample_id):
+                continue
             if sample_id in seen:
                 raise TesseraError(
                     "ids repeat in the input, --resume needs every row to have its own"
@@ -939,6 +1027,8 @@ async def _grade_stream(
         nonlocal own
         for sample in iter_samples(args.input, trajectory_key=getattr(args, "trajectories", None)):
             if sample.id in done:
+                continue
+            if getattr(args, "shard", None) and not _in_shard(args, sample.id):
                 continue
             if sample.rubric is not None:
                 if args.row_rubrics == "error":
@@ -989,6 +1079,7 @@ async def _grade_stream(
     _warn_ungraded(tally.failed, tally.incomplete, tally.n)
     code = _below(tally.mean if tally.graded else 0.0, args.min_score)
     code = max(code, 1 if tally.short else 0)
+    code = max(code, _export_after(args, None))
     return max(code, _crashed(tally.unexpected, tally.n, tally.first_unexpected))
 
 
@@ -1038,11 +1129,23 @@ def _write_manifest(
         "cache": str(args.cache) if args.cache else None,
         "output": str(args.output) if args.output else None,
     }
+    # grading from traces, exporting, shards and pools, absent unless used
+    spread = getattr(args, "spread", False)
+    if spread:
+        options.update(panel=None, threshold=None, spread=True)
+    otel = getattr(args, "otel", None)
+    options.update(
+        otel=str(otel) if otel else None,
+        turns=getattr(args, "turns", None),
+        shard=getattr(args, "shard", None),
+        export=getattr(args, "export", None),
+        export_output=str(args.export_output) if getattr(args, "export_output", None) else None,
+    )
     found = manifest.build(
         grader=grader,
         rubric=rubric,
         rubric_source=args.rubric,
-        input_path=args.input,
+        input_path=args.input or otel,
         report=report,
         started=started,
         finished=manifest.now(),
@@ -1055,6 +1158,8 @@ def _write_manifest(
     card = getattr(args, "card", None)
     if card is not None:
         found["card"] = {"path": str(card), "sha256": manifest.file_fingerprint(card)}
+    if getattr(args, "shard", None):
+        found["shard"] = args.shard
     manifest.write(path, finite(found))
 
 
@@ -1067,6 +1172,91 @@ def finite(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [finite(v) for v in value]
     return value
+
+
+def _check_sources(args: argparse.Namespace) -> None:
+    """Refuse --otel, --turns, --export and --shard where they can't work."""
+    otel = getattr(args, "otel", None)
+    if getattr(args, "turns", None) and not otel:
+        raise ValueError("--turns says how to read --otel traces, pass --otel")
+    if otel and getattr(args, "trajectories", None):
+        raise ValueError("--otel traces are agent runs already, drop --trajectories")
+    if otel and getattr(args, "stream", False):
+        raise ValueError(
+            "--stream reads --input a line at a time, and an --otel file is read whole to put "
+            "each trace together, so drop --stream"
+        )
+    exported, target = getattr(args, "export", None), getattr(args, "export_output", None)
+    if exported and target is None:
+        raise ValueError("--export needs --export-output, the file to write the records to")
+    if target is not None and not exported:
+        raise ValueError("--export-output is where --export writes, pass --export too")
+    single = getattr(args, "response", None) is not None
+    if exported and single:
+        raise ValueError("--export writes records for the samples of -i or --otel, not -r")
+    if exported and getattr(args, "stream", False) and args.output is None:
+        raise ValueError("--export with --stream reads the results back from -o, pass -o")
+    shard = getattr(args, "shard", None)
+    if shard:
+        from tessera.shards import parse_shard
+
+        try:
+            parse_shard(shard)
+        except ValueError:
+            raise ValueError(
+                f"--shard is written K/N, like 2/4, with K from 1 to N, not {shard!r}"
+            ) from None
+        if single:
+            raise ValueError("--shard splits the samples of -i or --otel, not -r")
+    if getattr(args, "spread", False):
+        if not args.judge:
+            raise ValueError("--spread shares the calls out among the -j judges, pass them")
+        if args.panel != "jury":
+            raise ValueError(
+                "--spread makes the -j judges replicas of one model, not a panel, drop --panel"
+            )
+
+
+def _in_shard(args: argparse.Namespace, sample_id: str) -> bool:
+    from tessera.shards import in_shard, parse_shard
+
+    return in_shard(sample_id, parse_shard(args.shard))
+
+
+def _traces(args: argparse.Namespace) -> list[Sample]:
+    """--otel, each trace of the file a sample holding its run."""
+    from tessera.agents.otel import trace_samples
+
+    samples = trace_samples(str(args.otel), task=args.query, turns=args.turns)
+    empty = sum(1 for s in samples if s.trajectory is not None and not s.trajectory.steps)
+    if empty:
+        print(
+            f"tessera: {empty} of {len(samples)} traces in {args.otel} hold no model calls or "
+            "tool runs tessera can read, and are graded as empty runs",
+            file=sys.stderr,
+        )
+    return samples
+
+
+def _export_after(args: argparse.Namespace, samples: list[SampleResult] | None) -> int:
+    """--export, the records ``tessera export`` would write for the results, 1 for none.
+
+    ``samples`` None reads them back from -o. The time on the records is -o's, as
+    tessera export takes it, or now when there is no -o.
+    """
+    to = getattr(args, "export", None)
+    if not to:
+        return 0
+    from tessera import export
+
+    if samples is None:
+        samples = load_report(args.output).samples
+    found = args.output is not None and args.output.is_file()
+    moment = args.output.stat().st_mtime_ns if found else time.time_ns()
+    records, note = _export_records(samples, to, moment, where=str(args.export_output))
+    export.write_jsonl(args.export_output, records)
+    print(f"tessera: {note}", file=sys.stderr)
+    return 0 if records else 1
 
 
 def _row_rubrics(samples: list[Sample], rubric: str, mode: str | None) -> list[Sample]:
@@ -1350,10 +1540,42 @@ def run_presets(args: argparse.Namespace, out: TextIO) -> int:
     return 0
 
 
+def run_merge(args: argparse.Namespace, out: TextIO) -> int:
+    """Join the results of a run's shards, in input order with -i."""
+    from tessera import shards
+
+    order = list(_input_ids(args.input)) if args.input else None
+    merged = shards.merge(args.results, order=order)
+    built = record = None
+    if args.manifest is not None:
+        record = Path(args.manifest) if args.manifest else manifest.sidecar(args.output)
+        found = shards.read_manifests(args.results)
+        built = shards.merge_manifests(args.results, merged.report, found=found)
+        absent = shards.absent_shards(found)
+        if absent:
+            print(f"tessera: shards {', '.join(absent)} are not among these", file=sys.stderr)
+    merged.report.to_jsonl(args.output)
+    if record is not None:
+        manifest.write(record, finite(built))
+    summary = merged.report.summary()
+    usage = merged.report.usage()
+    if usage is not None:
+        summary["usage"] = usage
+    print(json.dumps(finite(summary), indent=2), file=out)
+    if merged.missing:
+        shown = ", ".join(repr(i) for i in merged.missing[:10])
+        more = f" and {len(merged.missing) - 10} more" if len(merged.missing) > 10 else ""
+        print(
+            f"tessera: {len(merged.missing)} ids in {args.input} have no result in these "
+            f"shards, {shown}{more}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def run_export(args: argparse.Namespace, out: TextIO) -> int:
     """Write the results in ``args.results`` in another format, to a file or ``out``."""
-    from datetime import datetime, timezone
-
     from tessera import export
 
     if args.threshold is not None and not 0 <= args.threshold <= 1:
@@ -1362,30 +1584,71 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
     samples = load_report(args.results).samples
     # the results file's time, so exporting it twice gives the same records
     moment = args.results.stat().st_mtime_ns
+    records, note = _export_records(
+        samples,
+        args.to,
+        moment,
+        name=args.name,
+        criteria=not args.no_criteria,
+        threshold=args.threshold,
+        reasons=not args.no_reasons,
+        trace_keys=tuple(args.trace_key or export.TRACE_KEYS),
+        span_keys=tuple(args.span_key or export.SPAN_KEYS),
+    )
+    if args.output:
+        export.write_jsonl(args.output, records)
+    else:
+        out.writelines(export.dumps(r) + "\n" for r in records)
+    print(f"tessera: {note}", file=sys.stderr)
+    return 0 if records else 1
+
+
+def _export_records(
+    samples: list[SampleResult],
+    to: str,
+    moment: int,
+    *,
+    name: str = "tessera",
+    criteria: bool = True,
+    threshold: float | None = None,
+    reasons: bool = True,
+    trace_keys: Sequence[str] | None = None,
+    span_keys: Sequence[str] | None = None,
+    where: str = "",
+) -> tuple[list[dict[str, Any]], str]:
+    """The records tessera export writes for ``samples``, and its note on what it wrote.
+
+    ``moment`` is the time on the records, in nanoseconds, and ``where`` the file the
+    note says they went to.
+    """
+    from datetime import datetime, timezone
+
+    from tessera import export
+
     seconds, micros = divmod(moment // 1000, 1_000_000)
     stamp = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=micros)
-    trace_keys = tuple(args.trace_key or export.TRACE_KEYS)
-    span_keys = tuple(args.span_key or export.SPAN_KEYS)
+    trace_keys = tuple(trace_keys or export.TRACE_KEYS)
+    span_keys = tuple(span_keys or export.SPAN_KEYS)
     records: list[dict[str, Any]] = []
     events = unlinked = valueless = 0
     # the tries of a repeated id are numbered, so each keeps its own records
     for sample, n in zip(samples, export.try_numbers(samples), strict=True):
         found = export.evaluations(
             sample,
-            name=args.name,
-            criteria=not args.no_criteria,
-            threshold=args.threshold,
-            reasons=not args.no_reasons,
+            name=name,
+            criteria=criteria,
+            threshold=threshold,
+            reasons=reasons,
             trace_keys=trace_keys,
             span_keys=span_keys,
             try_number=n,
         )
         link = export.link_of(sample.metadata, trace_keys=trace_keys, span_keys=span_keys)
-        if args.to == "otel":
+        if to == "otel":
             unlinked += link.trace_id is None
             events += len(found)
             records.append(export.to_otel(found, time_unix_nano=moment))
-        elif args.to == "phoenix":
+        elif to == "phoenix":
             unlinked += link.trace_id is None and link.span_id is None
             records += export.to_phoenix(found)
         else:
@@ -1395,25 +1658,21 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
             else:
                 valueless += len(found) - len(items)
             records += items
-    if args.output:
-        export.write_jsonl(args.output, records)
-    else:
-        out.writelines(export.dumps(r) + "\n" for r in records)
     total = len(samples)
-    if args.to == "otel":
-        note = f"wrote {events} events for {total} samples"
+    to_file = f" to {where}" if where else ""
+    if to == "otel":
+        note = f"wrote {events} events for {total} samples{to_file}"
         if unlinked:
             note += f", {unlinked} of them with no usable trace id, so not attached to a trace"
     else:
-        what = "annotations" if args.to == "phoenix" else "scores"
-        ids = "trace or span id" if args.to == "phoenix" else "trace id"
-        note = f"wrote {len(records)} {what} for {total} samples"
+        what = "annotations" if to == "phoenix" else "scores"
+        ids = "trace or span id" if to == "phoenix" else "trace id"
+        note = f"wrote {len(records)} {what} for {total} samples{to_file}"
         if unlinked:
             note += f", {unlinked} samples had no usable {ids} and were left out"
         if valueless:
             note += f", {valueless} records with no value, N/A, errors or not graded, were left out"
-    print(f"tessera: {note}", file=sys.stderr)
-    return 0 if records else 1
+    return records, note
 
 
 # judge cards and the rubric doctor
@@ -1721,6 +1980,8 @@ def _run(args: argparse.Namespace, out: TextIO | None) -> int:
             return run_report(args, stream)
         if args.command == "doctor":
             return run_doctor(args, stream)
+        if args.command == "merge":
+            return run_merge(args, stream)
         if args.command == "mcp":
             from tessera.server import main as serve
 

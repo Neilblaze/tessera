@@ -44,6 +44,8 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.judges.Provider
 
+::: tessera.judges.JudgePool
+
 ## Decision models
 
 ::: tessera.SystemOne
@@ -75,6 +77,10 @@ The main classes. Everything here is importable from the package named in the he
 ::: tessera.observe.track_usage
 
 ::: tessera.manifest.build
+
+::: tessera.shards.merge
+
+::: tessera.shards.merge_manifests
 
 ## Token estimates
 
@@ -152,6 +158,10 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.export.write_jsonl
 
+::: tessera.agents.otel.trace_samples
+
+::: tessera.agents.otel.load_traces
+
 ## Agents
 
 ::: tessera.agents.Trajectory
@@ -177,3 +187,13 @@ The main classes. Everything here is importable from the package named in the he
 ::: tessera.agents.RubricTool
 
 ::: tessera.agents.swarm_stats
+
+## Inside other tools
+
+::: tessera.testing.assert_grade
+
+::: tessera.testing.assert_grade_async
+
+::: tessera.integrations.promptfoo.get_assert
+
+::: tessera.integrations.inspect.rubric_scorer

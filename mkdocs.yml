@@ -42,6 +42,8 @@ nav:
       - Seeing what a run did: observability.md
       - Plugins: plugins.md
       - Sending results to a trace store: export.md
+      - Inside other tools: integrations.md
+      - GitHub Action: github-action.md
   - Agents:
       - Grading agent runs: agents.md
       - Multi agent runs: multi-agent.md

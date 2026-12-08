@@ -39,11 +39,14 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from tessera import observe
 from tessera.agents.adapters import _output_text, text_of
 from tessera.agents.trajectory import Role, Step, ToolCall, Trajectory
+
+if TYPE_CHECKING:
+    from tessera.runner import Sample
 
 Span = dict[str, Any]
 Turns = Literal["count", "suffix"]
@@ -881,6 +884,17 @@ def load_otel(
     shape too, which 0.4 read as one run. Pass the parsed file to
     ``from_otel(..., turns="count")`` to read such an export as one run.
     """
+    documents, raw, traces = _grouped(path)
+    if len(traces) <= 1:
+        data: Any = documents[0] if len(documents) == 1 else raw
+        return from_otel(data, task=task, turns=turns)
+    return [from_otel(group, task=task, turns=turns) for group in traces.values()]
+
+
+def _grouped(
+    path: str,
+) -> tuple[list[Any], list[Mapping[str, Any]], dict[str, list[Mapping[str, Any]]]]:
+    """The documents in a file, every span in them, and the spans of each trace."""
     with open(path, encoding="utf-8") as f:
         documents = _documents(f.read())
     raw: list[Mapping[str, Any]] = []
@@ -892,10 +906,73 @@ def load_otel(
     traces: dict[str, list[Mapping[str, Any]]] = {}
     for span in raw:
         traces.setdefault(_trace_id(span), []).append(span)
-    if len(traces) <= 1:
+    return documents, raw, traces
+
+
+@dataclass(frozen=True)
+class TraceRun:
+    """The run read from one trace, with the ids that link a grade back to it.
+
+    ``trace_id`` is as the file wrote it, empty for spans that carry none, and
+    ``span_id`` is the id of the trace's root span, None when the trace has no
+    single span at its top.
+    """
+
+    trace_id: str
+    span_id: str | None
+    run: Trajectory
+
+
+def load_traces(
+    path: str, *, task: str | None = None, turns: Turns | None = None
+) -> list[TraceRun]:
+    """Every trace in a file as a :class:`TraceRun`, in the order the file has them.
+
+    The runs are the ones :func:`load_otel` reads from the same file. This is what
+    ``tessera grade --otel`` grades.
+    """
+    documents, raw, traces = _grouped(path)
+    if not raw:
+        raise ValueError(f"{path} holds no spans")
+    if len(traces) == 1:
         data: Any = documents[0] if len(documents) == 1 else raw
-        return from_otel(data, task=task, turns=turns)
-    return [from_otel(group, task=task, turns=turns) for group in traces.values()]
+        runs = [from_otel(data, task=task, turns=turns)]
+    else:
+        runs = [from_otel(group, task=task, turns=turns) for group in traces.values()]
+    return [
+        TraceRun(trace_id, _root(group), run)
+        for (trace_id, group), run in zip(traces.items(), runs, strict=True)
+    ]
+
+
+def trace_samples(
+    path: str, *, task: str | None = None, turns: Turns | None = None
+) -> list[Sample]:
+    """Every trace in a file as a sample to grade, the samples ``tessera grade --otel``
+    grades.
+
+    Each sample holds the trace's run, and its id is the trace id, or the trace's
+    place in the file from 1 for spans with no trace id. Its metadata holds the
+    ``trace_id`` and the root span's ``span_id`` when they are known, so
+    :mod:`tessera.export` puts each grade on the trace it came from.
+    """
+    from tessera.runner import Sample
+
+    samples = []
+    for n, found in enumerate(load_traces(path, task=task, turns=turns), 1):
+        metadata = {"trace_id": found.trace_id} if found.trace_id else {}
+        if found.span_id:
+            metadata["span_id"] = found.span_id
+        samples.append(Sample(id=found.trace_id or str(n), trajectory=found.run, metadata=metadata))
+    return samples
+
+
+def _root(spans: list[Mapping[str, Any]]) -> str | None:
+    """The id of the one span in a trace with no parent in it, None when not just one."""
+    found = _spans(spans)
+    ids = {s["id"] for s in found if s["id"]}
+    roots = {s["id"] for s in found if s["id"] and s["parent"] not in ids}
+    return str(next(iter(roots))) if len(roots) == 1 else None
 
 
 def _documents(text: str) -> list[Any]:

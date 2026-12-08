@@ -175,6 +175,14 @@ def describe_judge(judge: Any) -> dict[str, Any]:
     breaker = getattr(judge, "breaker", None)
     if breaker is not None:
         out["circuit_breaker"] = {"failures": breaker.failures, "cooldown": breaker.cooldown}
+    from tessera.judges.pool import JudgePool
+
+    if isinstance(judge, JudgePool):
+        # where each replica was and how many calls it took
+        out["replicas"] = [
+            {**describe_judge(replica), "calls": calls}
+            for replica, calls in zip(judge.replicas, judge.calls, strict=True)
+        ]
     return out
 
 

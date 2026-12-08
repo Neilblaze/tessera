@@ -149,6 +149,7 @@ s = \frac{\sum_k W_k \, s_k}{\sum_k W_k}
 | **Multi agent runs** | Handoff graphs, loops, the fourteen [MAST](https://arxiv.org/abs/2503.13657) failure modes, [blame](https://arxiv.org/abs/2505.00212) for the step that broke a run, pipelines graded stage by stage, numbers on how a team of agents split the work, and scripts that check MAST and blame against their published labels. |
 | **Text quality** | [MQM](https://www.themqm.org/) style error spans with severities, and a sentence by sentence check that a response is backed by its source documents. |
 | **Comparisons** | Two responses compared with the order swapped, [Bradley Terry](https://en.wikipedia.org/wiki/Bradley%E2%80%93Terry_model) and [Elo](https://en.wikipedia.org/wiki/Elo_rating_system) ratings, and reports that compare whole runs with paired intervals. |
+| **Where you already work** | Grading OpenTelemetry traces straight from the file, an [Inspect](https://inspect.aisi.org.uk/) scorer, a [promptfoo](https://www.promptfoo.dev/) assertion, a pytest helper and a GitHub Action, plus runs split over machines and merged, and replicas of one judge sharing the calls. |
 | **Checking the judge** | Agreement with people through [kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa), [weighted kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa#Weighted_kappa) and [Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha), calibration with [Platt scaling](https://en.wikipedia.org/wiki/Platt_scaling), and a benchmark script. |
 
 ### Graders

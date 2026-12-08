@@ -39,7 +39,7 @@ Anything else, like an id of the wrong length, a decimal number or all zeros, co
 
 What happens to a record without one depends on the format. An OpenTelemetry event without a trace is still written but attached to nothing. Phoenix needs a span or a trace, and Langfuse a trace, so other records are left out. Langfuse takes only numbers, so records with no value are left out of it too. The command exits with status 1 when it wrote nothing at all.
 
-Runs graded with `--trajectories` keep their trace id inside the run, not in the result line. Give such rows a `trace_id` of their own to export them. A whole run links to its trace, not to the span of the agent that ran it.
+Runs graded with `--trajectories` keep their trace id inside the run, not in the result line. Give such rows a `trace_id` of their own to export them. A whole run links to its trace, not to the span of the agent that ran it. Runs graded straight from a trace file with `--otel` carry their ids in the result line, see [below](#grading-straight-from-traces).
 
 ## Sending the files
 
@@ -75,6 +75,41 @@ Langfuse's current API takes a JSON array of scores in one request, and older se
 ```bash
 jq -s . scores.jsonl | curl -s -u "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" \
   -H 'Content-Type: application/json' -d @- https://cloud.langfuse.com/api/public/scores
+```
+
+## Grading straight from traces
+
+When the traces are all you have, grade them as they are. `--otel` reads an OpenTelemetry file the way [`load_otel`](agents.md#from-traces) does, an OTLP JSON export, a collector's file output or what the Python SDK's console exporter writes, and grades each trace in it as an agent run, the way `--trajectories` grades a run from a row.
+
+```bash
+tessera grade preset:agent-run --otel traces.jsonl -j ollama:qwen3:4b -o graded.jsonl
+tessera export graded.jsonl --to phoenix -o annotations.jsonl
+```
+
+Each sample's id is its trace id, and its metadata holds the `trace_id`, and the `span_id` of the trace's root span when the trace has one span at the top. So the records `tessera export` writes go on the trace, and on the span of the agent run, without any keys to set. A trace with several spans at the top, from a partial export say, links to the trace alone. Spans with no trace id at all are graded as one run, numbered by their place in the file.
+
+`-q` gives every run its task, which is otherwise the run's first user message. `--turns count` reads each conversation by counting user messages, the reading tessera used before 0.5, and `--turns suffix`, the default, follows each agent's history, see [From traces](agents.md#from-traces). A trace with no model calls or tool runs tessera can read is graded as an empty run, and stderr says how many there were.
+
+`--otel` takes the place of `-i`, so the two can't go together, and neither can `-r` or `--trajectories`. `--resume`, `--manifest`, `--shard` and the rest work as they do with `-i`, and the manifest's input fingerprint is the trace file's. `--stream` is refused, since the whole file has to be read to put each trace together.
+
+### One step to export
+
+`--export` writes the records as well, once grading is done, to the file `--export-output` names. It works with `-i` too.
+
+```bash
+tessera grade preset:agent-run --otel traces.jsonl -j ollama:qwen3:4b -o graded.jsonl \
+  --export langfuse --export-output scores.jsonl
+```
+
+The records are the ones `tessera export graded.jsonl --to langfuse` would write afterwards, with the default `--name`, criteria and reasons, byte for byte, the time on them taken from `-o` in the same way. Without `-o` the time is when grading finished. With `-i` and `--stream` the results are read back from `-o`, which it then needs. When nothing could be written, because no sample had an id the format can use, stderr says so and the command exits with status 1, as `tessera export` does.
+
+From Python, `trace_samples` gives the samples `--otel` grades, and `load_traces` each trace's run with its ids.
+
+```python
+from tessera.agents.otel import trace_samples
+from tessera.runner import evaluate
+
+report = await evaluate(trace_samples("traces.jsonl"), grader, rubric=rubric)
 ```
 
 ## From Python

@@ -1,0 +1,156 @@
+name: tessera grade
+description: Grade a jsonl file of responses against a rubric with small judges, and compare the run with a baseline
+
+# every input reaches the scripts below through env, never written into a script,
+# so no input can turn into shell code
+
+inputs:
+  rubric:
+    description: Rubric file, yaml, json or toml, or preset:NAME
+    required: true
+  input:
+    description: jsonl file with one sample per line, as tessera grade -i takes it
+    required: true
+  judge:
+    description: Judge specs, one per line, like ollama:qwen3:4b. Several vote as a jury unless args says otherwise. Leave it out for a rubric of checks
+    required: false
+    default: ""
+  output:
+    description: Where to write the graded results
+    required: false
+    default: tessera-results.jsonl
+  baseline:
+    description: A results file to compare with, from an earlier run of the same input. The step fails unless this run is shown to be at most margin worse
+    required: false
+    default: ""
+  margin:
+    description: How much worse than the baseline the run may be, as a score from 0 to 1
+    required: false
+    default: "0.02"
+  min-score:
+    description: Fail when the mean score is below this
+    required: false
+    default: ""
+  args:
+    description: More tessera grade arguments, split on whitespace, like --grader batched --cache judge.sqlite
+    required: false
+    default: ""
+  python-version:
+    description: The Python to install tessera into
+    required: false
+    default: "3.12"
+  comment:
+    description: true to post the report on the pull request, editing the last comment the token posted. Needs pull-requests write permission
+    required: false
+    default: "false"
+
+outputs:
+  score:
+    description: The mean score of the run, empty when no sample could be graded
+    value: ${{ steps.grade.outputs.score }}
+  report:
+    description: The path of the markdown report
+    value: ${{ steps.report.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - id: install
+      name: Install tessera
+      shell: bash
+      run: python -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+
+    - id: grade
+      name: Grade
+      shell: bash
+      env:
+        ARG_RUBRIC: ${{ inputs.rubric }}
+        ARG_INPUT: ${{ inputs.input }}
+        ARG_JUDGE: ${{ inputs.judge }}
+        ARG_OUTPUT: ${{ inputs.output }}
+        ARG_MIN_SCORE: ${{ inputs.min-score }}
+        ARG_ARGS: ${{ inputs.args }}
+        ARG_COMMENT: ${{ inputs.comment }}
+      run: |
+        case "$ARG_COMMENT" in
+          true | false) ;;
+          *) echo "tessera: the comment input is true or false" >&2; exit 2 ;;
+        esac
+        command=(tessera grade "$ARG_RUBRIC" -i "$ARG_INPUT" -o "$ARG_OUTPUT" --manifest)
+        while IFS= read -r spec; do
+          spec="${spec#"${spec%%[![:space:]]*}"}"
+          spec="${spec%"${spec##*[![:space:]]}"}"
+          if [ -n "$spec" ]; then command+=(-j "$spec"); fi
+        done <<< "$ARG_JUDGE"
+        if [ -n "$ARG_MIN_SCORE" ]; then command+=(--min-score "$ARG_MIN_SCORE"); fi
+        extra=()
+        read -r -d '' -a extra <<< "$ARG_ARGS" || true
+        summary="$RUNNER_TEMP/tessera-summary.json"
+        status=0
+        "${command[@]}" ${extra[@]+"${extra[@]}"} > "$summary" || status=$?
+        cat "$summary"
+        # 1 is a gate that failed, checked after the report, 2 is a run that broke
+        if [ "$status" -ge 2 ]; then exit "$status"; fi
+        score=$(python -c 'import json, sys; mean = json.load(open(sys.argv[1]))["mean"]; print("" if mean is None else mean)' "$summary")
+        echo "score=$score" >> "$GITHUB_OUTPUT"
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+
+    - id: report
+      name: Report
+      shell: bash
+      env:
+        ARG_OUTPUT: ${{ inputs.output }}
+        ARG_BASELINE: ${{ inputs.baseline }}
+        ARG_MARGIN: ${{ inputs.margin }}
+      run: |
+        report="$RUNNER_TEMP/tessera-report.md"
+        status=0
+        if [ -n "$ARG_BASELINE" ]; then
+          tessera report "baseline=$ARG_BASELINE" "current=$ARG_OUTPUT" --baseline baseline \
+            --no-worse-than "$ARG_MARGIN" -o "$report" || status=$?
+        else
+          tessera report "current=$ARG_OUTPUT" -o "$report" || status=$?
+        fi
+        if [ "$status" -ge 2 ]; then exit "$status"; fi
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+
+    - id: summary
+      name: Write the job summary
+      shell: bash
+      env:
+        REPORT: ${{ steps.report.outputs.report }}
+      run: cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+    - id: comment
+      name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPORT: ${{ steps.report.outputs.report }}
+      run: |
+        gh pr comment "$PR_NUMBER" --body-file "$REPORT" --edit-last ||
+          gh pr comment "$PR_NUMBER" --body-file "$REPORT"
+
+    - id: gates
+      name: Check the gates
+      shell: bash
+      env:
+        GRADED: ${{ steps.grade.outputs.status }}
+        COMPARED: ${{ steps.report.outputs.status }}
+      run: |
+        if [ "$GRADED" != "0" ]; then
+          echo "tessera: grading failed a gate, see the Grade step" >&2
+          exit 1
+        fi
+        if [ "$COMPARED" != "0" ]; then
+          echo "tessera: the run is not shown to be within the margin of the baseline, see the report" >&2
+          exit 1
+        fi

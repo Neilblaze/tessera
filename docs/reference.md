@@ -10,6 +10,12 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.Section
 
+::: tessera.probes.probe
+
+::: tessera.probes.Probe
+
+::: tessera.probes.ProbeReport
+
 ## Results
 
 ::: tessera.GradeResult
@@ -187,6 +193,14 @@ The main classes. Everything here is importable from the package named in the he
 ::: tessera.agents.RubricTool
 
 ::: tessera.agents.swarm_stats
+
+::: tessera.agents.progress
+
+::: tessera.agents.Milestone
+
+::: tessera.agents.Progress
+
+::: tessera.agents.progress_from_rubric
 
 ## Inside other tools
 

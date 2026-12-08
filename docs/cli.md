@@ -99,7 +99,7 @@ The labelled file is a `grade -i` file whose rows also carry `labels`, a mapping
 | Status | When |
 | --- | --- |
 | `0` | it ran and every gate you asked for passed |
-| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than`, `--min-paired` or `--max-false-pass`, or `lint` found warnings, or notes with `--strict` |
+| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than`, `--min-paired` or `--max-false-pass`, or `lint` found warnings, or notes with `--strict`, or `doctor --strict` flagged a criterion, or `merge -i` found ids no shard graded, or `export` or `grade --export` wrote no records |
 | `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
 
 Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.

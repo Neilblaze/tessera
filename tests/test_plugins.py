@@ -468,8 +468,9 @@ def test_provider_plugin_works_like_a_built_in(site, monkeypatch):
     assert moved.cache_identity() == {"base_url": "https://proxy.test/v1"}
     assert from_spec("acme:m1@https://proxy.test/v1", forward_keys=True).api_key is not None
     monkeypatch.delenv("TESSERA_FORWARD_KEYS")
-    with pytest.warns(FutureWarning, match="ACME_KEY"):
-        assert from_spec("acme:m1@https://proxy.test/v1").api_key == "ak-secret-value"
+    assert from_spec("acme:m1@https://proxy.test/v1").api_key is None
+    monkeypatch.setenv("TESSERA_FORWARD_KEYS", "1")
+    assert from_spec("acme:m1@https://proxy.test/v1").api_key == "ak-secret-value"
     monkeypatch.delenv("ACME_KEY")
     with pytest.raises(ValueError, match="acme needs an api key, set ACME_KEY"):
         from_spec("acme:m1")

@@ -310,12 +310,15 @@ def test_spec_urls_count_against_their_own_provider():
 def test_transformers_settings_go_into_the_key():
     from tessera.judges.local import Transformers
 
-    assert Transformers("org/model").cache_identity() == {}
+    assert Transformers("org/model", special_tokens="keep").cache_identity() == {}
+    # it escapes control tokens by default, and says so
+    assert Transformers("org/model").cache_identity() == {"special_tokens": "escape"}
     tuned = Transformers("org/model", template_kwargs={"enable_thinking": False})
     tuned.system_suffix = "/no_think"
     assert tuned.cache_identity() == {
         "template_kwargs": {"enable_thinking": False},
         "system_suffix": "/no_think",
+        "special_tokens": "escape",
     }
 
 
@@ -354,6 +357,18 @@ def test_keys_are_the_ones_0_4_1_wrote():
         golden_key(FunctionJudge(lambda m: "x", "f"))
         == "7278bd58fbf1255425d334cc85501852d81995455f1cd4bf98b03aa76a0dc871"
     )
+
+
+def test_transformers_keys_are_the_ones_0_4_2_wrote():
+    from tessera.judges.local import Transformers
+
+    # keep has the keys 0.4.2 gave a judge built without special_tokens, which kept
+    # control tokens then, and the default those of special_tokens="escape"
+    keep = Transformers("org/model", special_tokens="keep")
+    assert golden_key(keep) == "27247d15606f2ccadad39466a244c1c2ca87fb7a956fccaed503362a379f3a3a"
+    escape = "c92423f7fa4f028bff4d444e81f23c902449192489c83c416b9b32706e5c1fcb"
+    assert golden_key(Transformers("org/model")) == escape
+    assert golden_key(Transformers("org/model", special_tokens="escape")) == escape
 
 
 def test_decision_model_keys_are_the_ones_0_4_1_wrote():

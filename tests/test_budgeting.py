@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -37,23 +38,71 @@ def default_estimator(monkeypatch):
     use_estimator(None)
 
 
+@pytest.fixture
+def v1():
+    """The older estimate, which undercounts digits, so a prompt of them overflows."""
+    use_estimator("v1")
+
+
 def size(messages):
     return sum(len(m["content"]) for m in messages)
 
 
-def test_v1_stays_the_default():
+def test_v2_is_the_default():
     text = "The quick brown fox, 12345, {'a': [1, 2]}"
+    assert estimator_name() == "v2"
+    assert estimate_tokens(text) == estimate_v2(text)
+    use_estimator("v1")
+    # None goes back to the default
+    assert use_estimator(None) is estimate_v1
+    assert estimator_name() == "v2"
+
+
+def test_env_picks_one(monkeypatch):
+    monkeypatch.setenv("TESSERA_TOKENS", "v1")
     assert estimator_name() == "v1"
-    assert estimate_tokens(text) == estimate_v1(text)
-
-
-def test_env_picks_v2(monkeypatch):
-    monkeypatch.setenv("TESSERA_TOKENS", "v2")
+    assert estimate_tokens("1234567890") == estimate_v1("1234567890")
+    monkeypatch.setenv("TESSERA_TOKENS", " V2 ")
     assert estimator_name() == "v2"
     assert estimate_tokens("1234567890") == estimate_v2("1234567890")
+    monkeypatch.setenv("TESSERA_TOKENS", "")
+    assert estimator_name() == "v2"
     monkeypatch.setenv("TESSERA_TOKENS", "v3")
     with pytest.raises(ValueError, match="TESSERA_TOKENS"):
         estimate_tokens("x")
+
+
+SAMPLES = {
+    "prose": "The quick brown fox jumps over the lazy dog. " * 40,
+    "digits": "1 2 3 " * 300 + "THE END",
+    "json": json.dumps([{"id": i, "v": i / 7} for i in range(60)], separators=(",", ":")),
+    "code": "def f(x):\n    return {k: v for k, v in x.items() if v}\n" * 30,
+    "cjk": "你好世界，今天天气很好。" * 40,
+}
+
+
+@pytest.mark.parametrize("how", ["use_estimator", "env"])
+def test_v1_counts_and_cuts_as_0_4_2_did_by_default(monkeypatch, how):
+    if how == "env":
+        monkeypatch.setenv("TESSERA_TOKENS", "v1")
+    else:
+        use_estimator("v1")
+    assert estimator_name() == "v1"
+    # what 0.4.2 counted and cut with nothing chosen
+    counts = {k: estimate_tokens(v) for k, v in SAMPLES.items()}
+    assert counts == {"prose": 486, "digits": 488, "json": 488, "code": 446, "cjk": 465}
+    assert estimate_messages([{"role": "user", "content": v} for v in SAMPLES.values()]) == 2406
+    cuts = {}
+    for name, text in SAMPLES.items():
+        out, cut = truncate_middle(text, 120)
+        cuts[name] = (hashlib.sha256(out.encode()).hexdigest()[:16], len(out), cut)
+    assert cuts == {
+        "prose": ("b8d6148f3ea05040", 435, True),
+        "digits": ("987adf493f91d430", 437, True),
+        "json": ("caba2c40bf98b6e8", 440, True),
+        "code": ("9e3d986c7a951e37", 427, True),
+        "cjk": ("693032b7d7f4a725", 171, True),
+    }
 
 
 def test_use_estimator_hands_back_the_one_before():
@@ -121,7 +170,28 @@ def server(limit, *, count=estimate_v2, says=("limit", "prompt"), calls=None, na
 DIGITS = "1 2 3 " * 1500 + "THE END"
 
 
-async def test_refit_asks_again_with_less():
+async def test_v2_fits_digits_the_first_time():
+    calls = []
+    grader = PerCriterion(server(4096, calls=calls), context_window=4096, refit=True)
+    result = await grader.grade(Rubric(["Mentions the end"]), DIGITS)
+    found = result.criteria[0]
+    assert found.verdict is Verdict.MET
+    assert found.truncated and found.attempts == 1
+    assert len(calls) == 1 and calls[0] < 4096
+
+
+async def test_refit_under_v2_when_the_server_counts_more():
+    calls = []
+    judge = server(4096, count=lambda text: 2 * estimate_v2(text), calls=calls)
+    grader = PerCriterion(judge, context_window=4096, refit=True)
+    result = await grader.grade(Rubric(["Mentions the end"]), DIGITS)
+    assert result.criteria[0].verdict is Verdict.MET
+    assert result.criteria[0].attempts == 2
+    assert len(calls) == 2
+    assert calls[0] > 4096 > calls[1]
+
+
+async def test_refit_asks_again_with_less(v1):
     calls = []
     grader = PerCriterion(server(4096, calls=calls), context_window=4096, refit=True)
     result = await grader.grade(Rubric(["Mentions the end"]), DIGITS)
@@ -133,7 +203,7 @@ async def test_refit_asks_again_with_less():
     assert calls[0] > 4096 > calls[1]
 
 
-async def test_without_refit_an_overflow_is_a_failure():
+async def test_without_refit_an_overflow_is_a_failure(v1):
     calls = []
     grader = PerCriterion(server(4096, calls=calls), context_window=4096)
     result = await grader.grade(Rubric(["Mentions the end"]), DIGITS)
@@ -155,7 +225,7 @@ async def test_refit_halves_when_the_server_gives_no_count():
     assert len(calls) == 2
 
 
-async def test_refit_uses_the_limit_the_server_gave():
+async def test_refit_uses_the_limit_the_server_gave(v1):
     calls = []
     judge = server(2048, count=estimate_v1, says=("limit",), calls=calls)
     grader = PerCriterion(judge, context_window=8192, refit=True)
@@ -164,7 +234,7 @@ async def test_refit_uses_the_limit_the_server_gave():
     assert calls[1] < 2048
 
 
-async def test_refit_only_asks_about_the_criteria_that_overflowed():
+async def test_refit_only_asks_about_the_criteria_that_overflowed(v1):
     asked = []
     big = server(4096)
 
@@ -185,7 +255,7 @@ async def test_refit_only_asks_about_the_criteria_that_overflowed():
     assert not result.criteria[1].truncated
 
 
-async def test_refit_stays_out_of_fit_error():
+async def test_refit_stays_out_of_fit_error(v1):
     calls = []
     grader = PerCriterion(server(4096, calls=calls), context_window=4096, refit=True, fit="error")
     result = await grader.grade(Rubric(["x"]), DIGITS)
@@ -283,7 +353,8 @@ async def test_repair_turn_keeps_reasoning_that_fits():
     assert seen[1][-2]["content"] == "<think>short</think>maybe"
 
 
-def test_cli_tokens_and_refit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["v1", "v2"])
+def test_cli_tokens_and_refit(tmp_path, monkeypatch, name):
     rubric = tmp_path / "rubric.yaml"
     rubric.write_text("criteria:\n  - check: {type: contains, text: hello}\n")
     data = tmp_path / "in.jsonl"
@@ -306,17 +377,62 @@ def test_cli_tokens_and_refit(tmp_path, monkeypatch):
             "-o",
             str(out),
             "--tokens",
-            "v2",
+            name,
             "--refit",
             "--manifest",
         ]
     )
     assert code == 0
-    assert picked == ["v2"]
+    assert picked == [name]
     # the run hands the estimator back when it's done
-    assert estimator_name() == "v1"
+    assert estimator_name() == "v2"
     found = manifest.read(manifest.sidecar(out))
-    assert found["tokens"] == "v2"
-    assert found["options"]["tokens"] == "v2"
+    assert found["tokens"] == name
+    assert found["options"]["tokens"] == name
     assert found["options"]["refit"] is True
     assert found["grader"]["refit"] is True
+
+
+def checked(tmp_path, ids="a"):
+    """A rubric of one check and rows it passes, so no judge is needed."""
+    rubric = tmp_path / "rubric.yaml"
+    rubric.write_text("criteria:\n  - check: {type: contains, text: hello}\n")
+    data = tmp_path / "in.jsonl"
+    data.write_text("".join(json.dumps({"id": i, "response": "hello"}) + "\n" for i in ids))
+    return rubric, data
+
+
+def test_cli_names_the_default_estimator(tmp_path):
+    rubric, data = checked(tmp_path)
+    out = tmp_path / "out.jsonl"
+    assert main(["grade", str(rubric), "-i", str(data), "-o", str(out), "--manifest"]) == 0
+    found = manifest.read(manifest.sidecar(out))
+    assert found["tokens"] == "v2"
+    assert "tokens" not in found["options"]
+
+
+def test_resume_notes_another_estimator(tmp_path, monkeypatch, capsys):
+    rubric, data = checked(tmp_path, "ab")
+    out = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric), "-i", str(data), "-o", str(out)]
+    assert main([*args, "--tokens", "v1", "--manifest"]) == 0
+    capsys.readouterr()
+    # the same estimator, by flag or by the variable, says nothing
+    assert main([*args, "--tokens", "v1", "--resume"]) == 0
+    monkeypatch.setenv("TESSERA_TOKENS", "v1")
+    assert main([*args, "--resume"]) == 0
+    assert "token estimator" not in capsys.readouterr().err
+    # the default is another one, and the run goes on
+    monkeypatch.delenv("TESSERA_TOKENS")
+    assert main([*args, "--resume"]) == 0
+    err = capsys.readouterr().err
+    assert f"tessera: {out} was graded with the v1 token estimator, says " in err
+    assert "this run uses v2, so long responses may be cut in other places" in err
+    assert "cut in other places. Pass --tokens v1 to match\n" in err
+    assert [json.loads(line)["id"] for line in out.read_text().splitlines()] == ["a", "b"]
+    # a function counted that run, so no flag matches it
+    kept = manifest.sidecar(out)
+    kept.write_text(json.dumps({**json.loads(kept.read_text()), "tokens": "custom"}))
+    assert main([*args, "--resume"]) == 0
+    err = capsys.readouterr().err
+    assert "graded with the custom token estimator" in err and "--tokens" not in err

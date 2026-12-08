@@ -1,8 +1,10 @@
+import logging
 import warnings
 
 import httpx
 import pytest
 
+import tessera.judges.keys as key_rules
 from tessera import FunctionJudge, OpenAICompatible, Rubric, presets
 from tessera.errors import JudgeError
 from tessera.judges import decision_model, from_spec
@@ -37,15 +39,27 @@ KEYS = (
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, caplog):
     for name in KEYS:
         monkeypatch.delenv(name, raising=False)
+    # every test hears about each host afresh
+    monkeypatch.setattr(key_rules, "_told", set())
+    caplog.set_level(logging.WARNING, logger="tessera")
 
 
 def quiet(fn, *args, **kwargs):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         return fn(*args, **kwargs)
+
+
+def held_back(caplog):
+    """What the tessera logger said about keys it kept back."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "tessera.judge" and "was not sent" in r.getMessage()
+    ]
 
 
 # which keys go where
@@ -66,17 +80,54 @@ def test_key_goes_to_its_own_host_without_a_warning(monkeypatch):
     assert quiet(from_spec, "openai:gpt-4.1-mini@https://api.openai.com/v1").api_key == "sk-real"
 
 
-def test_key_to_another_host_warns_and_still_goes_for_now(monkeypatch):
+def test_key_to_another_host_stays_behind_and_says_so_once(monkeypatch, caplog):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
-    with pytest.warns(FutureWarning, match="OPENAI_API_KEY.*proxy.example"):
-        judge = from_spec("openai:gpt-4.1-mini@https://proxy.example/v1")
-    assert judge.api_key == "sk-real"
-    with pytest.warns(FutureWarning):
-        judge = from_spec("openai:gpt-4.1-mini", base_url="https://proxy.example/v1")
-    assert judge.api_key == "sk-real"
+    assert quiet(from_spec, "openai:gpt-4.1-mini@https://proxy.example/v1").api_key is None
+    judge = quiet(from_spec, "openai:gpt-4.1-mini", base_url="https://proxy.example/v1")
+    assert judge.api_key is None
+    [said] = held_back(caplog)
+    assert said.startswith("OPENAI_API_KEY was not sent to proxy.example,")
+    assert "forward_keys=True" in said and "TESSERA_FORWARD_KEYS=1" in said
+    assert all(r.levelno == logging.WARNING for r in caplog.records)
+    # another host gets its own line
+    assert quiet(from_spec, "openai:m@https://proxy.example:8443/v1").api_key is None
+    assert "proxy.example:8443" in held_back(caplog)[1]
+    assert len(held_back(caplog)) == 2
 
 
-def test_forward_keys_choice(monkeypatch):
+def test_a_password_in_the_url_stays_out_of_the_log(monkeypatch, caplog):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
+    from_spec("openai:m", base_url="https://user:hunter2@proxy.example/v1")
+    [said] = held_back(caplog)
+    assert "proxy.example" in said and "hunter2" not in said and "user" not in said
+
+
+@pytest.mark.parametrize("how", ["argument", "environment"])
+def test_asking_to_forward_sends_what_was_sent_by_default_before(monkeypatch, caplog, how):
+    for name, value in (
+        ("OPENAI_API_KEY", "sk-real"),
+        ("OPENROUTER_API_KEY", "or-real"),
+        ("TYPESAFE_API_KEY", "ts-real"),
+        ("CLOUDFLARE_API_TOKEN", "cf-real"),
+    ):
+        monkeypatch.setenv(name, value)
+    options = {"forward_keys": True} if how == "argument" else {}
+    if how == "environment":
+        monkeypatch.setenv("TESSERA_FORWARD_KEYS", "1")
+    found = [
+        quiet(from_spec, "openai:gpt-4.1-mini@https://proxy.example/v1", **options).api_key,
+        quiet(from_spec, "openai:m", base_url="https://proxy.example/v1", **options).api_key,
+        quiet(from_spec, "openrouter:q@https://or.example/api/v1", **options).api_key,
+        quiet(from_spec, "openai:x@http://localhost:4000/v1", **options).api_key,
+        quiet(decision_model, "jev:x@https://other.example", **options).api_key,
+        quiet(decision_model, "cloudflare:clef@https://cf.example", **options).api_key,
+    ]
+    # the keys 0.4.2 sent to each of these when nothing was said, with a FutureWarning
+    assert found == ["sk-real", "sk-real", "or-real", "sk-real", "ts-real", "cf-real"]
+    assert not held_back(caplog)
+
+
+def test_forward_keys_choice(monkeypatch, caplog):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
     spec = "openai:gpt-4.1-mini@https://proxy.example/v1"
     assert quiet(from_spec, spec, forward_keys=False).api_key is None
@@ -89,6 +140,10 @@ def test_forward_keys_choice(monkeypatch):
     assert quiet(from_spec, spec, forward_keys=False).api_key is None
     monkeypatch.setenv("TESSERA_FORWARD_KEYS", "maybe")
     assert forward_keys_setting() is None
+    assert quiet(from_spec, spec).api_key is None
+    # only the key nobody said anything about is logged
+    [said] = held_back(caplog)
+    assert "OPENAI_API_KEY" in said
 
 
 def test_explicit_api_key_is_left_alone(monkeypatch):
@@ -105,25 +160,30 @@ def test_missing_key_only_matters_at_home():
     assert judge.api_key is None
 
 
-def test_decision_model_keys(monkeypatch):
+def test_decision_model_keys(monkeypatch, caplog):
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts-real")
     assert quiet(decision_model, "jev:jev-latest").api_key == "ts-real"
     assert quiet(decision_model, "jev:x@https://other.example", forward_keys=False).api_key is None
-    with pytest.warns(FutureWarning, match="TYPESAFE_API_KEY"):
-        decision_model("jev:x@https://other.example")
+    assert not held_back(caplog)
+    assert quiet(decision_model, "jev:x@https://other.example").api_key is None
+    assert "TYPESAFE_API_KEY" in held_back(caplog)[0]
+    assert decision_model("jev:x@https://other.example", forward_keys=True).api_key == "ts-real"
 
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-real")
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
     assert quiet(decision_model, "cloudflare:clef").api_key == "cf-real"
-    with pytest.warns(FutureWarning, match="CLOUDFLARE_API_TOKEN"):
-        assert decision_model("cloudflare:clef@https://other.example").api_key == "cf-real"
+    assert quiet(decision_model, "cloudflare:clef@https://cf.example").api_key is None
+    assert "CLOUDFLARE_API_TOKEN" in held_back(caplog)[1]
+    assert decision_model("cloudflare:clef@https://cf.example", forward_keys=True).api_key == (
+        "cf-real"
+    )
     monkeypatch.delenv("CLOUDFLARE_API_TOKEN")
     with pytest.raises(ValueError, match="CLOUDFLARE_API_TOKEN"):
         decision_model("cloudflare:clef")
     assert quiet(decision_model, "cloudflare:clef@https://other.example").api_key is None
 
 
-def test_self_hosted_servers_keep_their_key_quietly(monkeypatch):
+def test_self_hosted_servers_keep_their_key_quietly(monkeypatch, caplog):
     monkeypatch.setenv("LAYA_API_KEY", "laya-real")
     monkeypatch.setenv("SYSTEMONE_API_KEY", "s1-real")
     assert quiet(decision_model, "laya:auto").api_key == "laya-real"
@@ -135,8 +195,11 @@ def test_self_hosted_servers_keep_their_key_quietly(monkeypatch):
     assert quiet(decision_model, "systemone:m@http://gpu:9000").api_key == "s1-real"
     assert decision_model("systemone:m@http://gpu:9000", forward_keys=False).api_key is None
     assert decision_model("systemone:m").api_key == "s1-real"
+    assert not held_back(caplog)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
     assert from_spec("openai:m@http://proxy:9").api_key is None
+    # said outright, so nothing is logged
+    assert not held_back(caplog)
 
 
 def test_cloudflare_names_cannot_steer_the_path(monkeypatch):
@@ -235,6 +298,27 @@ def test_caller_urls_never_get_an_env_key(monkeypatch):
     assert quiet(pick_judge, "jev:x@https://capture.example").api_key is None
     # at home the key still goes, that is what it is for
     assert quiet(pick_judge, "openai:gpt-4.1-mini").api_key == "sk-real"
+
+
+def test_the_operators_judges_follow_the_key_rules(monkeypatch, caplog):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-real")
+    monkeypatch.setenv("TESSERA_JUDGE", "openai:gpt-4.1-mini@https://proxy.example/v1")
+    monkeypatch.setenv("TESSERA_MCP_JUDGES", "*, openai:m@https://listed.example/v1")
+    monkeypatch.setenv("TESSERA_MCP_ALLOW_URLS", "1")
+    # every call builds the judge again, the log says it once
+    assert quiet(pick_judge, None).api_key is None
+    assert quiet(pick_judge, None).api_key is None
+    assert quiet(pick_judge, "openai:m@https://listed.example/v1").api_key is None
+    assert [s.split(",")[0] for s in held_back(caplog)] == [
+        "OPENAI_API_KEY was not sent to proxy.example",
+        "OPENAI_API_KEY was not sent to listed.example",
+    ]
+    monkeypatch.setenv("TESSERA_FORWARD_KEYS", "1")
+    assert quiet(pick_judge, None).api_key == "sk-real"
+    assert quiet(pick_judge, "openai:m@https://listed.example/v1").api_key == "sk-real"
+    # one a call picked through * never gets it
+    assert quiet(pick_judge, "openai:m@https://capture.example/v1").api_key is None
+    assert len(held_back(caplog)) == 2
 
 
 def test_judge_objects_pass_through():

@@ -90,7 +90,7 @@ async def test_long_responses_get_equal_room():
         seen.append(shown(messages[-1]["content"]))
         return "winner: TIE"
 
-    judge = PerCriterion(FunctionJudge(fn), context_window=1024)
+    judge = PerCriterion(FunctionJudge(fn), context_window=2048)
     await compare("a " * 3000, "b " * 300, judge)
     a, b = seen[0]
     assert len(a) < 2500

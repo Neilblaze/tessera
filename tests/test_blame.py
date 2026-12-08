@@ -84,7 +84,7 @@ async def test_methods_find_the_mistake(method):
 async def test_binary_search_is_cheap_on_long_runs():
     run = failed_run(filler=40)
     judge, calls = oracle(run)
-    found = await Blamer(PerCriterion(judge, context_window=2048)).blame(run)
+    found = await Blamer(PerCriterion(judge, context_window=3072)).blame(run)
     assert found.method == "binary_search"
     assert found.step == culprit(run)
     assert len(calls) <= 7
@@ -207,7 +207,7 @@ async def test_no_setting_warns():
             await Blamer(PerCriterion(judge, context_window=4096), **options).blame(long_run())
             run = failed_run(filler=40)
             judge, _ = oracle(run)
-            await Blamer(PerCriterion(judge, context_window=2048), **options).blame(run)
+            await Blamer(PerCriterion(judge, context_window=3072), **options).blame(run)
 
 
 @pytest.mark.parametrize("method", ["auto", "all_at_once", "step_by_step", "binary_search"])
@@ -216,7 +216,7 @@ async def test_runs_that_fit_send_the_same_prompts_bounded(method):
     prompts = []
     for options in ({}, {"bounded": None}, {"bounded": True}, {"bounded": False}):
         judge, calls = oracle(run)
-        await Blamer(PerCriterion(judge, context_window=2048), **options).blame(run, method=method)
+        await Blamer(PerCriterion(judge, context_window=3072), **options).blame(run, method=method)
         prompts.append(calls)
     assert prompts[0] == prompts[1] == prompts[2] == prompts[3]
 
@@ -447,7 +447,7 @@ async def test_step_by_step_renders_each_step_about_once(monkeypatch):
     monkeypatch.setattr(blame_module, "render_step", counting)
     run = long_run(400)
     judge = FunctionJudge(lambda m: "verdict: NO")
-    found = await Blamer(PerCriterion(judge, context_window=4096)).blame(run, method="step_by_step")
+    found = await Blamer(PerCriterion(judge, context_window=6144)).blame(run, method="step_by_step")
     assert found.step is None
     assert found.asked == 200
     assert len(rendered) <= 2 * len(run.steps)

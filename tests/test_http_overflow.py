@@ -62,6 +62,8 @@ async def test_tgi_overflow_is_reported(said, prompt):
 
 @pytest.mark.parametrize("form", ["total", "inputs"])
 async def test_refit_works_against_tgi(form):
+    # v1 undercounts digits, so the first prompt overflows the server
+    use_estimator("v1")
     calls = []
     grader = PerCriterion(tgi(4096, form, calls), context_window=4096, refit=True)
     result = await grader.grade(Rubric(["Mentions the end"]), "1 2 3 " * 1500 + "THE END")

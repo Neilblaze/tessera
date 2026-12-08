@@ -18,9 +18,8 @@ and an advisory go out together and you get credit unless you'd rather not.
   at. A hosted judge means your data leaves the machine. A local server does not.
 - API keys are read from environment variables. A hosted provider's key goes to that
   provider's host. A spec whose `@url` points elsewhere only gets the key with
-  `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`. Until 0.5 it still gets it, with a
-  `FutureWarning`, and `TESSERA_FORWARD_KEYS=0` stops that now. Keys are blanked out
-  of the error text tessera keeps.
+  `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, and otherwise the `tessera` logger
+  says it was held back. Keys are blanked out of the error text tessera keeps.
 - The reply cache (`--cache`, `CachedJudge`) is a plain sqlite file. It is keyed by a
   hash of the prompt and holds the judge's replies, including any reasoning, so it
   says a lot about the data you graded. Treat it like that data.
@@ -47,6 +46,6 @@ and an advisory go out together and you get credit unless you'd rather not.
 - Text being graded can also try to pass for part of the prompt, by closing its
   `</response>` tag or holding a chat control token like `<|im_end|>`. `fence="nonce"`,
   `TESSERA_FENCE=nonce` or `tessera grade --fence nonce` fences it in and breaks such
-  tags and tokens up, and `Transformers(special_tokens="escape")` breaks up the model's
-  own control tokens before its chat template reads them. Both make this harder, not
-  impossible. See [the graders page](docs/graders.md#text-that-tries-to-steer-the-judge).
+  tags and tokens up, and `Transformers` breaks up the model's own control tokens
+  before its chat template reads them unless you pass `special_tokens="keep"`. Both
+  make this harder, not impossible. See [the graders page](docs/graders.md#text-that-tries-to-steer-the-judge).

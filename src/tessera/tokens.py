@@ -3,12 +3,13 @@
 Good enough to decide whether a prompt fits. The estimate leans high on purpose,
 since overflowing a 4k context is much worse than leaving a few hundred tokens unused.
 
-Two estimators ship. ``v1``, the default until 0.5, charges a flat rate per
-character and undercounts digits, code and minified JSON. ``v2`` reads the text in
-runs the way tokenizers split it and stays at or above what the tokenizers of the
-small judge families count, apart from base64 and long hex strings. Pick one with
-``TESSERA_TOKENS=v2`` or :func:`use_estimator`, which also takes a function, so a
-real tokenizer can do the counting.
+Two estimators ship. ``v2``, the default, reads the text in runs the way tokenizers
+split it and stays at or above what the tokenizers of the small judge families
+count, apart from base64 and long hex strings. ``v1`` charges a flat rate per
+character and undercounts digits, code and minified JSON. It is the estimate
+tessera used before v2, and ``TESSERA_TOKENS=v1`` or ``use_estimator("v1")`` keeps
+it. :func:`use_estimator` also takes a function, so a real tokenizer can do the
+counting.
 """
 
 from __future__ import annotations
@@ -129,7 +130,7 @@ def use_estimator(estimator: str | Estimator | None) -> Estimator | None:
 
     ``"v1"`` or ``"v2"`` picks a built in one, a function taking the text and
     returning a count plugs in a real tokenizer, and None goes back to what
-    ``TESSERA_TOKENS`` says, ``v1`` when it says nothing. Returns what was chosen
+    ``TESSERA_TOKENS`` says, ``v2`` when it says nothing. Returns what was chosen
     before, to hand back later.
     """
     global _chosen
@@ -147,7 +148,7 @@ def current_estimator() -> Estimator:
     """The estimator in use."""
     if _chosen is not None:
         return _chosen
-    name = os.environ.get("TESSERA_TOKENS", "").strip().lower() or "v1"
+    name = os.environ.get("TESSERA_TOKENS", "").strip().lower() or "v2"
     if name not in ESTIMATORS:
         raise ValueError(f"TESSERA_TOKENS should be v1 or v2, got {name!r}")
     return ESTIMATORS[name]
@@ -213,7 +214,7 @@ def truncate_middle(text: str, max_tokens: int, *, head_share: float = 0.6) -> t
     room = max_tokens - estimate_tokens(_MARKER.format(n=need))
     if room <= 0:
         return "", True
-    # the same float steps as 0.4, so v1 cuts land on the very same character
+    # the same float steps v1 always took, so its cuts land on the very same character
     chars_per_token = len(text) / need
     keep = int(room * chars_per_token)
     out = _keep_ends(text, keep, need, head_share)

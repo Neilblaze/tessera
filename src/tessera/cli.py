@@ -148,8 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
     grade.add_argument(
         "--tokens",
         choices=("v1", "v2"),
-        help="token estimator for fitting prompts, v1 by default until 0.5, v2 counts "
-        "digits, code and JSON closer to real tokenizers",
+        help="token estimator for fitting prompts. v2 counts digits, code and JSON close to "
+        "real tokenizers, v1 is the older flat per character estimate. v2 by default, or "
+        "TESSERA_TOKENS",
     )
     grade.add_argument(
         "--fence",
@@ -702,6 +703,15 @@ def _resuming(
             print(
                 f"tessera: the prompt templates changed since {args.output} was graded, says "
                 f"{kept}, so the samples graded now are asked a little differently",
+                file=sys.stderr,
+            )
+        used, now = found.get("tokens"), tokens.estimator_name()
+        if isinstance(used, str) and used and used != now:
+            match = f". Pass --tokens {used} to match" if used in tokens.ESTIMATORS else ""
+            print(
+                f"tessera: {args.output} was graded with the {used} token estimator, says "
+                f"{kept}, and this run uses {now}, so long responses may be cut in other "
+                f"places{match}",
                 file=sys.stderr,
             )
     else:

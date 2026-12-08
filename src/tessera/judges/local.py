@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
-import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -20,8 +19,6 @@ from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message, shape_messages
 
 SpecialTokens = Literal["escape", "keep"]
-
-_warned = False
 
 
 class Transformers:
@@ -34,11 +31,10 @@ class Transformers:
 
     The chat template reads a control token like ``<|im_end|>`` in a message as the
     real thing, so a response holding one can end its turn and write the judge's
-    reply. ``special_tokens="escape"`` puts a space after the first character of each
-    control token the model's template uses, and of its bos and eos tokens, in every
-    message before the template reads it. ``"keep"`` leaves the messages as they are.
-    Left out, it keeps them too, with a ``FutureWarning`` the first time a message
-    holds one, and escaping becomes the default in 0.5.
+    reply. To stop that, a space goes after the first character of each control token
+    the model's template uses, and of its bos and eos tokens, in every message before
+    the template reads it. That is ``special_tokens="escape"``, the default.
+    ``special_tokens="keep"`` leaves the messages as they are.
     """
 
     def __init__(
@@ -58,7 +54,8 @@ class Transformers:
             raise ValueError(
                 f"special_tokens should be escape, keep or None, got {special_tokens!r}"
             )
-        self.special_tokens = special_tokens
+        # None is the default, which escapes
+        self.special_tokens: SpecialTokens = special_tokens or "escape"
         # read from the tokenizer once it is loaded
         self._controls: re.Pattern[str] | None = None
         self._controls_read = False
@@ -87,13 +84,14 @@ class Transformers:
             found["fold_system"] = True
         if self.system_suffix:
             found["system_suffix"] = self.system_suffix
-        if self.special_tokens == "escape":
-            # only when on, so the keys of every judge that leaves it out stay the same
+        if self.special_tokens != "keep":
+            # a reply to a message whose control tokens went through as they were can't
+            # answer the escaped one, so escaping is keyed. keep adds nothing
             found["special_tokens"] = "escape"
         return found
 
     def _guard(self, tokenizer: Any, messages: list[Message]) -> list[Message]:
-        """``messages`` with the model's control tokens broken up, when escaping is on."""
+        """``messages`` with the model's control tokens broken up, unless kept."""
         if self.special_tokens == "keep":
             return messages
         if not self._controls_read:
@@ -101,11 +99,6 @@ class Transformers:
             self._controls_read = True
         pattern = self._controls
         if pattern is None:
-            return messages
-        if self.special_tokens is None:
-            found = next((m for m in (pattern.search(x["content"]) for x in messages) if m), None)
-            if found is not None:
-                _warn_once(self.model, found.group())
             return messages
 
         def escape(match: re.Match[str]) -> str:
@@ -267,18 +260,3 @@ def control_pattern(tokenizer: Any) -> re.Pattern[str] | None:
     """A pattern for :func:`control_tokens`, None when the tokenizer has none."""
     tokens = control_tokens(tokenizer)
     return re.compile("|".join(re.escape(t) for t in tokens)) if tokens else None
-
-
-def _warn_once(model: str, token: str) -> None:
-    global _warned
-    if _warned:
-        return
-    _warned = True
-    warnings.warn(
-        f"a message to {model} holds {token!r}, one of its control tokens, and the chat "
-        "template reads it as one, so graded text can end its turn early. Pass "
-        "special_tokens='escape' to break such tokens up, which becomes the default in "
-        "0.5, or special_tokens='keep' to keep this",
-        FutureWarning,
-        stacklevel=2,
-    )

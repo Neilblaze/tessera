@@ -25,7 +25,7 @@ await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-bo
 | `transformers` | in process | needs the `local` extra |
 | `openai`, `openrouter`, `groq`, `together`, `hf` | hosted | key from `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` or `HF_TOKEN` |
 
-A hosted provider's key goes to that provider. If an `@url` points it somewhere else, say a proxy, the key only goes along with `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, or pass `api_key` yourself. Until 0.5 it still goes along with a `FutureWarning`, and `TESSERA_FORWARD_KEYS=0` stops it now.
+A hosted provider's key goes to that provider. If an `@url` points it somewhere else, say a proxy, the key only goes along with `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, or pass `api_key` yourself. Otherwise it stays behind, and the `tessera` logger says so once for each host, naming the key, so a proxy that answers 401 has a reason next to it. On the command line `-v` shows that line. `TESSERA_FORWARD_KEYS=0` holds keys back without it.
 
 Decision models such as Jev, Clef and Laya have specs of their own, `jev:`, `cloudflare:`, `laya:` and `systemone:`, and a grader of their own. See [Decision models](decision-models.md).
 
@@ -113,19 +113,21 @@ judge = Transformers("Qwen/Qwen3-1.7B", template_kwargs={"enable_thinking": Fals
 
 It returns token probabilities too, so the `Logprob` grader works with it.
 
-The chat template reads a control token like `<|im_end|>` in a message as the real thing, so a response that holds one can end its turn and write the judge's reply. `special_tokens="escape"` puts a space after the first character of each control token before the template reads the messages. The control tokens are the tokenizer's special tokens that its chat template writes, plus its bos and eos tokens.
+The chat template reads a control token like `<|im_end|>` in a message as the real thing, so a response that holds one can end its turn and write the judge's reply. To stop that, the judge puts a space after the first character of each control token before the template reads the messages. That is `special_tokens="escape"`, the default. The control tokens are the tokenizer's special tokens that its chat template writes, plus its bos and eos tokens. This only changes messages that hold one.
+
+`special_tokens="keep"` leaves the messages as they are.
 
 ```python
-judge = Transformers("Qwen/Qwen3-1.7B", special_tokens="escape")
+judge = Transformers("Qwen/Qwen3-1.7B", special_tokens="keep")
 ```
 
-`special_tokens="keep"` leaves the messages as they are. Left out, it keeps them too and gives a `FutureWarning` the first time a message holds one of the model's control tokens. Escaping becomes the default in 0.5. It only changes messages that hold a control token, and cache keys change only for a judge that escapes.
+A judge that escapes says so in its cache key, since a reply to a message whose control tokens went through as they were can't stand for the escaped one. Replies cached while control tokens were kept are missed once, and `special_tokens="keep"` still hits them.
 
 ## Context windows
 
 Every grader trims the response to fit the judge's context window, cutting from the middle and leaving a note in the text where it did. The window is the first of these that is set. What you pass to the grader as `context_window`, the judge's own `context_window` (which `autoconfigure` fills in), and the model's profile. A window from the profile is capped at 8192 tokens, since small judges get worse well before their trained limit.
 
-Tessera doesn't load a tokenizer to decide what fits, it estimates. The estimate it has always used charges a flat rate per character and undercounts digits about 3.7 times, minified JSON 2.7 times and code a little, so a prompt full of numbers can still be too long for the server. `TESSERA_TOKENS=v2`, `tessera.tokens.use_estimator("v2")` or `tessera grade --tokens v2` switch to an estimate that reads the text in runs of letters, digits, spaces and punctuation, the way tokenizers split it. Against the Qwen3, Llama 3, Gemma 3 and Phi-4 mini tokenizers it comes out at or above their count on prose, code, JSON, numbers, logs, tables and ten languages, apart from base64 and long hex strings, and about a fifth above on ordinary prose. It becomes the default in 0.5. A function works too, so a real tokenizer can do the counting.
+Tessera doesn't load a tokenizer to decide what fits, it estimates. The estimate, `v2`, reads the text in runs of letters, digits, spaces and punctuation, the way tokenizers split it. Against the Qwen3, Llama 3, Gemma 3 and Phi-4 mini tokenizers it comes out at or above their count on prose, code, JSON, numbers, logs, tables and ten languages, apart from base64 and long hex strings, and about a fifth above on ordinary prose. The older estimate, `v1`, charges a flat rate per character and undercounts digits about 3.7 times, minified JSON 2.7 times and code a little, so a prompt full of numbers can still be too long for the server. `TESSERA_TOKENS=v1`, `tessera.tokens.use_estimator("v1")` or `tessera grade --tokens v1` keep it, and cut long responses in the same places as before. A function works too, so a real tokenizer can do the counting.
 
 ```python
 from tokenizers import Tokenizer
@@ -170,7 +172,7 @@ On the command line, `--max-in-flight 8` and `--circuit-breaker 5` do the same f
 
 While you tune a rubric you grade the same responses again and again. `CachedJudge` keeps replies in a SQLite file keyed on the prompt and settings, and skips the cache for sampled calls. Token probabilities are kept too, so `Logprob`, `Guardian` and cascades give the same result from the cache as they did live.
 
-The key covers the model name, the messages and the call options, plus any judge setting that changes the answer when it isn't at its default, like an `@url` other than the provider's usual address, thinking switched on or off, or `extra_body`. Two servers that both call their model `any` don't share replies, unless both sit at their providers' usual addresses. Keys for judges at their defaults are the same as before 0.4, so old cache files keep working. `CachedJudge(..., key_version=1)` leaves the settings out entirely, as older versions did. A cache file that can't be opened warns and the run carries on with an empty one in memory, and one that can be read but not written still answers from what it holds. Several runs can share one file.
+The key covers the model name, the messages and the call options, plus any judge setting that changes the answer when it isn't at its default, like an `@url` other than the provider's usual address, thinking switched on or off, or `extra_body`. Two servers that both call their model `any` don't share replies, unless both sit at their providers' usual addresses. Keys for judges at their defaults are the same as before 0.4, so old cache files keep working. The one exception is a `transformers` judge, which escapes control tokens by default and says so in its key, so it misses replies cached while it kept them, and with `special_tokens="keep"` it hits them, see [In process](#in-process). `CachedJudge(..., key_version=1)` leaves the settings out entirely, as older versions did. A cache file that can't be opened warns and the run carries on with an empty one in memory, and one that can be read but not written still answers from what it holds. Several runs can share one file.
 
 ```python
 from tessera.cache import CachedJudge

@@ -354,7 +354,8 @@ def overflowing(limit, calls):
     """A judge whose server refuses prompts past ``limit`` and says how long they were."""
 
     def fn(messages, **options):
-        real = sum(estimate_v2(m["content"]) + 6 for m in messages) + 3
+        # its tokenizer counts more than the estimate does, so prompts that fit overflow
+        real = sum(2 * estimate_v2(m["content"]) + 6 for m in messages) + 3
         calls.append(real)
         if real + options.get("max_tokens", 0) > limit:
             raise ContextLengthError(

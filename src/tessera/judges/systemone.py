@@ -325,7 +325,7 @@ def decision_model(spec: str, *, forward_keys: bool | None = None, **options: An
         home, key_env = LOCAL_SERVERS[provider]
         options.setdefault("base_url", url or home)
         if "api_key" not in options:
-            # these run on your own boxes, so @url is the usual setup and nothing warns
+            # these run on your own boxes, so @url is the usual setup and the key follows it
             target = str(options["base_url"])
             options["api_key"] = env_key(provider, key_env, target, home, forward_keys, warn=False)
     if provider == "laya":

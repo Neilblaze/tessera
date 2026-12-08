@@ -114,6 +114,20 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.graders.cascade.CascadeCalibration
 
+## Judge cards
+
+::: tessera.cards.JudgeCard
+
+::: tessera.cards.make_card
+
+::: tessera.cards.calibrate
+
+::: tessera.labels.load_labelled
+
+::: tessera.doctor.diagnose
+
+::: tessera.doctor.Diagnosis
+
 ## Exporting
 
 ::: tessera.export.evaluations

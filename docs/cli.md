@@ -73,6 +73,23 @@ Samples that come in groups, like several tries of each task or several question
 tessera report old.jsonl new.jsonl --cluster task --no-worse-than 0.02 --holm
 ```
 
+## Measuring the judge
+
+`calibrate` grades rows people labelled and writes a judge card, which says how often the judge agreed with them on each criterion and carries what corrects it. `doctor` reads results already graded and points out the criteria that grade badly, without calling a judge. [Measuring the judge](calibrate.md) has the details.
+
+```bash
+tessera calibrate rubric.yaml -i labelled.jsonl -j ollama:qwen3:4b -g logprob -o card.json
+tessera grade rubric.yaml -i evals.jsonl -j ollama:qwen3:4b -g logprob --card card.json -o graded.jsonl
+tessera report graded.jsonl --card card.json
+tessera doctor rubric.yaml graded.jsonl --labels labelled.jsonl --strict
+```
+
+The labelled file is a `grade -i` file whose rows also carry `labels`, a mapping from criterion id or text to `true`, `false`, a level or `null` for N/A, and an optional `score` from 0 to 1. `calibrate` takes the grader options `grade` takes, writes the card to `-o` and prints its numbers. `--results` uses a file `grade -o` wrote on the same rows instead of grading them, checked against the manifest next to it. With `--panel cascade`, `--alpha`, `--delta` and `--abstain` pick the cascade's thresholds from the labels as `Cascade.calibrate` does.
+
+`grade --card` refuses a card made for another rubric, says on stderr where the run is set up differently from what the card measured, and goes on. It gives a `logprob` grader or a decision model the card's calibration, and a cascade its thresholds, and `--manifest` records the card's path and sha256. `report --card` adds each run's mean corrected by the people's scores the card holds, and never changes the exit status.
+
+`doctor` takes one or more results files, refuses one whose manifest names another rubric, and prints a table per criterion with a list of flags. `--labels` compares the verdicts with a labelled file, `--json` prints the same as data, and `--strict` exits with status 1 when any criterion is flagged.
+
 ## Exit status
 
 | Status | When |

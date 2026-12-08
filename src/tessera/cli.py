@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import aclosing
 from pathlib import Path
-from typing import Any, TextIO, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from tessera import manifest, observe, presets, tokens
 from tessera.cache import Cache, CachedJudge
@@ -60,6 +60,10 @@ from tessera.runner import (
 )
 from tessera.runs import _cluster_key, _compare, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
+
+if TYPE_CHECKING:
+    from tessera.cards import JudgeCard
+    from tessera.labels import Labelled
 
 GRADERS: dict[str, type[Grader]] = {
     "per-criterion": PerCriterion,
@@ -244,6 +248,13 @@ def build_parser() -> argparse.ArgumentParser:
         "with it, ignore grades every row with the rubric given here, error refuses the file. "
         "allow when not given, with a note on stderr",
     )
+    grade.add_argument(
+        "--card",
+        type=Path,
+        help="a judge card from tessera calibrate. A card made for another rubric is refused, "
+        "stderr says where this run is set up otherwise, and its calibration and cascade "
+        "thresholds are applied",
+    )
 
     sub.add_parser(
         "mcp", parents=[common], help="run an MCP server over stdio, needs the mcp extra"
@@ -295,6 +306,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="mark the criteria whose change holds up on the shared samples, corrected for "
         "the number of criteria. It never changes the exit status",
+    )
+    report.add_argument(
+        "--card",
+        type=Path,
+        help="a judge card holding people's scores, adds each run's mean corrected by them",
     )
 
     shown = sub.add_parser(
@@ -367,6 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the metadata key holding the span id, repeat to try several. span_id, spanId "
         "and context.span_id by default",
     )
+    _card_commands(sub, grade, common)
     return parser
 
 
@@ -556,12 +573,14 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
     record = _manifest_path(args)
     started, clock = manifest.now(), time.perf_counter()
     rubric = Rubric.load(args.rubric)
+    card = _card_for(args, rubric)
     needs_judge = any(c.check is None for c in rubric.criteria)
     usage = bool(getattr(args, "usage", False))
     if args.input:
         if needs_judge and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
         grader = make_grader(args)
+        _use_card(card, args, grader)
         if getattr(args, "stream", False):
             return await _grade_stream(args, out, grader, rubric, record, started, clock)
         done = _resumed(args, rubric, record, grader)
@@ -619,6 +638,7 @@ async def run_grade(args: argparse.Namespace, out: TextIO) -> int:
         raise TesseraError("this rubric needs a judge, pass --judge")
     response = sys.stdin.read() if args.response == "-" else args.response
     grader = make_grader(args)
+    _use_card(card, args, grader)
     with observe.track_usage() as counted:
         result = await grader.grade(rubric, response, query=args.query)
     if args.json:
@@ -990,6 +1010,9 @@ def _write_manifest(
     if getattr(args, "early_exit", False):
         # agent runs get a TrajectoryGrader around the grader, this is its setting
         found["grader"]["early_exit"] = True
+    card = getattr(args, "card", None)
+    if card is not None:
+        found["card"] = {"path": str(card), "sha256": manifest.file_fingerprint(card)}
     manifest.write(path, finite(found))
 
 
@@ -1100,6 +1123,7 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
         cluster = None
     baseline = args.baseline or next(iter(runs))
     _note_prompts(paths, baseline)
+    corrected = _card_section(args, paths, runs)
     text, deltas = _compare(
         runs,
         baseline=baseline,
@@ -1108,6 +1132,8 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
         margin=margin,
         holm=getattr(args, "holm", False),
     )
+    if corrected:
+        text += "\n" + corrected
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:
@@ -1304,6 +1330,264 @@ def run_export(args: argparse.Namespace, out: TextIO) -> int:
     return 0 if records else 1
 
 
+# judge cards and the rubric doctor
+
+# the grade options calibrate takes as well, so a card measures what grade will run
+CALIBRATE_OPTIONS = frozenset(
+    {
+        "judge",
+        "grader",
+        "panel",
+        "threshold",
+        "tune",
+        "num_ctx",
+        "temperature",
+        "retries",
+        "refit",
+        "tokens",
+        "fence",
+        "context_window",
+        "concurrency",
+        "parallel",
+        "cache",
+        "max_in_flight",
+        "circuit_breaker",
+        "on_error",
+        "trajectories",
+        "early_exit",
+    }
+)
+
+
+def _card_commands(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+    grade: argparse.ArgumentParser,
+    common: argparse.ArgumentParser,
+) -> None:
+    calibrate = sub.add_parser(
+        "calibrate",
+        parents=[common],
+        help="measure how well a judge agrees with people on a rubric, and write a judge card",
+    )
+    calibrate.add_argument("rubric", help="rubric file or preset:NAME")
+    calibrate.add_argument(
+        "-i",
+        "--input",
+        type=Path,
+        required=True,
+        help="jsonl file of rows people labelled, like grade -i takes, each with labels, a "
+        "score from 0 to 1, or both",
+    )
+    calibrate.add_argument(
+        "-o", "--output", type=Path, required=True, help="write the judge card here"
+    )
+    calibrate.add_argument(
+        "--results",
+        type=Path,
+        help="results already graded on the labelled rows, from grade -o, to use instead of "
+        "grading them again",
+    )
+    calibrate.add_argument(
+        "--alpha",
+        type=float,
+        help="with --panel cascade, pick each stage's threshold so the answers that stand "
+        "disagree with people at most this often",
+    )
+    calibrate.add_argument(
+        "--delta", type=float, help="with --alpha, the chance the bound fails, 0.1 by default"
+    )
+    calibrate.add_argument(
+        "--abstain",
+        action="store_true",
+        help="with --alpha, test the last stage too, and leave a criterion ungraded when it "
+        "is unsure",
+    )
+    # the grader options are grade's own, so the two can't drift apart
+    for action in grade._actions:
+        if action.dest in CALIBRATE_OPTIONS:
+            calibrate._add_action(action)
+
+    doctor = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="point out criteria that grade badly, read from graded results without calling a "
+        "judge",
+    )
+    doctor.add_argument("rubric", help="rubric file or preset:NAME")
+    doctor.add_argument(
+        "results", nargs="+", help="jsonl files written by grade -o, or name=file to pick the name"
+    )
+    doctor.add_argument(
+        "--labels",
+        type=Path,
+        metavar="LABELLED",
+        help="rows people labelled, as calibrate takes them, to compare the verdicts with",
+    )
+    doctor.add_argument("--json", action="store_true", help="print what was found as json")
+    doctor.add_argument(
+        "--strict", action="store_true", help="exit with status 1 when any criterion is flagged"
+    )
+
+
+def _card_for(args: argparse.Namespace, rubric: Rubric) -> JudgeCard | None:
+    """The card --card names, refused when it was made for another rubric."""
+    path = getattr(args, "card", None)
+    if path is None:
+        return None
+    from tessera.cards import JudgeCard
+
+    card = JudgeCard.load(path)
+    card.check_rubric(rubric, name=str(path))
+    return card
+
+
+def _use_card(card: JudgeCard | None, args: argparse.Namespace, grader: Grader) -> None:
+    """Apply ``card`` to ``grader``, and say on stderr where the run differs from it."""
+    if card is None:
+        return
+    name = str(args.card)
+    for note in [*card.apply(grader, name=name), *card.differences(grader, name=name)]:
+        print(f"tessera: {note}", file=sys.stderr)
+
+
+def _card_section(args: argparse.Namespace, paths: dict[str, Path], runs: dict[str, Report]) -> str:
+    """report --card, each run's mean corrected by the card's scores, as markdown."""
+    path = getattr(args, "card", None)
+    if path is None:
+        return ""
+    from tessera.cards import JudgeCard, corrected_section
+
+    card = JudgeCard.load(path)
+    for name, run in paths.items():
+        kept = manifest.sidecar(run)
+        if not kept.is_file():
+            print(
+                f"tessera: no manifest next to {run} to check against {path}, so the card is "
+                "taken to fit it",
+                file=sys.stderr,
+            )
+            continue
+        found = manifest.read(kept)
+        info = found.get("rubric")
+        before = info.get("fingerprint") if isinstance(info, dict) else None
+        if before and before != card.rubric.fingerprint:
+            raise TesseraError(
+                f"{run} was graded with another rubric than {path} was made for, says {kept}, "
+                "so the card can't correct its mean"
+            )
+        for note in card.differences(found, name=str(path), run=f"run {name}"):
+            print(f"tessera: {note}", file=sys.stderr)
+    return corrected_section(card, runs, name=str(path))
+
+
+async def run_calibrate(args: argparse.Namespace, out: TextIO) -> int:
+    from tessera import cards
+    from tessera.labels import load_labelled
+
+    if args.alpha is None and (args.delta is not None or args.abstain):
+        raise ValueError("--delta and --abstain go with --alpha")
+    rubric = Rubric.load(args.rubric)
+    labelled = load_labelled(args.input, rubric)
+    if args.results is not None:
+        card = _card_from_results(args, rubric, labelled)
+    else:
+        if args.alpha is not None and (args.panel != "cascade" or len(args.judge or []) < 2):
+            raise ValueError(
+                "--alpha picks a cascade's thresholds, pass --panel cascade and two or more judges"
+            )
+        if any(c.check is None for c in rubric.criteria) and not args.judge:
+            raise TesseraError("this rubric needs a judge, pass --judge")
+        card = await cards.calibrate(
+            rubric,
+            labelled,
+            make_grader(args),
+            alpha=args.alpha,
+            delta=0.1 if args.delta is None else args.delta,
+            abstain=args.abstain,
+            parallel=args.parallel,
+            trajectory_key=args.trajectories,
+            early_exit=args.early_exit,
+            source=args.rubric,
+        )
+    card.save(args.output)
+    out.write(card.markdown())
+    missed = len(labelled.rows) - card.samples
+    if missed:
+        print(
+            f"tessera: {missed} of {len(labelled.rows)} labelled rows were not graded, and "
+            "count as ungraded in the card",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _card_from_results(args: argparse.Namespace, rubric: Rubric, labelled: Labelled) -> JudgeCard:
+    """calibrate --results, a card from results graded before."""
+    from tessera import cards
+
+    if args.alpha is not None:
+        raise ValueError(
+            "--alpha grades the labelled rows with each cascade stage on its own, so it "
+            "can't use --results"
+        )
+    found = load_report(args.results).samples
+    by_id = {s.id: s for s in found}
+    if len(by_id) < len(found):
+        raise TesseraError(f"ids repeat in {args.results}, a card needs one result per row")
+    missing = [row.id for row in labelled.rows if row.id not in by_id]
+    if missing:
+        raise TesseraError(
+            f"{args.results} has no result for {len(missing)} of the labelled rows, the first "
+            f"is {missing[0]!r}. Grade the labelled file, or calibrate without --results"
+        )
+    extra = len(by_id) - len(labelled.rows)
+    if extra:
+        print(
+            f"tessera: {extra} results in {args.results} have no labelled row and are left out",
+            file=sys.stderr,
+        )
+    kept = manifest.sidecar(args.results)
+    setup: dict[str, Any] | None = None
+    if kept.is_file():
+        record = manifest.read(kept)
+        info = record.get("rubric")
+        before = info.get("fingerprint") if isinstance(info, dict) else None
+        if before and before != rubric.fingerprint():
+            raise TesseraError(
+                f"the results in {args.results} were graded with another rubric, says {kept}"
+            )
+        setup = cards.from_manifest(record)
+    elif args.judge:
+        # described, not called, and without opening the cache
+        setup = cards.describe(make_grader(argparse.Namespace(**{**vars(args), "cache": None})))
+    else:
+        print(
+            f"tessera: no manifest next to {args.results} and no --judge, so the card can't "
+            "say what graded the results",
+            file=sys.stderr,
+        )
+    card = cards.make_card(
+        rubric,
+        {row.id: by_id[row.id] for row in labelled.rows},
+        labelled.labels,
+        scores=labelled.scores,
+        source=args.rubric,
+    )
+    return card.model_copy(update=setup) if setup else card
+
+
+def run_doctor(args: argparse.Namespace, out: TextIO) -> int:
+    from tessera.doctor import diagnose
+
+    rubric = Rubric.load(args.rubric)
+    found = diagnose(rubric, run_names(args.results), labels=args.labels)
+    if args.json:
+        print(json.dumps(finite(found.to_dict()), indent=2), file=out)
+    else:
+        out.write(found.markdown())
+    return 1 if args.strict and found.flags else 0
+
+
 def _start_logging(args: argparse.Namespace) -> logging.Handler | None:
     """A stderr handler on the tessera logger for -v and --debug, None without them."""
     verbose = getattr(args, "verbose", 0) or 0
@@ -1348,6 +1632,8 @@ def _run(args: argparse.Namespace, out: TextIO | None) -> int:
             return run_lint(args, stream)
         if args.command == "report":
             return run_report(args, stream)
+        if args.command == "doctor":
+            return run_doctor(args, stream)
         if args.command == "mcp":
             from tessera.server import main as serve
 
@@ -1356,6 +1642,8 @@ def _run(args: argparse.Namespace, out: TextIO | None) -> int:
         estimator = getattr(args, "tokens", None)
         before = tokens.use_estimator(estimator) if estimator else None
         try:
+            if args.command == "calibrate":
+                return asyncio.run(run_calibrate(args, stream))
             return asyncio.run(run_grade(args, stream))
         finally:
             if estimator:

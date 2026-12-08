@@ -189,6 +189,8 @@ tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b
 tessera grade rubric.yaml -i answers.jsonl -o new.jsonl -j llamacpp:any
 tessera grade rubric.yaml -i answers.jsonl -j laya:auto --cache decisions.sqlite
 tessera report old.jsonl new.jsonl -o report.md --fail-if-worse
+tessera calibrate rubric.yaml -i labelled.jsonl -j ollama:qwen3:4b -o card.json
+tessera doctor rubric.yaml new.jsonl --labels labelled.jsonl
 tessera presets
 tessera export new.jsonl --to otel -o events.jsonl
 tessera mcp

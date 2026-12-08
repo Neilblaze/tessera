@@ -2,7 +2,7 @@
 
 Notable changes per release. Dates are when the tag went up.
 
-## Unreleased
+## 0.6.0 (2026-12-08)
 
 Everything here is new and opt in. Rubrics, result files, CLI flags, judge specs and
 the Python API from 0.5.0 work as they did, a rubric without `requires` keeps its

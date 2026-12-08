@@ -76,6 +76,56 @@ PANELS = ("jury", "cascade", "debate")
 
 _MARKS = {Verdict.MET: "met", Verdict.UNMET: "unmet", Verdict.NA: "n/a", Verdict.ERROR: "error"}
 
+# long options a command gained after 0.5. argparse takes any unique start of a long
+# option, so --s was --stream in 0.5, and these keep such a start naming the option
+# it named then instead of making it ambiguous
+NEWER: dict[str, frozenset[str]] = {
+    "grade": frozenset(
+        {
+            "--card",
+            "--constrain",
+            "--export",
+            "--export-output",
+            "--otel",
+            "--shard",
+            "--spread",
+            "--turns",
+        }
+    ),
+    "report": frozenset({"--card"}),
+    "lint": frozenset(
+        {
+            "--cache",
+            "--concurrency",
+            "--context-window",
+            "--fence",
+            "--grader",
+            "--json",
+            "--judge",
+            "--max-false-pass",
+            "--num-ctx",
+            "--panel",
+            "--probe",
+            "--threshold",
+            "--tune",
+        }
+    ),
+}
+
+
+class _Parser(argparse.ArgumentParser):
+    """An argument parser where a shortened option that named one option in 0.5
+    still names it, see :data:`NEWER`."""
+
+    def _get_option_tuples(self, option_string: str) -> list[tuple[Any, ...]]:
+        found = super()._get_option_tuples(option_string)
+        newer = NEWER.get(self.prog.rpartition(" ")[2])
+        if newer and len(found) > 1:
+            older = [match for match in found if match[1] not in newer]
+            if len(older) == 1:
+                return older
+        return found
+
 
 def build_parser() -> argparse.ArgumentParser:
     # --traceback works before or after the command name
@@ -99,7 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="log everything, the same as -vv",
     )
-    parser = argparse.ArgumentParser(prog="tessera", description=__doc__, parents=[common])
+    # subcommands get the same class, so each keeps the starts it took in 0.5
+    parser: argparse.ArgumentParser = _Parser(prog="tessera", description=__doc__, parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
 
     grade = sub.add_parser(

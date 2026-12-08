@@ -28,7 +28,7 @@ from tessera import observe
 from tessera.criterion import Criterion
 from tessera.fence import Fence
 from tessera.graders.base import Grader, assemble, run_check
-from tessera.graders.panels import PanelMode, explicit, member, panel_mode, warn_legacy
+from tessera.graders.panels import PanelMode, member, panel_mode
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
@@ -198,7 +198,6 @@ class Jury(Grader):
         self.timeout = timeout
         self.confidence: Share = confidence
         self.panels: PanelMode = panel_mode(panels)
-        self._chose_panels = explicit(panels)
         first = self.jurors[0]
         super().__init__(
             first.judge,
@@ -212,7 +211,7 @@ class Jury(Grader):
         )
 
     def pool(self, criterion: Criterion, votes: Sequence[CriterionResult]) -> CriterionResult:
-        # the reason says how many jurors failed once any of the newer options is on
+        # legacy panels with none of the newer options keep the 0.4 reason
         noted = (
             self.quorum is not None
             or self.timeout is not None
@@ -327,14 +326,12 @@ class Jury(Grader):
     async def judge_messages(
         self, criterion: Criterion, messages: list[Message]
     ) -> CriterionResult:
-        """Every juror answers and the votes are pooled, with ``panels="full"``.
+        """Every juror answers and the votes are pooled with ``method``.
 
-        In legacy mode the answer goes through :meth:`ask`, as it did up to 0.4.0,
-        which drops the confidence and ignores ``method``.
+        With ``panels="legacy"`` the answer goes through :meth:`ask` instead, as in
+        0.4, which drops the confidence and ignores ``method``.
         """
         if self.panels == "legacy":
-            if not self._chose_panels:
-                warn_legacy("Jury", "answers agent runs by a plain vote, without its method")
             return await super().judge_messages(criterion, messages)
         votes = await self._each(
             lambda j: j.judge_messages(criterion, messages),
@@ -353,8 +350,9 @@ class Jury(Grader):
 
         Verdicts go by weighted vote, scores by weighted median. Anything else, the
         step labels of a process grade say, comes from the first juror that answered.
-        With ``panels="full"`` a pairwise pick goes by vote too, and ties are broken
-        the same way whatever order the jurors are in.
+        A pairwise pick goes by vote too, and ties are broken the same way whatever
+        order the jurors are in. With ``panels="legacy"`` a pick comes from the first
+        juror and a tie is broken by juror order, as in 0.4.
         """
         answers = await self._each(
             lambda j: j.ask(messages, parse, repair, max_tokens),
@@ -372,10 +370,6 @@ class Jury(Grader):
             )
             return None, parsed[-1][1], calls, error
         value, completion = _winner(parsed, full=self.panels == "full")
-        if self.panels == "legacy" and not self._chose_panels:
-            whole, _ = _winner(parsed, full=True)
-            if whole != value:
-                warn_legacy("Jury", "took its first juror's pick, or broke a tie by juror order")
         return value, completion, calls, ""
 
 

@@ -18,10 +18,10 @@ print(graph.to_mermaid())
 
 A handoff is counted when a different agent speaks, or when a step calls a handoff tool. Tools named like `transfer_to_billing`, `handoff_to_x`, `delegate_to_x` and the generic `transfer_to_agent(agent_name=...)` are recognised. An explicit handoff followed by the target speaking counts once.
 
-A tool name can't hold spaces, so the Agents SDK hands off to `Billing Agent` by calling `transfer_to_billing_agent`. In 0.4 the target stays `billing_agent`, so when `Billing Agent` then speaks the handoff counts twice and the graph gains an agent that doesn't exist. `match_names=True` on `handoffs`, `HandoffGraph.of` and `swarm_stats` reads such a target as the agent speaking in the run whose name, lowercased and with spaces and punctuation turned into `_`, is the same. When no agent or more than one matches, the target stays as it is. Matching becomes the default in 0.5. Until then a run it would change gets a `FutureWarning`, from `swarm_stats` only when it would change the number of handoffs, and `match_names=False` keeps the 0.4 reading without one.
+A tool name can't hold spaces, so the Agents SDK hands off to `Billing Agent` by calling `transfer_to_billing_agent`. `handoffs`, `HandoffGraph.of` and `swarm_stats` read such a target as the agent speaking in the run whose name, lowercased and with spaces and punctuation turned into `_`, is the same. When no agent or more than one matches, the target stays as it is. `match_names=False` keeps every target as the tool names it, as 0.4 did, so when `Billing Agent` then speaks the handoff counts twice and the graph gains an agent `billing_agent` that doesn't exist.
 
 ```python
-graph = HandoffGraph.of(run, match_names=True)
+graph = HandoffGraph.of(run, match_names=False)
 ```
 
 ## Loops
@@ -77,10 +77,12 @@ found.step, found.agent, found.reason
 
 `found.asked` counts the questions put to the judge and `found.answered` the replies it could read. `found.unknown` is true when it could read none of them, and `found.guessed` when some went unanswered, like a halving binary search had to settle without a reply, so the step is less sure than it looks.
 
-A run too long to show whole can still send a prompt bigger than the judge's window, all at once on a run you asked it for, or binary search's first halvings when the steps are long. Any method can when one step is too big to show on its own, since a step's tool calls and error are never shortened, like a call that writes a whole file, or when the failure and expected text take up most of the window. `bounded=True` keeps every prompt inside the window, for every method. The judge is first asked which stretch of the run, in windows that fit, holds the mistake, and the method then works inside that stretch. A step still too big for the room left is cut down the middle, its start and end kept. A window too small to show any of the run, because the task, failure and expected text fill it, raises a `ValueError`. This becomes the default in 0.5. Until then a prompt too big still goes out as in 0.4, with a `FutureWarning` the first time, and `bounded=False` keeps that without the warning.
+Every prompt stays inside the judge's window, for every method. When a run is too long to show whole, the judge is first asked which stretch of it, in windows that fit, holds the mistake, and the method then works inside that stretch. A step's tool calls and error are never shortened when a step is shown, so a step too big to show on its own, like a call that writes a whole file, is cut down the middle, its start and end kept. A window too small to show any of the run, because the task, failure and expected text fill it, raises a `ValueError`.
+
+`bounded=False` sends the prompts 0.4 sent. Those can be bigger than the judge's window: all at once on a long run you asked it for, binary search's first halvings when the steps are long, and any method when one step is too big to show on its own or the failure and expected text take up most of the window.
 
 ```python
-found = await blame(run, "ollama:qwen3:4b", method="binary_search", bounded=True)
+found = await blame(run, "ollama:qwen3:4b", method="binary_search", bounded=False)
 ```
 
 `hybrid` asks all at once first, then asks about the named agent's steps one at a time as step by step does, and takes the first one the judge says yes to. When none gets a yes the all at once answer stands, and when it named no agent every agent step is walked. Zhang et al. found it the most accurate at the exact step, about 12% of their hand-crafted runs against 4% to 8% for the other three, at about nine times the tokens of all at once. Even then the exact step is a long shot for a small judge, so ask for a few. `top_k=3` keeps walking until three steps got a yes, for `step_by_step` and `hybrid`, and `found.candidates` lists them with `found.step` first. Hybrid adds the all at once step when the walk didn't pick it. `auto` never picks hybrid.

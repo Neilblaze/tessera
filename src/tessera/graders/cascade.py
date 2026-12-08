@@ -24,7 +24,7 @@ from tessera import observe
 from tessera.criterion import Criterion
 from tessera.fence import Fence
 from tessera.graders.base import Grader, assemble, run_check
-from tessera.graders.panels import PanelMode, explicit, member, panel_mode, warn_legacy
+from tessera.graders.panels import PanelMode, member, panel_mode
 from tessera.judges import Completion, Judge, Message
 from tessera.metrics.calibration import GRID, SelectiveThreshold, selective_threshold
 from tessera.results import CriterionResult, GradeResult, Verdict
@@ -89,8 +89,8 @@ class Cascade(Grader):
 
     With ``escalate_unscored`` or ``abstain`` set, each result records in ``stage``
     the index of the stage whose answer was kept, counted from 0 like ``decided`` and
-    the thresholds. Both apply to plain grades and, with ``panels="full"``, to the
-    windows of an agent run.
+    the thresholds. Both apply to plain grades and to the windows of an agent run,
+    unless ``panels="legacy"``.
 
     ``fence`` goes on the stages built here from judges and specs, and stages passed
     in as graders have to use the same one, see :mod:`tessera.fence`.
@@ -114,7 +114,6 @@ class Cascade(Grader):
             raise ValueError("a cascade needs at least two stages")
         self.stages = [member(s, concurrency=concurrency, fence=fence) for s in stages]
         self.panels: PanelMode = panel_mode(panels)
-        self._chose_panels = explicit(panels)
         if isinstance(threshold, (int, float)):
             thresholds = [float(threshold)] * (len(self.stages) - 1)
         else:
@@ -300,14 +299,12 @@ class Cascade(Grader):
     async def judge_messages(
         self, criterion: Criterion, messages: list[Message]
     ) -> CriterionResult:
-        """With ``panels="full"`` an unsure answer escalates, as in :meth:`grade`.
+        """An unsure answer escalates, as in :meth:`grade`.
 
-        In legacy mode the answer goes through :meth:`ask`, as it did up to 0.4.0,
-        and only a failed answer escalates.
+        With ``panels="legacy"`` the answer goes through :meth:`ask` instead, as in
+        0.4, and only a failed answer escalates.
         """
         if self.panels == "legacy":
-            if not self._chose_panels:
-                warn_legacy("Cascade", "escalates agent run answers only when they fail")
             return await super().judge_messages(criterion, messages)
         history: list[CriterionResult] = []
         last = len(self.stages) - 1

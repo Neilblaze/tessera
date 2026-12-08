@@ -1,4 +1,7 @@
+import contextlib
+import hashlib
 import importlib
+import json
 import random
 import re
 import warnings
@@ -114,9 +117,12 @@ async def test_no_agent_steps():
 # bounded prompts, unknown answers, hybrid and top_k
 
 
-@pytest.fixture
-def fresh_warning(monkeypatch):
-    monkeypatch.setattr(blame_module, "_warned", False)
+@contextlib.contextmanager
+def quiet():
+    """Fails on any warning, since no setting of ``bounded`` gives one."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        yield
 
 
 def long_run(n: int = 800) -> Trajectory:
@@ -169,40 +175,50 @@ async def test_bounded_prompts_fit_the_window(target, method):
     assert found.calls < 40
 
 
-async def test_unbounded_prompts_overflow_and_warn_once(fresh_warning):
+async def test_blame_is_bounded_by_default():
+    judge = FunctionJudge(str)
+    assert Blamer(judge).bounded is True
+    assert Blamer(judge, bounded=None).bounded is True
+    assert Blamer(judge, bounded=False).bounded is False
+    run = long_run()
+    for options in ({}, {"bounded": None}):
+        judge, sent = window_oracle(500)
+        grader = PerCriterion(judge, context_window=4096)
+        found = await blame(run, grader, **options)
+        assert max(estimate_messages(m) for m in sent) <= grader.budget().prompt_tokens
+        assert found.step == 500
+
+
+async def test_unbounded_prompts_overflow_as_0_4_did():
     run = long_run()
     judge, sent = window_oracle(500)
     grader = PerCriterion(judge, context_window=4096)
-    with pytest.warns(FutureWarning, match="bounded=True") as caught:
-        found = await Blamer(grader).blame(run)
-        await Blamer(grader).blame(run)
-    assert len([w for w in caught if w.category is FutureWarning]) == 1
+    with quiet():
+        found = await Blamer(grader, bounded=False).blame(run)
     assert found.method == "binary_search"
     assert found.step == 500
     assert max(estimate_messages(m) for m in sent) > grader.budget().prompt_tokens
 
 
-async def test_bounded_false_and_runs_that_fit_stay_quiet(fresh_warning):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        judge, _ = window_oracle(500)
-        await Blamer(PerCriterion(judge, context_window=4096), bounded=False).blame(long_run())
-        run = failed_run(filler=40)
-        judge, _ = oracle(run)
-        await Blamer(PerCriterion(judge, context_window=2048)).blame(run)
+async def test_no_setting_warns():
+    with quiet():
+        for options in ({}, {"bounded": None}, {"bounded": True}, {"bounded": False}):
+            judge, _ = window_oracle(500)
+            await Blamer(PerCriterion(judge, context_window=4096), **options).blame(long_run())
+            run = failed_run(filler=40)
+            judge, _ = oracle(run)
+            await Blamer(PerCriterion(judge, context_window=2048), **options).blame(run)
 
 
 @pytest.mark.parametrize("method", ["auto", "all_at_once", "step_by_step", "binary_search"])
 async def test_runs_that_fit_send_the_same_prompts_bounded(method):
     run = failed_run(filler=40)
     prompts = []
-    for bounded in (None, True):
+    for options in ({}, {"bounded": None}, {"bounded": True}, {"bounded": False}):
         judge, calls = oracle(run)
-        await Blamer(PerCriterion(judge, context_window=2048), bounded=bounded).blame(
-            run, method=method
-        )
+        await Blamer(PerCriterion(judge, context_window=2048), **options).blame(run, method=method)
         prompts.append(calls)
-    assert prompts[0] == prompts[1]
+    assert prompts[0] == prompts[1] == prompts[2] == prompts[3]
 
 
 async def test_bounded_needs_some_room():
@@ -466,34 +482,26 @@ def recording(reply: str = "reason: r\nverdict: NO"):
     return FunctionJudge(fn), sent
 
 
-async def test_step_by_step_with_a_step_too_big(fresh_warning):
+async def test_step_by_step_with_a_step_too_big():
     run = big_step_run()
     sent: dict[object, list] = {}
-    caught: dict[object, list] = {}
-    for bounded in (None, True, False):
-        judge, sent[bounded] = recording()
-        grader = PerCriterion(judge, context_window=4096)
-        with warnings.catch_warnings(record=True) as found:
-            warnings.simplefilter("always")
-            blame_module._warned = False
-            await Blamer(grader, bounded=bounded).blame(run, method="step_by_step")
-        caught[bounded] = [w for w in found if w.category is FutureWarning]
+    with quiet():
+        for bounded in ("default", None, True, False):
+            judge, sent[bounded] = recording()
+            grader = PerCriterion(judge, context_window=4096)
+            options = {} if bounded == "default" else {"bounded": bounded}
+            await Blamer(grader, **options).blame(run, method="step_by_step")
     budget = grader.budget().prompt_tokens
     sizes = {b: [estimate_messages(m) for m in sent[b]] for b in sent}
-    # the default sends what 0.4 sent, too big, and says bounded=True would change it
-    assert len(caught[None]) == 1
-    assert "cuts a step too big to show" in str(caught[None][0].message)
-    assert max(sizes[None]) > budget
-    assert sent[None] == sent[False]
-    # bounded cuts each big step so every prompt fits, and keeps the step's header
-    assert not caught[True]
-    assert max(sizes[True]) <= budget
-    assert sent[True] != sent[None]
-    for messages in sent[True]:
+    # the default cuts each big step so every prompt fits, and keeps the step's header
+    assert sent["default"] == sent[None] == sent[True]
+    assert max(sizes["default"]) <= budget
+    for messages in sent["default"]:
         asked = re.search(r"Is step (\d+) the", messages[-1]["content"]).group(1)
         assert f"[{asked}] assistant: writing part" in messages[-1]["content"]
-    # false is quiet and sends the 0.4 prompts
-    assert not caught[False]
+    # false sends the 0.4 prompts, too big
+    assert max(sizes[False]) > budget
+    assert sent[False] != sent["default"]
     blamer = Blamer(PerCriterion(FunctionJudge(str), context_window=4096), bounded=False)
     assert [m[-1]["content"] for m in sent[False]] == old_step_by_step(blamer, run, None)
 
@@ -592,3 +600,87 @@ async def test_bounded_prompts_always_fit(estimator):
             assert all(estimate_messages(m) <= budget for m in sent), (method, window)
     finally:
         use_estimator(before)
+
+
+# ---------------------------------------------------------------------------
+# what blame sends, pinned to tessera 0.4.2
+
+METHODS = ["auto", "all_at_once", "step_by_step", "binary_search", "hybrid"]
+
+
+async def sent_for(estimator: str, name: str, method: str, **options) -> list:
+    """Step, method, calls, the biggest prompt and a digest of the prompts, on a long run."""
+    before = use_estimator(estimator)
+    try:
+        if name == "long":
+            run, (judge, sent) = long_run(240), window_oracle(120)
+        else:
+            run, (judge, sent) = big_step_run(6), recording("reason: r\nverdict: YES")
+        grader = PerCriterion(judge, context_window=4096)
+        found = await Blamer(grader, **options).blame(run, method=method, failure="went wrong")
+        biggest = max(estimate_messages(m) for m in sent)
+    finally:
+        use_estimator(before)
+    raw = json.dumps([m[-1]["content"] for m in sent], ensure_ascii=False)
+    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
+    return [found.step, found.method, found.calls, biggest, digest]
+
+
+# what tessera 0.4.2 sent with bounded left out
+UNBOUNDED_042 = {
+    ("v1", "long", "auto"): [120, "binary_search", 6, 7927, "3d52bdba8bb44293"],
+    ("v1", "long", "all_at_once"): [120, "all_at_once", 1, 7964, "fbb129ffbceee2af"],
+    ("v1", "long", "step_by_step"): [120, "step_by_step", 60, 3484, "f4257eb7949f8291"],
+    ("v1", "long", "binary_search"): [120, "binary_search", 6, 7927, "3d52bdba8bb44293"],
+    ("v1", "long", "hybrid"): [120, "hybrid", 61, 7964, "8f272a2d7db27f60"],
+    ("v1", "big", "auto"): [2, "binary_search", 3, 32711, "8623f2c808efc4ef"],
+    ("v1", "big", "all_at_once"): [4, "all_at_once", 1, 32723, "c91f05eb35b5c681"],
+    ("v1", "big", "step_by_step"): [2, "step_by_step", 1, 5560, "b1cf30fe71dda349"],
+    ("v1", "big", "binary_search"): [2, "binary_search", 3, 32711, "8623f2c808efc4ef"],
+    ("v1", "big", "hybrid"): [2, "hybrid", 2, 32723, "c12c9fe25d39629e"],
+    ("v2", "long", "auto"): [120, "binary_search", 6, 9286, "cd7a095aa05facd7"],
+    ("v2", "long", "all_at_once"): [120, "all_at_once", 1, 9311, "e8584c6272734996"],
+    ("v2", "long", "step_by_step"): [120, "step_by_step", 60, 3484, "fb5866d844de99d1"],
+    ("v2", "long", "binary_search"): [120, "binary_search", 6, 9286, "cd7a095aa05facd7"],
+    ("v2", "long", "hybrid"): [120, "hybrid", 61, 9311, "4665a807bba103ca"],
+    ("v2", "big", "auto"): [2, "binary_search", 3, 24431, "8623f2c808efc4ef"],
+    ("v2", "big", "all_at_once"): [4, "all_at_once", 1, 24436, "c91f05eb35b5c681"],
+    ("v2", "big", "step_by_step"): [2, "step_by_step", 1, 4187, "b1cf30fe71dda349"],
+    ("v2", "big", "binary_search"): [2, "binary_search", 3, 24431, "8623f2c808efc4ef"],
+    ("v2", "big", "hybrid"): [2, "hybrid", 2, 24436, "c12c9fe25d39629e"],
+}
+# what tessera 0.4.2 sent with bounded=True
+BOUNDED_042 = {
+    ("v1", "long", "auto"): [120, "binary_search", 7, 3368, "7f69c2e6cf676870"],
+    ("v1", "long", "all_at_once"): [120, "all_at_once", 3, 3379, "add5f5c35a214503"],
+    ("v1", "long", "step_by_step"): [120, "step_by_step", 60, 3484, "f4257eb7949f8291"],
+    ("v1", "long", "binary_search"): [120, "binary_search", 7, 3368, "7f69c2e6cf676870"],
+    ("v1", "long", "hybrid"): [120, "hybrid", 63, 3484, "0b99e0bb820366c2"],
+    ("v1", "big", "auto"): [2, "binary_search", 1, 3485, "74afc3895ccc6a59"],
+    ("v1", "big", "all_at_once"): [2, "all_at_once", 2, 3485, "a0b975abfb75903a"],
+    ("v1", "big", "step_by_step"): [2, "step_by_step", 1, 3484, "a743208eaed2687b"],
+    ("v1", "big", "binary_search"): [2, "binary_search", 1, 3485, "74afc3895ccc6a59"],
+    ("v1", "big", "hybrid"): [2, "hybrid", 3, 3485, "67bbfc9bcaf3c7c6"],
+    ("v2", "long", "auto"): [120, "binary_search", 7, 3387, "1a244f2ed5ac498e"],
+    ("v2", "long", "all_at_once"): [120, "all_at_once", 4, 3413, "c9d983c6b7e0ca3a"],
+    ("v2", "long", "step_by_step"): [120, "step_by_step", 60, 3484, "fb5866d844de99d1"],
+    ("v2", "long", "binary_search"): [120, "binary_search", 7, 3387, "1a244f2ed5ac498e"],
+    ("v2", "long", "hybrid"): [120, "hybrid", 64, 3484, "ee615d576a2bffb6"],
+    ("v2", "big", "auto"): [2, "binary_search", 1, 3486, "34af2288cd3cbf82"],
+    ("v2", "big", "all_at_once"): [2, "all_at_once", 2, 3486, "a7298729704ce18a"],
+    ("v2", "big", "step_by_step"): [2, "step_by_step", 1, 3486, "1a37ec74a22cdd90"],
+    ("v2", "big", "binary_search"): [2, "binary_search", 1, 3486, "34af2288cd3cbf82"],
+    ("v2", "big", "hybrid"): [2, "hybrid", 3, 3486, "407e983c86cda0b1"],
+}
+
+
+@pytest.mark.parametrize("key", sorted(UNBOUNDED_042), ids="/".join)
+async def test_bounded_false_sends_what_0_4_2_sent(key):
+    with quiet():
+        assert await sent_for(*key, bounded=False) == UNBOUNDED_042[key]
+
+
+@pytest.mark.parametrize("key", sorted(BOUNDED_042), ids="/".join)
+async def test_the_default_sends_what_bounded_did_in_0_4_2(key):
+    with quiet():
+        assert await sent_for(*key) == BOUNDED_042[key]

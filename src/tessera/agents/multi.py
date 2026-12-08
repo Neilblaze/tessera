@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import json
 import re
-import warnings
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from tessera.agents.trajectory import Step, ToolCall, Trajectory
@@ -22,7 +21,6 @@ _GENERIC_HANDOFF = {"transfer_to_agent", "handoff", "delegate", "route_to_agent"
 _TARGET_KEYS = ("agent_name", "agent", "target", "to", "name", "assistant")
 # what the agents sdk does to an agent's name to make its handoff tool name
 _NOT_NAME = re.compile(r"[^a-zA-Z0-9_]")
-_warned = False
 
 
 @dataclass(frozen=True)
@@ -50,61 +48,30 @@ def handoff_target(call: ToolCall) -> str | None:
     return None
 
 
-def handoffs(trajectory: Trajectory, *, match_names: bool | None = None) -> list[Handoff]:
+def handoffs(trajectory: Trajectory, *, match_names: bool | None = True) -> list[Handoff]:
     """Every change of speaker, plus handoff tool calls and ``handoff_to`` metadata.
 
     An explicit handoff followed by the target speaking counts once. Handoff tools
     name their target the way a tool name allows, so the Agents SDK hands off to
-    ``Billing Agent`` with ``transfer_to_billing_agent``. ``match_names=True``
-    reads such a target as the one agent speaking in the run whose name, with
-    spaces and other characters a tool name can't hold turned into ``_`` and
+    ``Billing Agent`` with ``transfer_to_billing_agent``. ``match_names``, on by
+    default, reads such a target as the one agent speaking in the run whose name,
+    with spaces and other characters a tool name can't hold turned into ``_`` and
     lowercased, is the same. When no agent or more than one matches, the target
     stays as it is.
 
-    ``None``, the default in 0.4, keeps the targets as they are, with a
-    ``FutureWarning`` the first time matching would have changed the result, and
-    ``False`` does the same without it. Matching becomes the default in 0.5.
+    ``match_names=False`` keeps every target as the tool names it, as 0.4 did, so
+    such a handoff counts twice and adds an agent that doesn't exist. ``None`` is
+    the same as ``True``.
     """
-    if match_names:
-        return _handoffs(trajectory, match=True)
-    if match_names is False:
-        return _handoffs(trajectory, match=False)
-    return _unmatched(trajectory, lambda found, matched: found != matched)
-
-
-def _unmatched(
-    trajectory: Trajectory, changed: Callable[[list[Handoff], list[Handoff]], bool]
-) -> list[Handoff]:
-    """The 0.4 reading, with the warning when ``changed`` says matching would differ.
-
-    The run is read again with names matched only when that can rename a target,
-    so a run whose targets are all speakers, or match none, is read once.
-    """
-    targets: set[str] = set()
-    found = _handoffs(trajectory, match=False, targets=targets)
-    if not _warned and _renames(trajectory, targets):
-        if changed(found, _handoffs(trajectory, match=True)):
-            _warn_names()
-    return found
-
-
-def _renames(trajectory: Trajectory, targets: set[str]) -> bool:
-    """Whether matching names would rename any of ``targets``, as ``_handoffs`` does."""
-    if not targets:
-        return False
-    speakers = {s.agent for s in trajectory.steps if s.role == "assistant" and s.agent}
-    keys = Counter(_name_key(name) for name in speakers)
-    return any(t not in speakers and keys[_name_key(t)] == 1 for t in targets)
+    return _handoffs(trajectory, match=True if match_names is None else bool(match_names))
 
 
 def _name_key(name: str) -> str:
     return _NOT_NAME.sub("_", name).lower()
 
 
-def _handoffs(
-    trajectory: Trajectory, *, match: bool, targets: set[str] | None = None
-) -> list[Handoff]:
-    """Handoffs as read with or without matching names, and the explicit targets seen."""
+def _handoffs(trajectory: Trajectory, *, match: bool) -> list[Handoff]:
+    """Handoffs as read with or without matching names."""
     names: dict[str, set[str]] = {}
     if match:
         for step in trajectory.steps:
@@ -122,8 +89,6 @@ def _handoffs(
         target = step.metadata.get("handoff_to") if step.metadata else None
         for call in step.tool_calls:
             target = handoff_target(call) or target
-        if targets is not None and isinstance(target, str) and target:
-            targets.add(target)
         if match and isinstance(target, str) and target:
             speakers = names.get(_name_key(target), set())
             # an exact name stays, and only one agent may match, no guessing
@@ -135,21 +100,6 @@ def _handoffs(
     return out
 
 
-def _warn_names() -> None:
-    global _warned
-    if _warned:
-        return
-    _warned = True
-    warnings.warn(
-        "handoffs kept a handoff tool's target as the tool names it, as 0.4 does, though an "
-        "agent by that name with spaces or capitals speaks in the run, so the handoff counts "
-        "twice and adds an agent that doesn't exist. Pass match_names=True to read it as that "
-        "agent, which becomes the default in 0.5, or match_names=False to keep this",
-        FutureWarning,
-        stacklevel=3,
-    )
-
-
 @dataclass
 class HandoffGraph:
     """Agents as nodes and handoffs as counted edges."""
@@ -159,14 +109,10 @@ class HandoffGraph:
     order: list[str] = field(default_factory=list)
 
     @classmethod
-    def of(cls, trajectory: Trajectory, *, match_names: bool | None = None) -> HandoffGraph:
+    def of(cls, trajectory: Trajectory, *, match_names: bool | None = True) -> HandoffGraph:
         """The graph of ``trajectory``, with ``match_names`` as in :func:`handoffs`."""
-        return cls._build(trajectory, handoffs(trajectory, match_names=match_names))
-
-    @classmethod
-    def _build(cls, trajectory: Trajectory, found: list[Handoff]) -> HandoffGraph:
         graph = cls()
-        for h in found:
+        for h in handoffs(trajectory, match_names=match_names):
             graph.edges[(h.source, h.target)] += 1
         for step in trajectory.steps:
             if step.role == "assistant" and step.agent:

@@ -22,7 +22,7 @@ Passing a list as `judge=` does the same, and so does repeating `-j` on the comm
 | `unanimous` | met only if everyone says so | lowest level |
 
 `confidence` on each result is the share of jurors that agreed with the outcome.
-Jurors that failed are left out of the vote, and with any of the options below, or `panels="full"`, the reason says how many failed. Each juror trims the response to its own context window. A grader that scores the whole rubric at once, like `Holistic`, has nothing to vote on, so a jury with one refuses to grade a rubric.
+Jurors that failed are left out of the vote, and the reason says how many failed. Each juror trims the response to its own context window. A grader that scores the whole rubric at once, like `Holistic`, has nothing to vote on, so a jury with one refuses to grade a rubric.
 
 A vote between the one juror that answered isn't much of a vote. Three settings make a jury stricter about that.
 
@@ -51,7 +51,7 @@ Unsure means a confidence below the threshold, so the early stages should be one
 
 ### Answers with no confidence
 
-An answer that comes with no confidence stands where it was given. That is why a plain chat judge in front only passes on what it failed, and `panels="full"` doesn't change it. `Logprob` gives no confidence on scaled criteria, or when the server sends no token probabilities, so a stage can go quiet without you noticing. The `tessera` logger warns once per cascade the first time such an answer stands before the last stage, and `tessera grade --panel cascade` says so on stderr when its early stages are plain chat judges.
+An answer that comes with no confidence stands where it was given. That is why a plain chat judge in front only passes on what it failed, on agent runs as well as plain responses. `Logprob` gives no confidence on scaled criteria, or when the server sends no token probabilities, so a stage can go quiet without you noticing. The `tessera` logger warns once per cascade the first time such an answer stands before the last stage, and `tessera grade --panel cascade` says so on stderr when its early stages are plain chat judges.
 
 `escalate_unscored=True` sends those answers on, like unsure ones. It isn't the default, because a stage that never reports a confidence would then pass every criterion on.
 
@@ -98,20 +98,24 @@ The others' reasons are cut short to keep prompts small.
 
 ## Agent runs and other prompts
 
-Grading an agent run, labelling steps, pairwise comparisons, blame, grounding and MQM all build their own prompts instead of asking about a criterion against a response. Up to 0.4.0 a panel answered those with less than the whole panel. A debate asked only its first debater, a cascade escalated only the answers that failed, and a jury voted without its method or a confidence.
+Grading an agent run, labelling steps, pairwise comparisons, blame, grounding and MQM all build their own prompts instead of asking about a criterion against a response. A panel answers those as the whole panel.
 
 ```python
 from tessera.agents import TrajectoryGrader
 
-jury = Jury(jurors, panels="full")
+jury = Jury(jurors)
 result = await TrajectoryGrader(jury).grade(rubric, run)
 ```
 
-With `panels="full"` the windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts, like pairwise picks and blame, go to every juror or debater and are put to a vote, and a tie between jurors comes out the same whatever order they are in. `TESSERA_PANELS=full` turns this on for every panel.
+The windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts, like pairwise picks and blame, go to every juror or debater and are put to a vote, and a tie between jurors comes out the same whatever order they are in.
 
-A cascade stage escalates an agent run window only when it reports a confidence for it. A jury in full mode does, while a `Logprob` stage reads token probabilities only for a plain response, so in front of agent runs put a jury first, or expect only failed answers to move on.
+A cascade stage escalates an agent run window only when it reports a confidence for it. A jury does, while a `Logprob` stage reads token probabilities only for a plain response, so in front of agent runs put a jury first, or expect only failed answers to move on.
 
-The old way is still the default in 0.4, with a `FutureWarning` the first time a panel answers that way, and `panels="full"` becomes the default in 0.5. Pass `panels="legacy"` to keep the old answers without the warning.
+`panels="legacy"` keeps the answers 0.4 gave, from less than the whole panel. A debate asks only its first debater, a cascade escalates only the answers that failed, and a jury votes without its method or a confidence, takes its first juror's pairwise pick and breaks a tie by juror order. The reason a legacy jury or debate gives doesn't say how many members failed, unless a jury has one of the options above. `TESSERA_PANELS=legacy` does the same for every panel not given a mode, and `panels="full"` on a panel wins over it.
+
+```python
+jury = Jury(jurors, panels="legacy")
+```
 
 ## Pairwise and ratings
 
@@ -228,7 +232,7 @@ The bound rests on a few things.
 - Splitting `delta` over the stages is a union bound. It is exact for the first stage. A later stage is tested on the criteria that reached it, which depends on thresholds picked from the same labels, and like the paper tessera treats those as a fresh sample. In simulations where the hard criteria were hard for both stages, the bound still held.
 - Points of the grid that no answer reaches are skipped rather than counted as failures, which the paper doesn't do. It can only make the bound a little optimistic, and only when the top of the grid is barely reached.
 - Calibrate again when the rubric, the prompts or a model changes. A `Batched` stage sees a different prompt when it judges a few criteria inside the cascade than when it grades the whole rubric, so stages that ask about one criterion at a time calibrate best.
-- The thresholds are fitted on plain responses. With `panels="full"` the windows of an agent run escalate the same way, but the bound doesn't carry over to them.
+- The thresholds are fitted on plain responses. The windows of an agent run escalate the same way, but the bound doesn't carry over to them.
 
 ## How sure is the score
 

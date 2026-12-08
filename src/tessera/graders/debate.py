@@ -20,7 +20,7 @@ from tessera.criterion import Criterion
 from tessera.fence import Fence
 from tessera.graders.base import VERDICTS, Grader
 from tessera.graders.jury import Method, _winner, pool
-from tessera.graders.panels import PanelMode, explicit, panel_mode, warn_legacy
+from tessera.graders.panels import PanelMode, panel_mode
 from tessera.graders.per_criterion import PerCriterion
 from tessera.judges import Completion, Judge, Message
 from tessera.parsing import ParsedScore, ParsedVerdict, parse_score, parse_verdict
@@ -67,11 +67,11 @@ class Debate(Grader):
     there is no next round once everyone gives the same answer, which on most rubrics
     is most criteria.
 
-    ``panels`` decides how the debate answers prompts made elsewhere. With ``"full"``
-    the windows of an agent run are debated like any criterion, and other prompts,
-    pairwise picks or blame say, go to every debater and the answers are put to a
-    vote. Up to 0.4.0 only the first debater answered those, which is still what
-    happens in legacy mode, see :mod:`tessera.graders.panels`.
+    ``panels`` decides how the debate answers prompts made elsewhere. By default,
+    ``"full"``, the windows of an agent run are debated like any criterion, and other
+    prompts, pairwise picks or blame say, go to every debater and the answers are put
+    to a vote. With ``"legacy"`` only the first debater answers those, as in 0.4, see
+    :mod:`tessera.graders.panels`.
 
     ``fence`` goes on the debaters built here from judges and specs, and debaters
     passed in as graders have to use the same one.
@@ -99,7 +99,6 @@ class Debate(Grader):
             for d in debaters
         ]
         self.panels: PanelMode = panel_mode(panels)
-        self._chose_panels = explicit(panels)
         self.rounds = rounds
         self.stop_early = stop_early
         self.method: Method = method
@@ -210,9 +209,11 @@ class Debate(Grader):
     async def judge_messages(
         self, criterion: Criterion, messages: list[Message]
     ) -> CriterionResult:
-        """With ``panels="full"`` the criterion is debated over ``messages``."""
+        """The criterion is debated over ``messages``.
+
+        With ``panels="legacy"`` only the first debater answers, as in 0.4.
+        """
         if self.panels == "legacy":
-            self._warn()
             return await super().judge_messages(criterion, messages)
         votes = list(
             await asyncio.gather(*(d.judge_messages(criterion, messages) for d in self.debaters))
@@ -255,12 +256,11 @@ class Debate(Grader):
         repair: str,
         max_tokens: int | None = None,
     ) -> tuple[T | None, Completion | None, int, str]:
-        """With ``panels="full"`` every debater answers and the answers go to a vote.
+        """Every debater answers and the answers go to a vote.
 
-        In legacy mode only the first debater answers, as up to 0.4.0.
+        With ``panels="legacy"`` only the first debater answers, as in 0.4.
         """
         if self.panels == "legacy":
-            self._warn()
             return await super().ask(messages, parse, repair, max_tokens)
         answers = await asyncio.gather(
             *(d.ask(messages, parse, repair, max_tokens) for d in self.debaters)
@@ -271,9 +271,3 @@ class Debate(Grader):
             return None, answers[-1][1], calls, answers[-1][3]
         value, completion = _winner(parsed, full=True)
         return value, completion, calls, ""
-
-    def _warn(self) -> None:
-        if not self._chose_panels:
-            warn_legacy(
-                "Debate", "asks only its first debater about agent runs, pairwise picks and blame"
-            )

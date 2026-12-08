@@ -18,7 +18,6 @@ steps one at a time, the mix the paper found best at naming the exact step.
 from __future__ import annotations
 
 import re
-import warnings
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -92,7 +91,6 @@ _HALF = re.compile(
 _REASON = re.compile(r"\breason\b[\"'*\s]*[:=]\s*([^\n]+)", re.IGNORECASE)
 # the smallest room for transcript text worth asking about
 _MIN_ROOM = 64
-_warned = False
 
 
 @dataclass(frozen=True)
@@ -140,15 +138,14 @@ class Blamer:
     ``failure`` describes what went wrong, and ``expected`` what the right outcome
     would have been. Either helps the judge a lot, small ones especially.
 
-    ``bounded=True`` keeps every prompt inside the judge's context window, for every
-    method. A run too long to show whole, even with every step cut short, is first
-    split into windows that are asked in order whether they hold the mistake, and
-    the search runs inside the first one that does. A step too big to show even on
-    its own, like a tool call with a long argument, is cut down the middle, and when
-    the task, failure and expected text leave too little room to show any of the
-    run a ``ValueError`` is raised. ``None``, the default in 0.4, sends a prompt too
-    big as before, with a ``FutureWarning`` the first time, and ``False`` does the
-    same without the warning. ``True`` becomes the default in 0.5.
+    ``bounded``, on by default, keeps every prompt inside the judge's context window,
+    for every method. A run too long to show whole, even with every step cut short,
+    is first split into windows that are asked in order whether they hold the
+    mistake, and the search runs inside the first one that does. A step too big to
+    show even on its own, like a tool call with a long argument, is cut down the
+    middle, and when the task, failure and expected text leave too little room to
+    show any of the run a ``ValueError`` is raised. ``bounded=False`` sends a prompt
+    too big as it is, as 0.4 did. ``None`` is the same as ``True``.
     """
 
     def __init__(
@@ -156,11 +153,11 @@ class Blamer:
         grader: Grader | Judge | str,
         *,
         max_step_tokens: int = 250,
-        bounded: bool | None = None,
+        bounded: bool | None = True,
     ) -> None:
         self.grader = grader if isinstance(grader, Grader) else PerCriterion(grader)
         self.max_step_tokens = max_step_tokens
-        self.bounded = bounded
+        self.bounded = True if bounded is None else bool(bounded)
 
     def _context(self, trajectory: Trajectory, failure: str | None, expected: str | None) -> str:
         parts = []
@@ -253,16 +250,14 @@ class Blamer:
         self, user: str, parse: Callable[[str], T | None], repair: str, count: _Count
     ) -> tuple[T | None, Completion | None]:
         messages = self._messages(user)
-        if self.bounded is not False:
+        if self.bounded:
             size = estimate_messages(messages)
             limit = self.grader.budget().prompt_tokens
-            if size > limit and self.bounded:
+            if size > limit:
                 raise ValueError(
                     f"the judge's context window ({self.grader.context_window}) is too small "
                     f"for a blame prompt of {size} tokens, the budget is {limit}"
                 )
-            if size > limit:
-                _warn_size()
         parsed, completion, used, _ = await self.grader.ask(messages, parse, repair)
         count.calls += used
         count.asked += 1
@@ -590,21 +585,6 @@ def _share(costs: list[int], room: int) -> int:
     return ordered[-1]
 
 
-def _warn_size() -> None:
-    global _warned
-    if _warned:
-        return
-    _warned = True
-    warnings.warn(
-        "Blamer sent a prompt too big for the judge's context window, as 0.4 does. Pass "
-        "bounded=True to keep every prompt inside the window, which narrows a long run down "
-        "to the part that holds the mistake first and cuts a step too big to show, and "
-        "becomes the default in 0.5, or bounded=False to keep this without the warning",
-        FutureWarning,
-        stacklevel=4,
-    )
-
-
 def _parse_half(reply: str) -> tuple[int, str] | None:
     found = _HALF.findall(reply)
     if not found:
@@ -631,7 +611,7 @@ async def blame(
     method: Method = "auto",
     failure: str | None = None,
     expected: str | None = None,
-    bounded: bool | None = None,
+    bounded: bool | None = True,
     top_k: int = 1,
 ) -> Blame:
     """Shortcut for ``Blamer(judge, bounded=bounded).blame(...)``."""

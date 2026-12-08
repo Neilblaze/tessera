@@ -1,3 +1,6 @@
+import contextlib
+import hashlib
+import json
 import random
 import warnings
 
@@ -111,9 +114,12 @@ def test_by_agent_keeps_its_tool_results():
 # handoff tools named the way the agents sdk names them
 
 
-@pytest.fixture
-def fresh_warning(monkeypatch):
-    monkeypatch.setattr(multi, "_warned", False)
+@contextlib.contextmanager
+def quiet():
+    """Fails on any warning, since no setting of ``match_names`` gives one."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        yield
 
 
 def sdk_run(*speakers):
@@ -129,46 +135,48 @@ def sdk_run(*speakers):
 
 def test_matching_names_counts_the_handoff_once():
     run = sdk_run("Billing Agent")
-    found = handoffs(run, match_names=True)
-    assert [(h.source, h.target, h.explicit) for h in found] == [
-        ("Triage Agent", "Billing Agent", True)
-    ]
-    graph = HandoffGraph.of(run, match_names=True)
-    assert graph.agents == ["Triage Agent", "Billing Agent"]
-    assert swarm_stats(run, match_names=True).handoffs == 1
+    for options in ({}, {"match_names": None}, {"match_names": True}):
+        found = handoffs(run, **options)
+        assert [(h.source, h.target, h.explicit) for h in found] == [
+            ("Triage Agent", "Billing Agent", True)
+        ]
+        graph = HandoffGraph.of(run, **options)
+        assert graph.agents == ["Triage Agent", "Billing Agent"]
+        assert swarm_stats(run, **options).handoffs == 1
 
 
-def test_by_default_the_tool_name_stays_with_one_warning(fresh_warning):
+def test_match_names_false_keeps_the_tool_name():
     run = sdk_run("Billing Agent")
-    with pytest.warns(FutureWarning, match="match_names=True") as caught:
-        found = handoffs(run)
-        assert swarm_stats(run).handoffs == 2
-    assert len([w for w in caught if w.category is FutureWarning]) == 1
+    with quiet():
+        found = handoffs(run, match_names=False)
+        # the handoff counts twice and adds an agent, as 0.4 did
+        assert swarm_stats(run, match_names=False).handoffs == 2
+        assert "billing_agent" in HandoffGraph.of(run, match_names=False).agents
     assert [(h.target, h.explicit) for h in found] == [
         ("billing_agent", True),
         ("Billing Agent", False),
     ]
-    assert "billing_agent" in HandoffGraph.of(run).agents
 
 
-def test_no_warning_when_matching_changes_nothing(fresh_warning):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        run = Trajectory(
-            steps=[
-                say("triage", calls=[ToolCall(name="transfer_to_billing", id="h1")]),
-                say("billing", "Let me check."),
-            ]
-        )
+def test_no_setting_warns():
+    run = Trajectory(
+        steps=[
+            say("triage", calls=[ToolCall(name="transfer_to_billing", id="h1")]),
+            say("billing", "Let me check."),
+        ]
+    )
+    with quiet():
         assert len(handoffs(run)) == 1
         assert handoffs(run, match_names=False) == handoffs(run, match_names=True)
-        handoffs(sdk_run("Billing Agent"), match_names=False)
-        swarm_stats(sdk_run("Billing Agent"), match_names=True)
+        for options in ({}, {"match_names": None}, {"match_names": False}):
+            handoffs(sdk_run("Billing Agent"), **options)
+            HandoffGraph.of(sdk_run("Billing Agent"), **options)
+            swarm_stats(sdk_run("Billing Agent"), **options)
 
 
 def test_two_agents_with_the_same_key_keep_the_raw_target():
     run = sdk_run("Billing Agent", "billing-agent")
-    targets = [h.target for h in handoffs(run, match_names=True)]
+    targets = [h.target for h in handoffs(run)]
     assert targets[0] == "billing_agent"
 
 
@@ -184,7 +192,9 @@ def test_generic_handoff_arguments_are_matched_too():
             say("Billing Agent", "Let me check."),
         ]
     )
-    assert [h.target for h in handoffs(run, match_names=True)] == ["Billing Agent"]
+    assert [h.target for h in handoffs(run)] == ["Billing Agent"]
+    unmatched = handoffs(run, match_names=False)
+    assert [h.target for h in unmatched] == ["billing agent", "Billing Agent"]
 
 
 @pytest.fixture
@@ -201,32 +211,13 @@ def reads(monkeypatch):
     return found
 
 
-def test_the_default_reads_the_run_once_when_matching_cannot_rename(fresh_warning, reads):
-    exact = Trajectory(
-        steps=[
-            say("triage", calls=[ToolCall(name="transfer_to_billing", id="h1")]),
-            say("billing", "Let me check."),
-        ]
-    )
-    speakers = Trajectory(steps=[say("Triage Agent", "hi"), say("Billing Agent", "hello")])
-    # billing_agent matches two speakers, so it stays as it is
-    two = sdk_run("Billing Agent", "billing-agent")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        for run in (exact, speakers, two):
-            reads.clear()
-            assert handoffs(run) == handoffs(run, match_names=False)
-            assert reads == [False, False]
-            HandoffGraph.of(run)
-    # a target matching could rename takes the second read, and the warning
-    reads.clear()
-    with pytest.warns(FutureWarning):
-        handoffs(sdk_run("Billing Agent"))
-    assert reads == [False, True]
-    # once warned there is nothing left to say, so no second read
-    reads.clear()
-    handoffs(sdk_run("Billing Agent"))
-    assert reads == [False]
+def test_each_setting_reads_the_run_once(reads):
+    run = sdk_run("Billing Agent")
+    handoffs(run)
+    handoffs(run, match_names=None)
+    handoffs(run, match_names=False)
+    HandoffGraph.of(run)
+    assert reads == [True, True, False, True]
 
 
 def random_handoff_run(rng) -> Trajectory:
@@ -254,17 +245,51 @@ def random_handoff_run(rng) -> Trajectory:
     return Trajectory(steps=steps)
 
 
-def test_the_default_gives_what_reading_both_ways_did(monkeypatch):
+def test_each_setting_reads_one_way():
     rng = random.Random("handoffs")
-    for _ in range(400):
-        run = random_handoff_run(rng)
-        plain = multi._handoffs(run, match=False)
-        changes = plain != multi._handoffs(run, match=True)
-        monkeypatch.setattr(multi, "_warned", False)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            assert handoffs(run) == plain
-        assert bool([w for w in caught if w.category is FutureWarning]) == changes
+    with quiet():
+        for _ in range(400):
+            run = random_handoff_run(rng)
+            matched = multi._handoffs(run, match=True)
+            assert handoffs(run) == handoffs(run, match_names=None) == matched
+            assert handoffs(run, match_names=False) == multi._handoffs(run, match=False)
+
+
+def reading(run, **options):
+    """What the handoff tools say about ``run``."""
+    graph = HandoffGraph.of(run, **options)
+    return [
+        [[h.source, h.target, h.step, h.explicit] for h in handoffs(run, **options)],
+        sorted([str(source), target, n] for (source, target), n in graph.edges.items()),
+        graph.agents,
+        swarm_stats(run, roster=["Billing Agent", "fraud"], **options).to_dict(),
+    ]
+
+
+def readings(**options) -> str:
+    """A digest of the readings of 400 random runs."""
+    rng = random.Random("handoffs-0.4.2")
+    found = [reading(random_handoff_run(rng), **options) for _ in range(400)]
+    # python 3.12 adds floats up a little differently, so round them
+    text = json.dumps(found, sort_keys=True)
+    rounded = json.loads(text, parse_float=lambda x: round(float(x), 9))
+    return hashlib.sha256(json.dumps(rounded, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# what tessera 0.4.2 read with match_names left out, and with match_names=True
+UNMATCHED_042 = "9c594f26fccdb781"
+MATCHED_042 = "8cc8333080d71976"
+
+
+def test_match_names_false_reads_as_0_4_2_did():
+    with quiet():
+        assert readings(match_names=False) == UNMATCHED_042
+
+
+def test_the_default_reads_as_matching_did_in_0_4_2():
+    with quiet():
+        assert readings() == readings(match_names=None) == MATCHED_042
+    assert MATCHED_042 != UNMATCHED_042
 
 
 # ---------------------------------------------------------------------------

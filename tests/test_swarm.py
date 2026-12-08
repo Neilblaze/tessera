@@ -9,7 +9,6 @@ from tessera.agents import (
     ToolCall,
     Trajectory,
     from_any,
-    multi,
     share_of_work,
     summarize,
     swarm_stats,
@@ -32,7 +31,7 @@ def test_example_run():
     assert stats.duplicates == 0
     assert stats.balance < 1
     # its handoff tools name the agents exactly, so matching changes nothing
-    assert swarm_stats(from_any(data), match_names=True) == swarm_stats(from_any(data))
+    assert swarm_stats(from_any(data), match_names=False) == swarm_stats(from_any(data))
 
 
 def test_duplicates_errors_and_tokens():
@@ -107,18 +106,19 @@ def handed_on(*speakers):
     return Trajectory(steps=steps)
 
 
-def test_swarm_stats_warns_only_when_the_count_would_change(monkeypatch):
-    # support speaks before billing, so matching renames the target but counts the same
-    later = handed_on("Support", "Billing Agent")
-    monkeypatch.setattr(multi, "_warned", False)
+def test_swarm_stats_matches_names_by_default():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        # support speaks before billing, so matching renames the target but counts the same
+        later = handed_on("Support", "Billing Agent")
         found = swarm_stats(later)
-    assert found == swarm_stats(later, match_names=True) == swarm_stats(later, match_names=False)
-    assert found.handoffs == 3
-    # billing speaks straight after, so 0.4 counts the handoff twice
-    at_once = handed_on("Billing Agent")
-    with pytest.warns(FutureWarning, match="match_names=True"):
+        assert (
+            found == swarm_stats(later, match_names=None) == swarm_stats(later, match_names=False)
+        )
+        assert found.handoffs == 3
+        # billing speaks straight after, so match_names=False counts it twice, as 0.4 did
+        at_once = handed_on("Billing Agent")
         found = swarm_stats(at_once)
-    assert found == swarm_stats(at_once, match_names=False)
-    assert (found.handoffs, swarm_stats(at_once, match_names=True).handoffs) == (2, 1)
+        assert found == swarm_stats(at_once, match_names=None)
+        assert found == swarm_stats(at_once, match_names=True)
+        assert (found.handoffs, swarm_stats(at_once, match_names=False).handoffs) == (1, 2)

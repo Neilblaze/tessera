@@ -46,6 +46,7 @@ nav:
       - Grading agent runs: agents.md
       - Multi agent runs: multi-agent.md
   - More than one judge: panels.md
+  - Upgrading to 0.5: upgrading.md
   - Reference: reference.md
 
 markdown_extensions:

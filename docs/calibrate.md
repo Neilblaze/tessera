@@ -23,7 +23,7 @@ A row needs `labels`, a `score` or both, and an id of its own. A label naming a 
 tessera calibrate rubric.yaml -i labelled.jsonl -j ollama:qwen3:4b -g logprob -o card.json
 ```
 
-`calibrate` takes the options `grade` takes for the grader, `-j`, `-g`, `--panel`, `--threshold`, `--tune`, `--fence`, `--tokens`, `--cache`, `--context-window` and the rest, so the card measures what `grade` will run. It grades the labelled rows, writes the card to `-o` and prints its numbers as markdown.
+`calibrate` takes the options `grade` takes for the grader, `-j`, `-g`, `--panel`, `--threshold`, `--tune`, `--fence`, `--tokens`, `--cache`, `--context-window` and the rest, so the card measures what `grade` will run. It grades the labelled rows, writes the card to `-o` and prints its numbers as markdown. It takes no `--spread`, so it measures one replica of a model, and a card made that way matches a `grade --spread` run of the same model, since a pool is compared as the model it pools, whichever servers it ran on.
 
 When the rows are already graded, `--results` reads them from a file `grade -o` wrote instead of grading again. Every labelled row needs a result there, and results for other ids are left out. A manifest next to the results has to name the same rubric, and it says what graded them. Without one, the card takes that from `-j` and `-g` when you give them, and otherwise leaves it out.
 

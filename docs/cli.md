@@ -99,7 +99,7 @@ The labelled file is a `grade -i` file whose rows also carry `labels`, a mapping
 | Status | When |
 | --- | --- |
 | `0` | it ran and every gate you asked for passed |
-| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than`, `--min-paired` or `--max-false-pass`, or `lint` found warnings, or notes with `--strict`, or `doctor --strict` flagged a criterion, or `merge -i` found ids no shard graded, or `export` or `grade --export` wrote no records |
+| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than`, `--min-paired` or `--max-false-pass`, or `lint` found warnings, or notes with `--strict`, or `doctor --strict` flagged a criterion, or `merge` with `-i` or `--otel` found ids no shard graded, or `export` or `grade --export` wrote no records |
 | `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
 
 Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.
@@ -120,7 +120,7 @@ tessera export graded.jsonl --to langfuse --no-reasons -o scores.jsonl
 
 ## Big runs on several machines or servers
 
-`--shard K/N` grades only the samples of `-i` or `--otel` whose id falls in shard K of N, counted from 1. The shard comes from a sha256 hash of the id taken modulo N, so it is the same on every machine and Python, and every sample is on exactly one of the N shards. A row without an id goes by its line number, which is then its id. It works with `--resume`, `--stream` and `--manifest`, and the manifest records it as `"shard": "2/4"`.
+`--shard K/N` grades only the samples of `-i` or `--otel` whose id falls in shard K of N, counted from 1. The shard comes from a sha256 hash of the id taken modulo N, so it is the same on every machine and Python, and every sample is on exactly one of the N shards. A row without an id goes by its line number, which is then its id. It works with `--resume`, `--stream` and `--manifest`, and the manifest records it as `"shard": "2/4"`. Each shard needs its own `-o`. `--resume` refuses an `-o` whose manifest records another shard, or a shard when this run has none, or none when it has one, and an `-o` with results for ids outside this run's shard.
 
 ```bash
 # on each of four machines, with K from 1 to 4
@@ -130,7 +130,7 @@ tessera grade rubric.yaml -i answers.jsonl -j vllm:Qwen/Qwen3-4B@http://localhos
 tessera merge graded-*.jsonl -i answers.jsonl -o graded.jsonl --manifest
 ```
 
-`merge` joins the shards' results into the file one run would have written, and prints the summary `grade` prints. With `-i` the results come in the input's order, and when ids of the input have no result, because a shard is missing or stopped early, it writes what it has, names them on stderr and exits with status 1. Without `-i` they come file by file. An id in two of the files, or one the input doesn't have, is refused with status 2, since such files aren't the shards of one run. `--manifest` writes one manifest for the joined run, next to `-o` unless given a path, from the manifest next to each shard, with each shard's options and timing in its `shards` list. It refuses shards graded with other rubrics, graders, judges, prompts or fences, or from different splits, so the merged scores mean one thing. How a shard got its replies, like its cache, server address or limits, may differ.
+`merge` joins the shards' results into the file one run would have written, and prints the summary `grade` prints. With `-i` the results come in the input's order, and when ids of the input have no result, because a shard is missing or stopped early, it writes what it has, names them on stderr and exits with status 1. For shards graded with `--otel`, `--otel FILE` takes the place of `-i` and does the same with the trace ids `grade --otel` gave each trace. Without either they come file by file. An id in two of the files, or one the input doesn't have, is refused with status 2, since such files aren't the shards of one run. `--manifest` writes one manifest for the joined run, next to `-o` unless given a path, from the manifest next to each shard, with each shard's options and timing in its `shards` list. It refuses shards graded with other rubrics, graders, judges, prompts or fences, or from different splits, so the merged scores mean one thing. How a shard got its replies, like its cache, server address or limits, may differ, and a `--spread` pool counts as the model it pools, so a shard graded over two servers merges with one graded over three, or with one graded by that model alone.
 
 `--spread` makes the `-j` judges replicas of one model on several servers, rather than a panel. Each call goes to the replica with the fewest calls in flight, taking turns when they are level, and a call that failed because its server couldn't be reached, stayed busy past the retries or had its circuit breaker open is tried once more on another replica. The judges have to be the same model with the same settings. `--max-in-flight` and `--circuit-breaker` work per server as ever, and the manifest lists each replica with the calls it took.
 
@@ -149,7 +149,7 @@ pool = JudgePool(
 )
 ```
 
-A pool goes by its first replica's name and context window. Its cache identity is the first replica's without the server address, so in a [cache](judges.md#caching) its replies are keyed as that model's at its provider's usual address, whichever replica gave them, and a pool shares replies with that judge and with pools of other servers. `tessera.shards.merge` and `merge_manifests` do what `merge` does, for files you already have.
+A pool goes by its first replica's name and context window. Its cache identity is the first replica's without the server address, so in a [cache](judges.md#caching) its replies are keyed as that model's at its provider's usual address, whichever replica gave them, and a pool shares replies with that judge and with pools of other servers. In the same way, `merge`, `doctor` and the judge cards of `grade --card` and `report --card` take a pool for its first replica without the server address, and leave out the calls each replica took. `tessera.shards.merge` and `merge_manifests` do what `merge` does, for files you already have.
 
 ## As an MCP server
 

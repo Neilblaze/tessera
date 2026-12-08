@@ -7,6 +7,7 @@ import random
 import re
 import statistics
 
+import httpx
 import pytest
 
 from tessera import (
@@ -27,11 +28,15 @@ from tessera.cards import (
     BinaryAgreement,
     JudgeCard,
     ScaledAgreement,
+    _compared,
     calibrate,
+    describe,
     make_card,
 )
 from tessera.cli import main
+from tessera.doctor import diagnose
 from tessera.errors import TesseraError
+from tessera.judges import JudgePool, OpenAICompatible, from_spec
 from tessera.judges.systemone import Answers
 from tessera.labels import load_labelled, read_labels
 from tessera.metrics import PlattScaler, ppi_mean
@@ -963,3 +968,87 @@ def test_check_rubric_raises_a_tessera_error():
     card.check_rubric(Rubric.from_yaml(RUBRIC))
     with pytest.raises(TesseraError, match="x.json was made for another rubric"):
         card.check_rubric(Rubric(["Something else"]), name="x.json")
+
+
+# judge pools
+
+
+def at(model, *hosts):
+    return [f"vllm:{model}@http://{host}:8000/v1" for host in hosts]
+
+
+def on(model, *hosts):
+    return [a for spec in at(model, *hosts) for a in ("-j", spec)]
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Judges at the address their spec names, answering as fake does, over http."""
+
+    def respond(request):
+        sent = json.loads(request.content)
+        reply = {"choices": [{"message": {"content": fake(sent["messages"])}}], "model": "m"}
+        return httpx.Response(200, json=reply)
+
+    def make(spec):
+        model, _, url = spec.partition(":")[2].partition("@")
+        return OpenAICompatible(model, base_url=url, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr("tessera.cli.from_spec", make)
+
+
+def test_a_pool_compares_as_the_model_it_pools():
+    one = PerCriterion(from_spec(at("Qwen/Qwen3-4B", "gpu1")[0]))
+    two = PerCriterion(JudgePool(at("Qwen/Qwen3-4B", "gpu1", "gpu2")))
+    three = PerCriterion(JudgePool(at("Qwen/Qwen3-4B", "gpu3", "gpu4", "gpu5")))
+    other = PerCriterion(JudgePool(at("Qwen/Qwen3-8B", "gpu1", "gpu2")))
+    two.judge.calls = [3, 9]
+    found = [describe(g) for g in (one, two, three, other)]
+    judges = [_compared(d["judges"]) for d in found]
+    assert judges[0] == judges[1] == judges[2] != judges[3]
+    graders = [_compared(d["grader"]) for d in found]
+    assert graders[0] == graders[1] == graders[2] != graders[3]
+    assert graders[0]["judge"] == {"type": "OpenAICompatible", "name": "Qwen/Qwen3-4B"}
+
+
+def test_a_card_holds_for_a_spread_run_of_its_model(tmp_path, files, servers, capsys):
+    _, rubric, labelled = files
+    card = tmp_path / "card.json"
+    assert run("calibrate", rubric, "-i", labelled, *on("qwen3-4b", "gpu1"), "-o", card)[0] == 0
+    capsys.readouterr()
+    for n, hosts in enumerate((("gpu1", "gpu2"), ("gpu3", "gpu4", "gpu5"))):
+        graded = tmp_path / f"spread{n}.jsonl"
+        pool = (*on("qwen3-4b", *hosts), "--spread", "--card", card)
+        code, _ = run("grade", rubric, "-i", labelled, *pool, "-o", graded, "--manifest")
+        assert code == 0
+        assert "measured" not in capsys.readouterr().err
+        code, _ = run("report", graded, "--card", card)
+        assert code == 0
+        assert "measured" not in capsys.readouterr().err
+    # another model, pooled or not, still gets the note
+    other = (*on("qwen3-8b", "gpu1", "gpu2"), "--spread")
+    code, _ = run("grade", rubric, "-r", "paris=0.9", *other, "--card", card)
+    assert code == 0
+    assert "measured judge qwen3-4b and this run uses qwen3-8b" in capsys.readouterr().err
+
+
+def test_doctor_takes_spread_runs_for_one_judge(tmp_path, files, servers):
+    _, rubric, labelled = files
+    found = []
+    for name, judges in (
+        ("two", (*on("qwen3-4b", "gpu1", "gpu2"), "--spread")),
+        ("three", (*on("qwen3-4b", "gpu3", "gpu4", "gpu5"), "--spread")),
+        ("alone", on("qwen3-4b", "gpu9")),
+    ):
+        graded = tmp_path / f"{name}.jsonl"
+        assert run("grade", rubric, "-i", labelled, *judges, "-o", graded, "--manifest")[0] == 0
+        found.append(graded)
+    note = "graded with different graders or judges"
+    loaded = Rubric.load(rubric)
+    assert not any(note in n for n in diagnose(loaded, found).notes)
+    code, out = run("doctor", rubric, *found)
+    assert code == 0 and note not in out
+    other = tmp_path / "other.jsonl"
+    pool = (*on("qwen3-8b", "gpu1", "gpu2"), "--spread")
+    assert run("grade", rubric, "-i", labelled, *pool, "-o", other, "--manifest")[0] == 0
+    assert any(note in n for n in diagnose(loaded, [*found, other]).notes)

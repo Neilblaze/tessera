@@ -27,6 +27,8 @@ JudgeLike = Judge | str | list[Judge | str] | tuple[Judge | str, ...]
 _MARKS = {Verdict.MET: "met", Verdict.UNMET: "unmet", Verdict.NA: "n/a", Verdict.ERROR: "error"}
 # what Decision takes of the options a chat grader takes
 _DECISION_OPTIONS = ("concurrency", "context_window", "fit", "on_error", "calibrator")
+# what a jury takes of them as well, as tessera grade gives its panel
+_PANEL_OPTIONS = ("concurrency", "on_error")
 
 
 def load_rubric(rubric: RubricLike) -> Rubric:
@@ -48,8 +50,9 @@ def make_grader(
 
     ``grader`` is a grader to use as it is, or the name of one as ``tessera grade -g``
     takes it, ``per-criterion`` by default, made around ``judge`` with ``options``.
-    A list of judges vote as a :class:`~tessera.Jury`, and a decision model gets the
-    :class:`~tessera.Decision` grader.
+    A list of judges vote as a :class:`~tessera.Jury`, which takes ``on_error`` and
+    ``concurrency`` as well, and a decision model gets the :class:`~tessera.Decision`
+    grader.
     """
     if isinstance(grader, Grader):
         if judge is not None or options:
@@ -67,7 +70,9 @@ def make_grader(
     if isinstance(judge, (list, tuple)):
         from tessera.graders.jury import Jury
 
-        return Jury([_one(j, GRADERS[name], options) for j in judge])
+        # the jury's own on_error says how a criterion every juror failed on counts
+        panel = {k: v for k, v in options.items() if k in _PANEL_OPTIONS}
+        return Jury([_one(j, GRADERS[name], options) for j in judge], **panel)
     return _one(judge, GRADERS[name], options)
 
 

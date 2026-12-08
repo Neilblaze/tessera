@@ -357,12 +357,20 @@ def build_parser() -> argparse.ArgumentParser:
     merged.add_argument(
         "-o", "--output", type=Path, required=True, help="write the joined results here"
     )
-    merged.add_argument(
+    source = merged.add_mutually_exclusive_group()
+    source.add_argument(
         "-i",
         "--input",
         type=Path,
         help="the input the shards graded, to write the results in its order and say which "
         "ids have none",
+    )
+    source.add_argument(
+        "--otel",
+        type=Path,
+        metavar="FILE",
+        help="the trace file the shards graded with grade --otel, in place of -i, to write "
+        "the results in its order of traces and say which trace ids have none",
     )
     merged.add_argument(
         "--manifest",
@@ -895,6 +903,15 @@ def _resuming(
                 f"and this run uses {grader.fence}. Pass --fence {fenced} to match, grade into "
                 "a new file, or drop --resume to start over"
             )
+        # a manifest says shard only when there was one
+        graded_as, shard = found.get("shard"), getattr(args, "shard", None)
+        if _shard_key(graded_as) != _shard_key(shard):
+            graded = "without --shard" if _shard_key(graded_as) is None else f"as shard {graded_as}"
+            this = f"is shard {shard}" if shard else "has no --shard"
+            raise TesseraError(
+                f"the results in {args.output} were graded {graded}, says {kept}, and this run "
+                f"{this}. Grade each shard into its own file, or drop --resume to start over"
+            )
         prompts = found.get("prompts")
         if prompts and not manifest.same_prompts(
             prompts, manifest.prompts_fingerprint(fence=grader.fence)
@@ -922,13 +939,51 @@ def _resuming(
                 f"may come out differently. Set TESSERA_PANELS={was} to match",
                 file=sys.stderr,
             )
-    else:
+    if getattr(args, "shard", None):
+        # catches another shard's results when there is no manifest to say so
+        stray = _outside_shard(args)
+        if stray is not None:
+            raise TesseraError(
+                f"{args.output} holds a result for {stray!r}, which is not in shard "
+                f"{args.shard}, so it was graded as another shard or without --shard. Grade "
+                "each shard into its own file, or drop --resume to start over"
+            )
+    if not kept.exists():
         print(
             f"tessera: no manifest next to {args.output} to check its rubric against, "
             "resuming on the ids alone",
             file=sys.stderr,
         )
     return True
+
+
+def _shard_key(value: Any) -> tuple[int, int] | str | None:
+    """A shard as a manifest or --shard writes it, so 2/4 and 2/4 with spaces match."""
+    if value is None or value == "":
+        return None
+    from tessera.shards import parse_shard
+
+    try:
+        return parse_shard(str(value))
+    except ValueError:
+        # a manifest edited by hand can hold anything there
+        return str(value)
+
+
+def _outside_shard(args: argparse.Namespace) -> str | None:
+    """The first id in -o that isn't in this run's --shard, None when every one is."""
+    with args.output.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (json.JSONDecodeError, RecursionError):
+                # a line cut short, which resuming deals with
+                continue
+            if isinstance(row, dict) and "id" in row and not _in_shard(args, str(row["id"])):
+                return str(row["id"])
+    return None
 
 
 def _panels_used(found: dict[str, Any]) -> str | None:
@@ -1593,10 +1648,18 @@ def run_presets(args: argparse.Namespace, out: TextIO) -> int:
 
 
 def run_merge(args: argparse.Namespace, out: TextIO) -> int:
-    """Join the results of a run's shards, in input order with -i."""
+    """Join the results of a run's shards, in input order with -i or --otel."""
     from tessera import shards
 
-    order = list(_input_ids(args.input)) if args.input else None
+    order: list[str] | None = None
+    source = args.input or args.otel
+    if args.input:
+        order = list(_input_ids(args.input))
+    elif args.otel:
+        from tessera.agents.otel import trace_samples
+
+        # the ids grade --otel gave each trace
+        order = [s.id for s in trace_samples(str(args.otel))]
     merged = shards.merge(args.results, order=order)
     built = record = None
     if args.manifest is not None:
@@ -1618,7 +1681,7 @@ def run_merge(args: argparse.Namespace, out: TextIO) -> int:
         shown = ", ".join(repr(i) for i in merged.missing[:10])
         more = f" and {len(merged.missing) - 10} more" if len(merged.missing) > 10 else ""
         print(
-            f"tessera: {len(merged.missing)} ids in {args.input} have no result in these "
+            f"tessera: {len(merged.missing)} ids in {source} have no result in these "
             f"shards, {shown}{more}",
             file=sys.stderr,
         )

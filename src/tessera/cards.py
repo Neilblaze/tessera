@@ -393,7 +393,10 @@ def _plain(value: Any, drop: frozenset[str] = frozenset({"cache"})) -> Any:
 
 
 def _compared(value: Any, *, judge: bool = False) -> Any:
-    return _plain(value, _PACE | {"judge"} if judge else _PACE)
+    # a pool counts as the model it pools, and a judge's server address says where its
+    # replies came from, not who gave them, as merge sees it
+    drop = _PACE | {"endpoint"}
+    return _plain(manifest.as_replica(value), drop | {"judge"} if judge else drop)
 
 
 def _leaves(grader: Grader) -> list[Grader]:

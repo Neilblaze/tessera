@@ -421,3 +421,60 @@ def test_rubric_scorer_runs_an_eval(rubric_file, judge, tmp_path):
     sampled = [s.scores["rubric_scorer"] for s in log.samples]
     assert [s.value for s in sampled] == pytest.approx([1.0, 1 / 3])
     assert sampled[1].metadata == {"capital": "unmet", "population": "unmet", "short": "met"}
+
+
+# a list of judges
+
+
+def polite_unread(messages):
+    """Yes to every criterion but politeness, where the reply never says a verdict, even
+    when asked again."""
+    asked = " ".join(m["content"] for m in messages)
+    return "no idea" if "polite" in asked else "verdict: YES"
+
+
+TWO = {"criteria": [{"requirement": "Names Paris"}, {"requirement": "Is polite"}]}
+
+
+def two_jurors():
+    return [FunctionJudge(polite_unread, name="a"), FunctionJudge(polite_unread, name="b")]
+
+
+def test_a_jury_takes_on_error_and_concurrency():
+    jury = make_grader(two_jurors(), on_error="fail", concurrency=2)
+    assert isinstance(jury, Jury)
+    assert (jury.on_error, jury.concurrency) == ("fail", 2)
+    assert all((j.on_error, j.concurrency) == ("fail", 2) for j in jury.jurors)
+    # left out, the jury keeps its own defaults
+    plain = make_grader(two_jurors(), temperature=0.5)
+    assert (plain.on_error, plain.concurrency) == ("exclude", 4)
+    assert all(j.temperature == 0.5 for j in plain.jurors)
+
+
+def test_assert_grade_jury_on_error_fail():
+    # a criterion every juror failed on is left out by default, and counts against with on_error
+    assert assert_grade("Paris", TWO, two_jurors()).score == 1.0
+    with pytest.raises(AssertionError, match="score 0.500"):
+        assert_grade("Paris", TWO, two_jurors(), on_error="fail")
+
+
+async def test_assert_grade_async_jury_on_error_fail():
+    assert (await assert_grade_async("Paris", TWO, two_jurors())).score == 1.0
+    with pytest.raises(AssertionError, match="score 0.500"):
+        await assert_grade_async("Paris", TWO, two_jurors(), on_error="fail")
+
+
+def test_rubric_scorer_jury_on_error_fail():
+    pytest.importorskip("inspect_ai")
+    from inspect_ai.scorer import CORRECT, INCORRECT, Target
+
+    from tessera.integrations.inspect import rubric_scorer
+
+    state = State("Paris", "Capital of France?")
+    loose = asyncio.run(rubric_scorer(TWO, two_jurors(), threshold=1.0)(state, Target("")))
+    assert loose.value == CORRECT
+    assert loose.metadata == {"names-paris": "met", "is-polite": "error"}
+    scorer = rubric_scorer(TWO, two_jurors(), threshold=1.0, on_error="fail")
+    strict = asyncio.run(scorer(state, Target("")))
+    assert strict.value == INCORRECT
+    assert strict.explanation.splitlines()[0] == "score 0.500, below 1"

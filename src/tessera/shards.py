@@ -131,6 +131,11 @@ def _plain(value: Any) -> Any:
     return value
 
 
+def _graded_by(found: Mapping[str, Any]) -> Any:
+    """The grader in a shard's manifest, as merge compares it."""
+    return _plain(manifest.as_replica(found.get("grader")))
+
+
 def merge_manifests(
     paths: Sequence[str | Path],
     report: Report,
@@ -142,10 +147,11 @@ def merge_manifests(
     The shards have to agree on the rubric, the grader and its judges, the prompts,
     the fence and the token estimator, or ValueError says where they differ. Judge
     addresses, cache counts and settings like ``concurrency`` that don't change an
-    answer may differ, and are left out of the merged grader. The outcomes and
-    usage are counted again over ``report``, and ``shards`` lists each shard with
-    its own manifest. ``found`` gives the manifests already read, in the order of
-    ``paths``.
+    answer may differ, and are left out of the merged grader. A judge pool counts as
+    the model it pools, so shards with pools of other sizes, or that model alone, may
+    be merged. The outcomes and usage are counted again over ``report``, and
+    ``shards`` lists each shard with its own manifest. ``found`` gives the manifests
+    already read, in the order of ``paths``.
     """
     files = [Path(p) for p in paths]
     kept = [manifest.sidecar(p) for p in files]
@@ -226,7 +232,8 @@ def _agree(files: Sequence[Path], found: Sequence[Mapping[str, Any]]) -> None:
     for path, m in zip(files[1:], found[1:], strict=True):
         if rubric(m) != rubric(base):
             raise differ("rubrics", path)
-        if _plain(m.get("grader")) != _plain(base.get("grader")):
+        # a pool counts as the model it pools, however many servers it had
+        if _graded_by(m) != _graded_by(base):
             raise differ("graders or judges", path)
         if not manifest.same_prompts(m.get("prompts", ""), base.get("prompts", "")):
             raise differ("prompts", path)

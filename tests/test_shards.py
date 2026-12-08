@@ -14,6 +14,7 @@ from tessera.cache import Cache, CachedJudge, cache_key
 from tessera.cli import build_parser, main, make_grader
 from tessera.errors import CircuitOpenError, ContextLengthError, JudgeError, RetryableJudgeError
 from tessera.judges import JudgePool, OpenAICompatible, from_spec
+from tessera.judges.base import JudgeWrapper
 from tessera.runner import SampleResult
 from tessera.shards import (
     absent_shards,
@@ -621,3 +622,232 @@ def test_cli_spread_needs_judges_and_no_panel(rubric_file, judge, tmp_path, extr
     code, out, err = run("grade", rubric_file, "-i", data, "--spread", *extra)
     assert code == 2 and message in err and out == ""
     assert judge == []
+
+
+# a pool compared as the model it pools
+
+
+class Noted(JudgeWrapper):
+    """A wrapper that changes nothing, to see wrappers kept."""
+
+
+def test_as_replica_takes_a_pool_for_its_first_replica():
+    one = OpenAICompatible("qwen3-4b", base_url="http://gpu1:8000/v1", context_window=4096)
+    two = OpenAICompatible("qwen3-4b", base_url="http://gpu2:8000/v1", context_window=8192)
+    others = [OpenAICompatible("qwen3-4b", base_url=f"http://gpu{n}:8000/v1") for n in (3, 4, 5)]
+    small, big = JudgePool([one, two]), JudgePool([*others])
+    small.calls = [5, 7]
+    model = {"type": "OpenAICompatible", "name": "qwen3-4b", "context_window": 4096}
+    assert manifest.as_replica(manifest.describe_judge(small)) == model
+    alone = manifest.describe_judge(one)
+    assert alone["endpoint"] == "http://gpu1:8000"
+    # the model alone differs only by its address, and keeps it
+    assert manifest.as_replica(alone) == alone
+    assert {k: v for k, v in alone.items() if k != "endpoint"} == model
+    assert manifest.as_replica(manifest.describe_judge(big)) == {
+        "type": "OpenAICompatible",
+        "name": "qwen3-4b",
+    }
+    # a cache and wrappers around the pool stay around the model
+    cached = manifest.describe_judge(CachedJudge(Noted(small), Cache(None)))
+    assert manifest.as_replica(cached) == {
+        **model,
+        "cache": cached["cache"],
+        "wrappers": ["Noted"],
+    }
+    # graders and lists of judges are looked through
+    grader = manifest.describe_grader(PerCriterion(small))
+    assert manifest.as_replica(grader)["judge"] == model
+    assert manifest.as_replica([grader, "x"]) == [manifest.as_replica(grader), "x"]
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Judges at the address their spec names, each saying yes over http."""
+
+    def respond(request):
+        body = {"choices": [{"message": {"content": "verdict: YES"}}], "model": "m"}
+        return httpx.Response(200, json=body)
+
+    def fake(spec, **_):
+        model, _, url = spec.partition(":")[2].partition("@")
+        return OpenAICompatible(model, base_url=url, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr("tessera.cli.from_spec", fake)
+
+
+def on(model, *hosts):
+    return [a for host in hosts for a in ("-j", f"vllm:{model}@http://{host}:8000/v1")]
+
+
+def test_merged_manifest_takes_a_pool_for_its_model(rubric_file, servers, tmp_path):
+    data = rows(tmp_path / "in.jsonl", [{"id": f"s{n}", "response": "Paris"} for n in range(9)])
+    small = (*on("qwen3-4b", "gpu1", "gpu2"), "--spread")
+    big = (*on("qwen3-4b", "gpu3", "gpu4", "gpu5"), "--spread")
+    two = graded(rubric_file, data, tmp_path, "two", *small, "--shard", "1/3")
+    three = graded(rubric_file, data, tmp_path, "three", *big, "--shard", "2/3")
+    alone = graded(rubric_file, data, tmp_path, "alone", *on("qwen3-4b", "gpu6"), "--shard", "3/3")
+    pooled = manifest.read(manifest.sidecar(three))["grader"]["judge"]
+    assert pooled["type"] == "JudgePool" and len(pooled["replicas"]) == 3
+    merged = tmp_path / "merged.jsonl"
+    code, _, err = run("merge", two, three, alone, "-i", data, "-o", merged, "--manifest")
+    assert code == 0, err
+    assert ids(merged) == [f"s{n}" for n in range(9)]
+    record = manifest.read(manifest.sidecar(merged))
+    assert [s["shard"] for s in record["shards"]] == ["1/3", "2/3", "3/3"]
+    # another model is still another judge, pooled or not
+    pooled_other = (*on("qwen3-8b", "gpu1", "gpu2"), "--spread")
+    other = graded(rubric_file, data, tmp_path, "other", *pooled_other, "--shard", "3/3")
+    code, _, err = run("merge", two, three, other, "-o", merged, "--manifest")
+    assert code == 2 and "other graders or judges" in err
+
+
+# --resume and --shard
+
+
+@pytest.mark.parametrize("stream", [(), ("--stream",)])
+def test_resume_refuses_another_shards_results(rubric_file, judge, tmp_path, stream):
+    data = rows(tmp_path / "in.jsonl", [{"id": f"s{n}", "response": "Paris"} for n in range(10)])
+    out_file = tmp_path / "part.jsonl"
+
+    def grade(out, *extra):
+        return run("grade", rubric_file, "-i", data, "-j", "f:m", "-o", out, *stream, *extra)
+
+    assert grade(out_file, "--shard", "1/2", "--manifest")[0] == 0
+    before = out_file.read_text()
+    side = manifest.sidecar(out_file)
+    kept = side.read_text()
+    judge.clear()
+    for other in (("--shard", "2/2"), ("--shard", "1/3"), ()):
+        code, _, err = grade(out_file, *other, "--resume", "--manifest")
+        assert code == 2
+        this = f"this run is shard {other[1]}" if other else "this run has no --shard"
+        assert f"were graded as shard 1/2, says {side}, and {this}. Grade each shard" in err
+        assert out_file.read_text() == before and side.read_text() == kept
+    assert judge == []
+    # a manifest without a shard against a run with one
+    whole = tmp_path / "whole.jsonl"
+    assert grade(whole, "--manifest")[0] == 0
+    judge.clear()
+    code, _, err = grade(whole, "--shard", "2/2", "--resume")
+    assert code == 2
+    assert "were graded without --shard, says" in err and "this run is shard 2/2" in err
+    assert judge == []
+
+
+@pytest.mark.parametrize("stream", [(), ("--stream",)])
+def test_resume_without_a_manifest_refuses_ids_outside_the_shard(
+    rubric_file, judge, tmp_path, stream
+):
+    data = rows(tmp_path / "in.jsonl", [{"id": f"s{n}", "response": "Paris"} for n in range(10)])
+    out_file = tmp_path / "part.jsonl"
+    base = ("grade", rubric_file, "-i", data, "-j", "f:m", "-o", out_file, *stream)
+    assert run(*base, "--shard", "1/2")[0] == 0
+    before = out_file.read_text()
+    first = ids(out_file)[0]
+    judge.clear()
+    code, _, err = run(*base, "--shard", "2/2", "--resume")
+    assert code == 2
+    assert f"holds a result for {first!r}, which is not in shard 2/2" in err
+    assert out_file.read_text() == before and judge == []
+
+
+@pytest.mark.parametrize("stream", [(), ("--stream",)])
+def test_resume_counts_what_its_shard_already_graded(rubric_file, judge, tmp_path, stream):
+    items = [{"id": f"s{n}", "response": "Paris"} for n in range(10)]
+    data = rows(tmp_path / "in.jsonl", items)
+    out_file = tmp_path / "part.jsonl"
+    base = ("grade", rubric_file, "-i", data, "-j", "f:m", "-o", out_file, *stream)
+    for manifested in ((), ("--manifest",)):
+        assert run(*base, "--shard", "2/2", *manifested)[0] == 0
+        mine = ids(out_file)
+        # as if the run stopped after two results
+        out_file.write_text("".join(out_file.read_text().splitlines(keepends=True)[:2]))
+        judge.clear()
+        # written with spaces, the shard is the same one
+        code, _, err = run(*base, "--shard", " 2/2", "--resume", *manifested)
+        assert code == 0, err
+        assert "2 samples in" in err and "are already graded" in err
+        assert len(judge) == len(mine) - 2
+        assert sorted(ids(out_file)) == sorted(mine)
+
+
+# merge --otel
+
+
+def otel_traces(path, count):
+    """An OTLP file with one agent trace a line, trace ids 1 to ``count``."""
+
+    def span(trace, sid, parent, name, attrs):
+        return {
+            "traceId": trace,
+            "spanId": sid,
+            "parentSpanId": parent,
+            "name": name,
+            "startTimeUnixNano": "1",
+            "endTimeUnixNano": "2",
+            "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in attrs.items()],
+        }
+
+    def said(role, text):
+        return json.dumps([{"role": role, "parts": [{"type": "text", "content": text}]}])
+
+    lines = []
+    for n in range(1, count + 1):
+        trace, root = f"{n:032x}", f"{n:016x}"
+        call = {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.input.messages": said("user", "Capital of France?"),
+            "gen_ai.output.messages": said("assistant", "Paris" if n % 2 else "Lyon"),
+        }
+        agent = {"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "a"}
+        spans = [
+            span(trace, root, "", "invoke_agent a", agent),
+            span(trace, f"{root[:-2]}ff", root, "chat m", call),
+        ]
+        lines.append(json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}))
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_cli_merge_otel_puts_traces_in_file_order(rubric_file, judge, tmp_path, capsys):
+    traces = otel_traces(tmp_path / "traces.jsonl", 8)
+    whole = tmp_path / "whole.jsonl"
+    assert run("grade", rubric_file, "--otel", traces, "-j", "f:m", "-o", whole)[0] == 0
+    parts = []
+    for k in (1, 2):
+        part = tmp_path / f"part{k}.jsonl"
+        args = ("--otel", traces, "-j", "f:m", "-o", part, "--shard", f"{k}/2", "--manifest")
+        assert run("grade", rubric_file, *args)[0] == 0
+        parts.append(part)
+    # the shards hold other ids than line numbers, so -i can't order them
+    merged = tmp_path / "merged.jsonl"
+    code, _, err = run("merge", *parts, "-i", traces, "-o", merged)
+    assert code == 2 and "which the input doesn't have" in err
+    code, out, err = run("merge", *reversed(parts), "--otel", traces, "-o", merged, "--manifest")
+    assert code == 0, err
+    assert merged.read_text() == whole.read_text()
+    assert ids(merged) == [f"{n:032x}" for n in range(1, 9)]
+    assert json.loads(out)["n"] == 8
+    record = manifest.read(manifest.sidecar(merged))
+    assert record["input"]["path"] == str(traces)
+    # a missing shard leaves trace ids without a result
+    code, _, err = run("merge", parts[0], "--otel", traces, "-o", merged)
+    missing = [i for i in (f"{n:032x}" for n in range(1, 9)) if i not in ids(parts[0])]
+    assert code == 1
+    assert f"{len(missing)} ids in {traces} have no result" in err and repr(missing[0]) in err
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["merge", "a", "-i", "b", "--otel", "c", "-o", "m"])
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_cli_merge_otel_spans_without_trace_ids(rubric_file, judge, tmp_path):
+    traces = otel_traces(tmp_path / "traces.jsonl", 1)
+    traces.write_text(traces.read_text().replace(f'"{1:032x}"', '""'))
+    part = tmp_path / "part.jsonl"
+    args = ("--otel", traces, "-j", "f:m", "-o", part, "--shard", "1/1")
+    assert run("grade", rubric_file, *args)[0] == 0
+    assert ids(part) == ["1"]
+    merged = tmp_path / "merged.jsonl"
+    assert run("merge", part, "--otel", traces, "-o", merged)[0] == 0
+    assert ids(merged) == ["1"]

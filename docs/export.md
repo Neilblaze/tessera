@@ -90,7 +90,7 @@ Each sample's id is its trace id, and its metadata holds the `trace_id`, and the
 
 `-q` gives every run its task, which is otherwise the run's first user message. `--turns count` reads each conversation by counting user messages, the reading tessera used before 0.5, and `--turns suffix`, the default, follows each agent's history, see [From traces](agents.md#from-traces). A trace with no model calls or tool runs tessera can read is graded as an empty run, and stderr says how many there were.
 
-`--otel` takes the place of `-i`, so the two can't go together, and neither can `-r` or `--trajectories`. `--resume`, `--manifest`, `--shard` and the rest work as they do with `-i`, and the manifest's input fingerprint is the trace file's. `--stream` is refused, since the whole file has to be read to put each trace together.
+`--otel` takes the place of `-i`, so the two can't go together, and neither can `-r` or `--trajectories`. `--resume`, `--manifest`, `--shard` and the rest work as they do with `-i`, and the manifest's input fingerprint is the trace file's. Merge the shards with `tessera merge --otel traces.jsonl` in place of `-i`, which puts the results in the file's order of traces. `--stream` is refused, since the whole file has to be read to put each trace together.
 
 ### One step to export
 

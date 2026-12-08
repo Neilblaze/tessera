@@ -2,7 +2,7 @@
 
 You may already run evals with Inspect, promptfoo or pytest. Tessera fits into each of them as the part that grades, so a rubric and a small judge can sit next to the checks you have. Each piece imports its tool only when you use it, and none of the tools is needed to install or import tessera.
 
-What they share: `rubric` is a rubric file, `preset:NAME`, a `Rubric`, or a rubric's data as a mapping. `judge` is a judge or a spec string like `ollama:qwen3:4b`, a list of them to vote as a [jury](panels.md#jury), or nothing for a rubric made only of [checks](rubrics.md). `grader` names a grader as `tessera grade -g` does, `per-criterion` by default, or is a grader you built yourself, and other options go to the grader, like `fence="nonce"` or `on_error="fail"`.
+What they share: `rubric` is a rubric file, `preset:NAME`, a `Rubric`, or a rubric's data as a mapping. `judge` is a judge or a spec string like `ollama:qwen3:4b`, a list of them to vote as a [jury](panels.md#jury), or nothing for a rubric made only of [checks](rubrics.md). `grader` names a grader as `tessera grade -g` does, `per-criterion` by default, or is a grader you built yourself, and other options go to the grader, like `fence="nonce"` or `on_error="fail"`. A jury takes `on_error` and `concurrency` too, as `tessera grade` gives them to its panel.
 
 ## Inspect
 

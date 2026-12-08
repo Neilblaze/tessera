@@ -186,6 +186,31 @@ def describe_judge(judge: Any) -> dict[str, Any]:
     return out
 
 
+def as_replica(value: Any) -> Any:
+    """``value``, a judge or grader description or a list of them, with each judge pool
+    described as its first replica, without the replica's address and calls.
+
+    The replicas of a pool answer as one model, so comparing descriptions this way
+    finds a pool the same as a pool of that model on other servers, or as the model
+    on its own.
+    """
+    if isinstance(value, Mapping):
+        replicas = value.get("replicas")
+        if isinstance(replicas, list) and replicas and isinstance(replicas[0], Mapping):
+            first = {k: v for k, v in replicas[0].items() if k not in ("endpoint", "calls")}
+            # a cache or wrappers around the pool sit around the model it pools
+            if "cache" in value:
+                first["cache"] = value["cache"]
+            outer = value.get("wrappers")
+            if isinstance(outer, list) and outer:
+                first["wrappers"] = [*outer, *first.get("wrappers", [])]
+            return as_replica(first)
+        return {k: as_replica(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [as_replica(v) for v in value]
+    return value
+
+
 def describe_grader(grader: Grader) -> dict[str, Any]:
     """The grader's class and the settings that change what it does."""
     out: dict[str, Any] = {"type": type(grader).__name__}

@@ -125,6 +125,47 @@ report.score, report.first_error
 
 A step the judge gave no label, because its reply was cut short, left the step out or couldn't be read, stays in `report.verdicts` with `ok` set to `None` and `error` saying which. The score counts only labelled steps, so read it next to `report.coverage`, the share of steps that got a label, and `report.unlabelled`. A score of 1.0 at a coverage of 0.2 says little. `report.calls` is how many judge calls the report took, and a report with unlabelled steps logs a warning on the `tessera.agents` logger. Steps that [`by_agent`](multi-agent.md#grading-one-agents-part) kept only as context are shown to the judge but never labelled. To see the labels next to the run in a trace viewer, [`step_evaluations`](export.md) turns a report into records for each step's span.
 
+## How far a run got
+
+A run that fails at its last step and one that never gets started both score 0 on success. Progress rate, from AgentBoard (Ma et al. 2024), tells them apart. Split the task into milestones, and the rate is the share of them the run reached. With $K$ milestones and $f(s_i, g_k)$ equal to 1 when milestone $g_k$ holds after step $i$, the progress after step $t$ is
+
+$$r_t = \max_{i \le t} \frac{1}{K} \sum_{k=1}^{K} f(s_i, g_k)$$
+
+A milestone is a goal in words, which a judge checks, or the tool calls that mark it, checked with `match_calls` and no judge.
+
+```python
+from tessera.agents import Milestone, progress
+
+found = await progress(
+    run,
+    [
+        Milestone(calls="list_charges"),
+        Milestone("Works out which of the two charges is the duplicate"),
+        Milestone(calls=[{"name": "refund", "arguments": {"charge_id": "ch_2"}}], weight=2),
+        "Tells the customer when the refund will arrive",
+    ],
+    "ollama:qwen3:4b",
+)
+found.rate, found.steps, found.curve
+```
+
+`found.reached` and `found.steps` follow the milestones, `steps` holding the first step by which each was reached or `None`. `found.rate` is the weighted share reached, which is AgentBoard's rate when the weights are equal, and `found.curve` the progress after each step, ready to plot. A string is a milestone with that text. A `calls` milestone takes `mode` and `args` the way `match_calls` does, `mode="superset"` and `args="subset"` by default, and runs whose milestones are all calls need no judge at all.
+
+For a goal in words the judge is asked whether the run up to step $t$ achieved it, and the first such step is found by binary search, on the assumption that a goal once reached stays reached. That is one call for a goal the run never reached and about $1 + \log_2$ of the steps for one it did. `found.calls` counts them. Every question fits the judge's window. A run too long to show whole is split into windows of whole steps that fit, as `blame` does, the windows are asked in order whether the goal holds by their last step, and the search runs inside the first one that says yes. A goal that only shows when two windows are read together can be missed there. A step too big to show on its own is cut down the middle, and a goal and task that leave no room for any of the run raise a `ValueError`.
+
+`ordered=True` counts a milestone only once the ones before it are reached, so its step is never earlier than theirs, and the milestones after one that was never reached aren't asked about.
+
+When none of the judge's replies about a milestone could be read, it counts as not reached and `found.unknown` marks it, so read the rate with it. A reply that couldn't be read during the search is taken as not reached yet, which can make the step come out late, and `found.guessed` says when that happened. `found.asked` and `found.answered` count the questions as they do for blame.
+
+Milestones can live in a rubric. `progress_from_rubric(rubric)` takes the criteria tagged `milestone`, with their weights and ids, and refuses a check, a scaled criterion or a penalty among them. The tag changes nothing when the rubric is graded.
+
+```python
+from tessera.agents import progress_from_rubric
+
+found = await progress(run, progress_from_rubric(rubric), "ollama:qwen3:4b", ordered=True)
+found.by_id()  # {'finds-the-order': 3, 'refunds-the-duplicate-charge': None}
+```
+
 ## Runs that sometimes work
 
 Agents are not deterministic. When each task is run several times, two numbers tell different stories.

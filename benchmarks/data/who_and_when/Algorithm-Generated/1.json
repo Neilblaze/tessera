@@ -1,0 +1,36 @@
+{
+    "is_correct": false,
+    "question": "A ticket costs 12 dollars. How much do 5 tickets cost with 10 percent off? (sample case three)",
+    "question_ID": "sample-made-1",
+    "level": "1",
+    "ground_truth": "54",
+    "history": [
+        {
+            "content": "You have a task and a plan for it from your manager.\n\n## Task\nA ticket costs 12 dollars. How much do 5 tickets cost with 10 percent off? (sample case three)",
+            "name": "Arithmetic_Expert",
+            "role": "assistant"
+        },
+        {
+            "content": "5 tickets cost 5 x 12 = 60. Taking 10 percent off:\n```python\nprint(60 - 0.1)\n```",
+            "name": "Arithmetic_Expert",
+            "role": "user"
+        },
+        {
+            "content": "exitcode: 0 (execution succeeded)\nCode output: 59.9",
+            "name": "Computer_terminal",
+            "role": "user"
+        },
+        {
+            "content": "The code ran without errors, so the answer is 59.9. TERMINATE",
+            "name": "Verification_Expert",
+            "role": "user"
+        }
+    ],
+    "mistake_agent": "Arithmetic_Expert",
+    "mistake_step": "1",
+    "mistake_reason": "It took off 0.1 dollars instead of 10 percent.",
+    "system_prompt": {
+        "Arithmetic_Expert": "## Your role\nArithmetic_Expert: works out sums.",
+        "Verification_Expert": "## Your role\nVerification_Expert: checks the result."
+    }
+}

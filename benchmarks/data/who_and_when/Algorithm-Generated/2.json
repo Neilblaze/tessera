@@ -1,0 +1,41 @@
+{
+    "is_correct": false,
+    "question": "River A is 120 km long and river B is 95 km. Which is longer, and by how much? (sample case four)",
+    "question_ID": "sample-made-2",
+    "level": "1",
+    "ground_truth": "A, by 25 km",
+    "history": [
+        {
+            "content": "You have a task and a plan for it from your manager.\n\n## Task\nRiver A is 120 km long and river B is 95 km. Which is longer, and by how much? (sample case four)",
+            "name": "Geography_Expert",
+            "role": "assistant"
+        },
+        {
+            "content": "A is 120 km and B is 95 km, so A is longer by 25 km.",
+            "name": "Geography_Expert",
+            "role": "user"
+        },
+        {
+            "content": "I checked the task again. B is longer, by 35 km.",
+            "name": "Verification_Expert",
+            "role": "user"
+        },
+        {
+            "content": "Nothing to run, the last message had no code.",
+            "name": "Computer_terminal",
+            "role": "user"
+        },
+        {
+            "content": "Going with the check, B is longer by 35 km. TERMINATE",
+            "name": "Geography_Expert",
+            "role": "user"
+        }
+    ],
+    "mistake_agent": "Verification_Expert",
+    "mistake_step": "2",
+    "mistake_reason": "The check overturned a right answer with wrong numbers.",
+    "system_prompt": {
+        "Geography_Expert": "## Your role\nGeography_Expert: knows rivers.",
+        "Verification_Expert": "## Your role\nVerification_Expert: checks the result."
+    }
+}

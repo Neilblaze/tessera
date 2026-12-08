@@ -130,6 +130,22 @@ stats.agents["billing"].tool_errors
 
 Tokens and latency are added up when the steps carry `tokens` (or `input_tokens` and `output_tokens`) and `latency_ms` in their metadata. Over many runs, `summarize(all_stats)` gives the means and how often each agent sat idle, and `share_of_work(all_stats)` gives each agent's share of the tool calls. A swarm where one agent makes nine calls in ten is a single agent with extra steps.
 
+## Checking against published labels
+
+Two scripts in `benchmarks/` in the repo measure the MAST rubric and blame against the labels published with their papers. Each reads a local copy of the data and needs nothing beyond tessera, its docstring says where the data is and how it is laid out, and a few cases made up by hand in `benchmarks/data` let it run without the data.
+
+`benchmarks/mast.py` grades the traces of MAST-Data with `mast_rubric()` and writes a markdown report with, for each failure mode and overall, the number of labels, how many say the mode is there, how many times the judge found it, accuracy, F1 and kappa. The labels of the full file come from an LLM annotator that was checked against people. The human labelled file has only a few traces labelled with the final fourteen modes, by three people each. `--download` fetches either file from Hugging Face, and `--limit` grades the first so many traces.
+
+```bash
+python benchmarks/mast.py -j ollama:qwen3:4b -d MAD_full_dataset.json --download --limit 100
+```
+
+`benchmarks/blame.py` runs each blame method on Who&When, the hand crafted and the algorithm generated runs apart, and reports how often it named the labelled agent, the labelled step, a step within 1 and within 3 of it, the mean judge calls and the share of runs left unknown. Like the paper's own scripts it puts the right answer in the prompt, and `--no-answer` leaves it out.
+
+```bash
+python benchmarks/blame.py -j ollama:qwen3:4b -d "Who&When" -o blame.md
+```
+
 ## A worked example
 
 `examples/agent_swarm.py` grades a three agent support run with a 4b judge. It prints the handoff order and any loops, checks the tool calls against what should have happened, grades the run with a rubric and with MAST, labels each step, and blames the step that went wrong. Everything before the judge is free.

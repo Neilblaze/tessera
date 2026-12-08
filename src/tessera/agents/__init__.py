@@ -21,6 +21,7 @@ from tessera.agents.pipeline import (
     grade_pipeline,
     stages_from_trajectory,
 )
+from tessera.agents.progress import Milestone, Progress, progress, progress_from_rubric
 from tessera.agents.steps import StepGrader, StepReport, StepVerdict
 from tessera.agents.swarm import SwarmStats, share_of_work, summarize, swarm_stats
 from tessera.agents.tools import ToolMatch, match_calls, tool_f1
@@ -32,7 +33,9 @@ __all__ = [
     "Handoff",
     "HandoffGraph",
     "Loop",
+    "Milestone",
     "PipelineResult",
+    "Progress",
     "RubricTool",
     "Role",
     "ToolMatch",
@@ -62,6 +65,8 @@ __all__ = [
     "load_trajectory",
     "mast_rubric",
     "match_calls",
+    "progress",
+    "progress_from_rubric",
     "render_step",
     "share_of_work",
     "stages_from_trajectory",

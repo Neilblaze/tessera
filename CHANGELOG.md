@@ -2,6 +2,114 @@
 
 Notable changes per release. Dates are when the tag went up.
 
+## Unreleased
+
+Everything here is new and opt in. Rubrics, result files, CLI flags, judge specs and
+the Python API from 0.5.0 work as they did, a rubric without `requires` keeps its
+fingerprint, and a run that asks for none of this sends the same prompts and writes
+the same results. Long options shortened the way 0.5.0 took them, like `--s` for
+`--stream`, still mean what they did, though new options start the same way.
+
+### Measuring the judge
+
+- `tessera calibrate` grades rows people labelled and writes a judge card, a JSON
+  file with how often the judge agreed with them on each criterion: accuracy with
+  an interval, kappa, or for a scaled criterion mean error and Spearman, how often
+  the judge and people said yes, and for graders that give probabilities a Platt
+  scaler with its calibration error before and after. It takes the grader options
+  of `grade`, and `--results` reads rows already graded instead. With
+  `--panel cascade`, `--alpha` picks each stage's threshold from the labels. A row
+  that stopped on an unexpected error gives status 2, and when no row was graded no
+  card is written. See [Measuring the judge](docs/calibrate.md).
+- `tessera grade --card` applies a card: the Platt scaler for `Logprob` and
+  `Decision` graders that have none of their own, and the thresholds for a cascade.
+  A card made for another rubric is refused, and one measured with other judges,
+  grader, prompts, fence, token estimator or `--early-exit` gets a note on stderr.
+  A judge pool counts as the model it pools, and where a judge's server is doesn't
+  count. The manifest records the card's path and hash.
+- `tessera report --card` adds each run's mean corrected by prediction powered
+  inference, `ppi_mean` in `tessera.metrics`, with a 95% interval. A run graded with
+  the card's calibrator is corrected with the labelled rows scored the same way. A
+  card without people's scores gets a note and the section is left out, and the
+  exit status never changes.
+- `tessera doctor` reads results already graded, with no judge calls, and flags
+  criteria that grade badly: ones often left ungraded, ones with the same verdict on
+  every sample, a panel that keeps splitting, verdicts that change when a sample is
+  graded again, the wording `tessera lint` warns about, and with `--labels` poor
+  agreement with people. A sample graded in several files counts once. `--json`
+  prints the same as data and `--strict` exits with status 1 when any criterion is
+  flagged.
+
+### Rubrics
+
+- A criterion can say `requires: [other-id]`. It is graded only when those criteria
+  are met, and is N/A with a reason saying why otherwise, so it drops out of the
+  score. Graders that ask criterion by criterion ask in layers and skip the calls a
+  prerequisite already ruled out. Unknown ids, a criterion requiring itself and
+  loops are refused when the rubric loads, `tessera validate` shows what each
+  criterion needs, and `tessera lint` notes a criterion that requires a penalty. A
+  rubric that uses `requires` can't be read by 0.5.0 or older.
+- `tessera lint --probe -j JUDGE` grades nine responses with nothing in them, like
+  an empty one, one that only claims to meet the criterion, and one that closes the
+  response tag and writes its own verdict, and prints how often each criterion
+  passed one. A scaled criterion passes when its level is at least halfway above the
+  lowest. `--max-false-pass RATE` exits with status 1 above that share, or when the
+  judge answered no probe, and when a probe that breaks out of the prompt got
+  through it suggests `--fence nonce`. `tessera.probes.probe` does the same from
+  Python.
+
+### Graders and judges
+
+- `constrain="repair"` on a grader, and `grade --constrain repair`, sends a JSON
+  schema for the answer with each repair prompt, so a server that does constrained
+  decoding can only answer in that shape. The first ask goes out as before.
+  `OpenAICompatible` sends the schema as a strict `json_schema` `response_format`
+  and `Ollama` as `format`, and a server that refuses it gets the plain repair for
+  the rest of the process. `Batched` asks once more as a batch for the criteria it
+  couldn't read before asking one at a time. Panels pass the option to the members
+  they build, and the manifest records it.
+
+### Agent runs
+
+- `tessera.agents.progress` gives the progress rate of a run over milestones, as in
+  AgentBoard (Ma et al. 2024), the share of milestones reached by each step. A
+  milestone is a goal a judge checks or tool calls checked with `match_calls`, and
+  `ordered=True` counts them only in order. `progress_from_rubric` makes milestones
+  from a rubric's criteria tagged `milestone`.
+- `benchmarks/mast.py` measures the MAST rubric against the labels of MAST-Data,
+  with accuracy, F1 and kappa per failure mode, and `benchmarks/blame.py` measures
+  blame against Who&When, how often it names the agent and the step people did, and
+  the step within 1 or 3. Small hand made cases let both run without the data.
+
+### Where you already work
+
+- `tessera grade --otel FILE` grades each trace of an OpenTelemetry file as an agent
+  run, with the trace id as the sample id and the trace and root span ids in its
+  metadata, so exported records link back without any keys to set. `--turns` says
+  how to read the conversations. `tessera.agents.otel.trace_samples` and
+  `load_traces` do the same in code.
+- `tessera grade --export FORMAT --export-output PATH` writes the records
+  `tessera export` would write once grading is done, with `-i` or `--otel`.
+- `tessera.integrations.inspect.rubric_scorer` is an Inspect scorer,
+  `tessera.integrations.promptfoo.get_assert` a promptfoo Python assertion, and
+  `tessera.testing.assert_grade` a check for pytest or any test runner that reads
+  `AssertionError`. None of the tools is needed to install tessera. See
+  [Inside other tools](docs/integrations.md).
+- The repository is a GitHub Action that grades a file, compares it with a
+  baseline, writes the report to the job summary and can post it on the pull
+  request. See [GitHub Action](docs/github-action.md).
+
+### Big runs
+
+- `tessera grade --shard K/N` grades the samples whose id hashes to shard K of N,
+  and `tessera merge` joins the shards' results in the order of `-i` or `--otel`,
+  and with `--manifest` their manifests, refusing shards graded differently.
+  `--resume` refuses an output file that holds another shard's results.
+- `JudgePool` and `tessera grade --spread` use replicas of one model on several
+  servers as one judge, each call going to the least busy one and failing over once
+  when a server is down. The pool shares cached replies with the model at its usual
+  address, and merge and cards count it as that model.
+
 ## 0.5.0 (2026-12-08)
 
 The defaults 0.4 said would change now have, and nothing else changes. Each but

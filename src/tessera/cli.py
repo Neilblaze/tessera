@@ -1432,6 +1432,7 @@ CALIBRATE_OPTIONS = frozenset(
         "refit",
         "tokens",
         "fence",
+        "constrain",
         "context_window",
         "concurrency",
         "parallel",

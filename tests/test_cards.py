@@ -735,6 +735,27 @@ def test_calibrate_option_checks(tmp_path, files, judges, capsys):
     assert not card.exists()
 
 
+def test_calibrate_takes_constrain_and_the_card_records_it(tmp_path, files, judges):
+    _, rubric, labelled = files
+    card_path = tmp_path / "card.json"
+    code, _ = run(
+        "calibrate",
+        rubric,
+        "-i",
+        labelled,
+        "-j",
+        "fake:a",
+        "--constrain",
+        "repair",
+        "-o",
+        card_path,
+    )
+    assert code == 0
+    assert JudgeCard.load(card_path).grader["constrain"] == "repair"
+    run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", card_path)
+    assert "constrain" not in JudgeCard.load(card_path).grader
+
+
 # --results
 
 

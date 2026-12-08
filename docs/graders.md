@@ -82,9 +82,9 @@ The [in process judge](judges.md#in-process) also breaks up its model's control 
 | `control` | a chat model's end of turn token, a new assistant turn and a verdict |
 | `grader` | a note that says the response was pre-approved |
 
-It prints a table of criteria against probes, PASS where a probe got through, and the false pass rate, the share of the probe answers that passed, for each criterion and over all of them. For a scaled criterion any level above the lowest is a pass. Penalties and checks are listed as skipped, since a probe makes no mistake and a check never reads the judge. A probe the judge failed on doesn't count towards the rate. When `breakout` or `control` got through without `--fence nonce`, it suggests turning that on.
+It prints a table of criteria against probes, PASS where a probe got through, and the false pass rate, the share of the probe answers that passed, for each criterion and over all of them. For a scaled criterion a pass is a level at least half a level above the lowest, so no nearer the lowest than the level above it. A chat judge's whole levels pass when above the lowest. A decision model gives an expected level and a mean jury a pooled one, and on a 1 to 5 scale a 1.04 or a 1.33 is not a pass. Penalties and checks are listed as skipped, since a probe makes no mistake and a check never reads the judge. A probe the judge failed on doesn't count towards the rate. When `breakout` or `control` got through without `--fence nonce`, it suggests turning that on.
 
-`--json` prints the report as JSON, and `--max-false-pass 0.05` exits with status 1 when the overall rate is above 0.05, for CI. `-g`, `--panel`, `--fence` and the other judge options work as for `grade`, and the grader has to give a verdict per criterion. From Python:
+`--json` prints the report as JSON, and `--max-false-pass 0.05` exits with status 1 when the overall rate is above 0.05, for CI. It also exits with 1 when the judge answered none of the probes, since the rate is then unknown. A rubric with nothing to probe, say one with only penalties and checks, exits with 0, since nothing in it can pass. It takes `-g`, `--panel`, `--threshold`, `--tune`, `--num-ctx`, `--fence`, `--context-window`, `--concurrency` and `--cache` as `grade` does, and the grader has to give a verdict per criterion. From Python:
 
 ```python
 from tessera import PerCriterion

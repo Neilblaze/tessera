@@ -432,6 +432,24 @@ async def test_windows_with_no_readable_reply_are_unknown():
     assert found.asked > 1
 
 
+async def test_one_unreadable_window_among_noes_is_unknown():
+    unread: list[str] = []
+
+    def fn(messages):
+        content = messages[-1]["content"]
+        # the first window that leaves the start out can't be read, the rest say no
+        if "Only steps" in content and (not unread or unread[0] == content):
+            unread.append(content)
+            return "no idea"
+        return "verdict: NO"
+
+    grader = PerCriterion(FunctionJudge(fn), context_window=1200, retries=0)
+    found = await progress(long_run(target=0), ["Books a table"], grader)
+    # no yes, and one reply couldn't be read, so the goal may be in that window
+    assert found.reached == [False] and found.unknown == [True]
+    assert found.answered >= 2 and found.asked == found.answered + 1
+
+
 # ---------------------------------------------------------------------------
 # milestones from a rubric
 

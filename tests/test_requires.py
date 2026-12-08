@@ -610,3 +610,66 @@ def test_lint_notes_a_criterion_that_needs_a_penalty():
     assert found[0].level == "note"
     assert "needs invents, a penalty" in found[0].message
     assert not any(i.code == "requires-penalty" for i in lint(STEPS))
+
+
+def cutting_server():
+    # says it cut the state to fit, on every reply
+    def handler(request):
+        body = json.loads(request.content)
+        answers = {qid: {"type": "noul", "noul": 0.9} for qid in body["questions"]}
+        usage = {"input_tokens": 1, "truncated": True}
+        return httpx.Response(200, json={"model": "jev-latest", "answers": answers, "usage": usage})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_a_jury_of_decision_models_keeps_the_server_cut_with_requires():
+    def juror():
+        return Decision(SystemOne("jev-latest", api_key="key", transport=cutting_server()))
+
+    plain = Rubric([Criterion("Gives the steps", id="steps"), Criterion("In order", id="order")])
+    needs = Rubric(
+        [
+            Criterion("Gives the steps", id="steps"),
+            Criterion("In order", id="order", requires="steps"),
+        ]
+    )
+    for rubric in (plain, needs):
+        alone = await juror().grade(rubric, "x")
+        pooled = await Jury([juror(), juror()]).grade(rubric, "x")
+        nested = await Jury([Jury([juror(), juror()]), juror()]).grade(rubric, "x")
+        for result in (alone, pooled, nested):
+            assert result.truncated
+            assert all(r.truncated and r.verdict is Verdict.MET for r in result.criteria)
+
+
+async def test_a_decision_model_that_cut_nothing_says_so_with_requires():
+    transport, _ = decision_server([])
+    model = SystemOne("jev-latest", api_key="key", transport=transport)
+    result = await Jury([Decision(model), Decision(model)]).grade(STEPS, "x")
+    assert not result.truncated
+    assert not any(r.truncated for r in result.criteria)
+
+
+# the repr tessera 0.5.0 gave, before requires existed
+REPR_050 = (
+    "Criterion(requirement='x', weight=1.0, id='x', tags=(), scale=None, critical=False, "
+    "allow_na=False, check=None, section=None)"
+)
+
+
+def test_an_empty_requires_stays_out_of_the_repr():
+    assert repr(Criterion("x")) == REPR_050
+    assert "requires" not in str(Criterion("x"))
+    assert "requires" not in repr(Rubric([Criterion("x"), Criterion("y")]))
+    needing = Criterion("y", requires="x")
+    assert repr(needing) == REPR_050.replace("'x'", "'y'")[:-1] + ", requires=('x',))"
+    assert "requires=('x',)" in str(needing)
+
+
+def test_the_repr_is_the_same_on_old_and_new_pydantic(monkeypatch):
+    old = _criterion_for_old_pydantic(monkeypatch)
+    assert repr(old.Criterion("x")) == REPR_050
+    for data in ({"requirement": "x"}, {"requirement": "y", "requires": ["x", "z"]}):
+        assert repr(old.Criterion(**data)) == repr(Criterion(**data))
+        assert str(old.Criterion(**data)) == str(Criterion(**data))

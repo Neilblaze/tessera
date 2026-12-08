@@ -194,7 +194,7 @@ The main classes. Everything here is importable from the package named in the he
 
 ::: tessera.agents.swarm_stats
 
-::: tessera.agents.progress
+::: tessera.agents.progress.progress
 
 ::: tessera.agents.Milestone
 

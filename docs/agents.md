@@ -155,7 +155,7 @@ For a goal in words the judge is asked whether the run up to step $t$ achieved i
 
 `ordered=True` counts a milestone only once the ones before it are reached, so its step is never earlier than theirs, and the milestones after one that was never reached aren't asked about.
 
-When none of the judge's replies about a milestone could be read, it counts as not reached and `found.unknown` marks it, so read the rate with it. A reply that couldn't be read during the search is taken as not reached yet, which can make the step come out late, and `found.guessed` says when that happened. `found.asked` and `found.answered` count the questions as they do for blame.
+When no question about a milestone got a yes and at least one of the judge's replies about it couldn't be read, it counts as not reached and `found.unknown` marks it, so read the rate with it. In a run asked window by window, one window whose reply couldn't be read is enough, even when the others said no, since the goal may be in that window. A reply that couldn't be read during the search is taken as not reached yet, which can make the step come out late, and `found.guessed` says when that happened. `found.asked` and `found.answered` count the questions as they do for blame.
 
 Milestones can live in a rubric. `progress_from_rubric(rubric)` takes the criteria tagged `milestone`, with their weights and ids, and refuses a check, a scaled criterion or a penalty among them. The tag changes nothing when the rubric is graded.
 

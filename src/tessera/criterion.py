@@ -6,7 +6,7 @@ import hashlib
 import inspect
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Annotated, Any
 
 from pydantic import (
@@ -175,6 +175,12 @@ class Criterion(BaseModel):
         if requirement is not None:
             data["requirement"] = requirement
         super().__init__(**data)
+
+    def __repr_args__(self) -> Iterator[tuple[str | None, Any]]:
+        # an empty requires stays out of the repr too, so it reads as before
+        for name, value in super().__repr_args__():
+            if name != "requires" or value:
+                yield name, value
 
     @model_validator(mode="before")
     @classmethod

@@ -116,10 +116,11 @@ class Progress:
     weights are equal, and ``curve`` the progress after each step of the run.
 
     ``calls`` counts judge calls, repairs included. ``unknown`` marks the milestones
-    whose reaching couldn't be told, since no reply about them could be read, or with
-    ``ordered`` about one they wait on. Those count as not reached, so read ``rate``
-    together with it. ``asked`` and ``answered`` count the questions and the replies
-    that could be read, as on :class:`~tessera.agents.Blame`.
+    whose reaching couldn't be told, since no question about them got a yes and at
+    least one reply about them couldn't be read, or with ``ordered`` about one they
+    wait on. Those count as not reached, so read ``rate`` together with it.
+    ``asked`` and ``answered`` count the questions and the replies that could be read,
+    as on :class:`~tessera.agents.Blame`.
     """
 
     reached: list[bool]
@@ -214,7 +215,7 @@ class _Asker(Blamer):
         self, run: Trajectory, goal: str, floor: int, count: _Count
     ) -> tuple[int | None, bool]:
         """The first step from ``floor`` on by which ``goal`` holds, and whether that
-        couldn't be told because no reply could be read."""
+        couldn't be told because no reply said yes and one couldn't be read."""
         shown = [i for i, s in enumerate(run.steps, 1) if s.role != "system"]
         later = [t for t in shown if t >= floor]
         if not later:

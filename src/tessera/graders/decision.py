@@ -153,6 +153,13 @@ class Decision(Grader):
             result = result.model_copy(update={"truncated": True})
         return result
 
+    async def _grade_judged(
+        self, criteria: Sequence[Criterion], response: str, query: str | None
+    ) -> tuple[list[CriterionResult], bool]:
+        found, cut = await super()._grade_judged(criteria, response, query)
+        # cuts the server made count too, so a panel of these sees them with requires
+        return found, cut or any(r.truncated for r in found)
+
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
     ) -> list[CriterionResult]:

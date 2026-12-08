@@ -1566,7 +1566,8 @@ def run_probe(args: argparse.Namespace, out: TextIO) -> int:
             "breaks up text that looks like the end of the response or of a chat turn",
             file=sys.stderr,
         )
-    if limit is None:
+    # nothing to probe means nothing can pass, so the gate holds
+    if limit is None or not report.criteria:
         return 0
     if report.rate is None:
         print("tessera: no probe was answered, so the false pass rate is unknown", file=sys.stderr)

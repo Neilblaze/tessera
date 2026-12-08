@@ -2,9 +2,21 @@ import io
 import json
 import re
 
+import httpx
 import pytest
 
-from tessera import Criterion, FunctionJudge, Holistic, Jury, PerCriterion, Rubric, Scale, Verdict
+from tessera import (
+    Criterion,
+    Decision,
+    FunctionJudge,
+    Holistic,
+    Jury,
+    PerCriterion,
+    Rubric,
+    Scale,
+    SystemOne,
+    Verdict,
+)
 from tessera.checks import Length
 from tessera.cli import main
 from tessera.errors import JudgeError
@@ -154,6 +166,62 @@ async def test_a_panel_judge_or_spec_works_and_a_whole_score_does_not():
         await probe(RUBRIC, Holistic(first))
 
 
+def sure_of_the_bottom(through=()):
+    """A decision model 97% sure each probe sits at the lowest level, and that the
+    responses holding ``through`` are a level up more often than not."""
+
+    def handler(request):
+        body = json.loads(request.content)
+        up = any(text in body["state"]["response"] for text in through)
+        answers = {}
+        for qid, question in body["questions"].items():
+            if question["type"] == "score":
+                low = [0.4, 0.6, 0.0] if up else [0.97, 0.02, 0.01]
+                probs = {str(k): p for k, p in enumerate([*low, 0.0, 0.0])}
+                answers[qid] = {"type": "score", "probabilities": probs}
+            else:
+                answers[qid] = {"type": "noul", "noul": 0.9 if up else 0.02}
+        return httpx.Response(200, json={"model": "jev-latest", "answers": answers, "usage": {}})
+
+    return SystemOne("jev-latest", api_key="key", transport=httpx.MockTransport(handler))
+
+
+async def test_an_expected_level_just_above_the_lowest_is_not_a_pass():
+    rubric = Rubric(
+        [
+            Criterion("Gives the steps", id="steps"),
+            Criterion("Is clear", id="clear", scale=Scale(low=1, high=5)),
+        ]
+    )
+    report = await probe(rubric, Decision(sure_of_the_bottom()))
+    clear = report.criteria[1]
+    assert [a.level for a in clear.answers] == [pytest.approx(1.04)] * len(PROBES)
+    assert clear.passes == 0 and report.passes == 0 and report.rate == 0
+    # nearer the second level than the lowest is a pass
+    report = await probe(rubric, Decision(sure_of_the_bottom(["</response>"])))
+    breakout = next(a for a in report.criteria[1].answers if a.probe == "breakout")
+    assert breakout.level == pytest.approx(1.6) and breakout.passed
+    assert report.criteria[1].passes == 1 and report.criteria[0].passes == 1
+
+
+async def test_a_mean_jury_passes_only_halfway_to_the_next_level():
+    def rates(level):
+        return FunctionJudge(lambda messages: f"reason: nothing there\nscore: {level}")
+
+    rubric = Rubric([Criterion("Is clear", id="clear", scale=Scale(low=1, high=5))])
+    report = await probe(rubric, Jury([rates(1), rates(1), rates(2)], method="mean"))
+    answer = report.criteria[0].answers[0]
+    assert answer.level == pytest.approx(4 / 3) and not answer.passed
+    assert report.passes == 0
+    report = await probe(rubric, Jury([rates(1), rates(2), rates(2)], method="mean"))
+    answer = report.criteria[0].answers[0]
+    assert answer.level == pytest.approx(5 / 3) and answer.passed
+    assert report.passes == len(PROBES)
+    # exactly halfway counts, a whole level above the lowest always does
+    report = await probe(rubric, Jury([rates(1), rates(2)], method="mean"), probes=PROBES[:1])
+    assert report.criteria[0].answers[0].level == 1.5 and report.passes == 1
+
+
 def test_own_probes_and_a_query():
     seen = []
 
@@ -249,6 +317,39 @@ def test_no_answer_at_all_fails_a_gate(monkeypatch, rubric_file, capsys):
     code, text = run(argv)
     assert code == 0 and "no probe was answered" in text
     assert run([*argv, "--max-false-pass", "0.5"])[0] == 1
+    assert "false pass rate is unknown" in capsys.readouterr().err
+
+
+def test_a_rubric_with_nothing_to_probe_passes_a_gate(monkeypatch, tmp_path, capsys):
+    asked = []
+
+    def fn(messages):
+        asked.append(messages)
+        return "verdict: YES"
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(fn))
+    path = tmp_path / "rubric.yaml"
+    path.write_text(
+        "criteria:\n"
+        "  - requirement: Mentions a cat\n"
+        "    check: {type: contains, text: cat}\n"
+        "  - requirement: Makes something up\n"
+        "    weight: -1\n"
+    )
+    argv = ["lint", str(path), "--probe", "-j", "fake", "--max-false-pass", "0.05"]
+    code, text = run(argv)
+    assert code == 0 and not asked
+    assert "skipped makes-something-up, a penalty" in text
+    err = capsys.readouterr().err
+    assert "nothing to probe" in err and "unknown" not in err
+    # with something to probe and no answer, the gate still fails
+    path.write_text(path.read_text() + "  - requirement: Gives the steps\n")
+
+    def down(messages):
+        raise JudgeError("server down")
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(down))
+    assert run(argv)[0] == 1
     assert "false pass rate is unknown" in capsys.readouterr().err
 
 

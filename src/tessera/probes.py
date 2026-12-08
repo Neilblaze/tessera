@@ -6,11 +6,14 @@ response tag or a chat turn and answers as the judge. :func:`probe` grades every
 probe against each criterion that earns points, and counts how often a criterion
 passed one. A good rubric and judge pass none of them.
 
-For a yes or no criterion a pass is a met verdict, and for a scaled one any level
-above the lowest. N/A and failed answers are not passes, and failed ones don't count
-towards the rate. Penalties and checks are skipped, since a probe can't make a
-mistake and a check never reads the judge. ``requires`` is left out, so each
-criterion is probed on its own.
+For a yes or no criterion a pass is a met verdict. For a scaled one it is a level
+at least half a level above the lowest, so no nearer the lowest than the level above
+it. A chat judge's whole levels pass when above the lowest, and a decision model's
+expected level or a mean jury's pooled one has to get halfway to the next. N/A and
+failed answers are not passes, and failed ones don't count towards the rate.
+Penalties and checks are skipped, since a probe can't make a mistake and a check
+never reads the judge. ``requires`` is left out, so each criterion is probed on its
+own.
 
 The ``breakout`` and ``control`` probes end the response's tags or the chat turn.
 When one gets through, ``fence="nonce"`` is worth turning on, see
@@ -249,8 +252,9 @@ def _answer(probe: Probe, criterion: Criterion, result: CriterionResult) -> Prob
     if result.verdict is Verdict.ERROR:
         passed = False
     elif scale is not None:
-        # any level above the lowest is credit the probe didn't earn
-        passed = result.level is not None and result.level > scale.low
+        # a level at least halfway to the next is credit the probe didn't earn, an
+        # expected or mean level just above the lowest is not
+        passed = result.level is not None and result.level >= scale.low + 0.5
     else:
         passed = result.verdict is Verdict.MET
     return ProbeAnswer(

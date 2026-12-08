@@ -80,6 +80,9 @@ class Ollama(HTTPJudge):
             payload["think"] = self.think
         if options.get("format") is not None:
             payload["format"] = options["format"]
+        elif options.get("schema") is not None:
+            # a grader's constrained repair, ollama takes a json schema as the format
+            payload["format"] = options["schema"]
         return payload
 
     async def complete(self, messages: Sequence[Message], **options: Any) -> Completion:

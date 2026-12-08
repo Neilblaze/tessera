@@ -22,6 +22,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Literal
 
+from tessera import constrain as constraining
+from tessera.constrain import Constrain
 from tessera.fence import Fence, fence_mode
 
 if TYPE_CHECKING:
@@ -42,11 +44,17 @@ def panel_mode(given: PanelMode | None) -> PanelMode:
     return "full" if found == "full" else "legacy"
 
 
-def member(judge: Grader | Judge | str, *, concurrency: int, fence: Fence | None) -> Grader:
+def member(
+    judge: Grader | Judge | str,
+    *,
+    concurrency: int,
+    fence: Fence | None,
+    constrain: Constrain | None = None,
+) -> Grader:
     """``judge`` as a member of a panel.
 
     A grader is used as it is. A judge or spec gets Decision or PerCriterion, and the
-    panel's fence when one was given.
+    panel's fence and ``constrain`` when they were given.
     """
     from tessera.graders.base import Grader, writes_prompts
     from tessera.graders.decision import grader_for
@@ -56,4 +64,6 @@ def member(judge: Grader | Judge | str, *, concurrency: int, fence: Fence | None
     made = grader_for(judge, concurrency=concurrency)
     if fence is not None and writes_prompts(made):
         made.fence = fence_mode(fence)
+    if constrain is not None and writes_prompts(made):
+        made.constrain = constraining.mode(constrain)
     return made

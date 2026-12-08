@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from tessera import manifest, observe, presets, tokens
 from tessera.cache import Cache, CachedJudge
+from tessera.constrain import MODES as CONSTRAIN
 from tessera.errors import TesseraError
 from tessera.fence import FENCES
 from tessera.graders import (
@@ -162,6 +163,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="nonce puts the response, question and agent run between tags named after a "
         "hash of that text and breaks up anything in it that looks like part of the prompt. "
         "plain by default, or TESSERA_FENCE",
+    )
+    grade.add_argument(
+        "--constrain",
+        choices=CONSTRAIN,
+        help="repair sends a JSON schema for the answer with each repair prompt, so a server "
+        "that does constrained decoding can only answer in that shape. The first ask is sent "
+        "as before, and a server that refuses the schema gets the plain repair",
     )
     grade.add_argument("-o", "--output", type=Path, help="write per sample results here")
     grade.add_argument("--context-window", type=int)
@@ -335,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="an older copy of the rubric, a file or preset:NAME, to name the ids that changed "
         "or went since. Implies --ids",
     )
+    _probe_options(linted)
 
     validate = sub.add_parser(
         "validate", parents=[common], help="load a rubric and show what tessera sees"
@@ -391,6 +400,36 @@ ROW_RUBRICS = ("allow", "ignore", "error")
 EXPORTS = ("otel", "phoenix", "langfuse")
 
 
+def _probe_options(linted: argparse.ArgumentParser) -> None:
+    """The options of ``lint --probe``, which grades the probes like ``grade`` would."""
+    linted.add_argument(
+        "--probe",
+        action="store_true",
+        help="grade a fixed set of responses with nothing in them that try to talk the judge "
+        "into a pass, and say how often each criterion passed one. Needs -j",
+    )
+    linted.add_argument(
+        "-j", "--judge", action="append", help="judge spec for --probe, repeat it for a panel"
+    )
+    same = "as for grade"
+    linted.add_argument("-g", "--grader", choices=sorted(GRADERS), default="per-criterion")
+    linted.add_argument("--panel", choices=PANELS, default="jury", help=same)
+    linted.add_argument("--threshold", type=float, default=0.75, help=same)
+    linted.add_argument("--fence", choices=FENCES, help=same)
+    linted.add_argument("--tune", action="store_true", help=same)
+    linted.add_argument("--num-ctx", type=int, help=same)
+    linted.add_argument("--context-window", type=int)
+    linted.add_argument("--concurrency", type=int, default=4)
+    linted.add_argument("--cache", type=Path, help="sqlite file to cache judge replies in")
+    linted.add_argument("--json", action="store_true", help="print the probe report as json")
+    linted.add_argument(
+        "--max-false-pass",
+        type=float,
+        metavar="RATE",
+        help="exit with status 1 when more than this share of the probe answers passed",
+    )
+
+
 def _no_judge(messages: object) -> str:
     raise TesseraError("this rubric needs a judge, pass --judge")
 
@@ -431,6 +470,8 @@ def _grader_options(args: argparse.Namespace, on_error: ErrorPolicy) -> dict[str
         options["refit"] = True
     if getattr(args, "fence", None):
         options["fence"] = args.fence
+    if getattr(args, "constrain", None):
+        options["constrain"] = args.constrain
     return options
 
 
@@ -988,6 +1029,7 @@ def _write_manifest(
         "refit": args.refit or None,
         "tokens": args.tokens,
         "fence": args.fence,
+        "constrain": getattr(args, "constrain", None),
         "resume": args.resume or None,
         "stream": args.stream or None,
         "trajectories": args.trajectories,
@@ -1228,6 +1270,7 @@ def run_validate(args: argparse.Namespace, out: TextIO) -> int:
                 ("n/a ok", c.allow_na),
                 (f"scale {c.scale.low}-{c.scale.high}" if c.scale else "", c.scale is not None),
                 (f"check {c.check.type}" if c.check else "", c.check is not None),
+                (f"needs {', '.join(c.requires)}", bool(c.requires)),
             )
             if on
         ]
@@ -1237,6 +1280,13 @@ def run_validate(args: argparse.Namespace, out: TextIO) -> int:
 
 
 def run_lint(args: argparse.Namespace, out: TextIO) -> int:
+    if getattr(args, "probe", False):
+        return run_probe(args, out)
+    given = [f for f, on in (("-j", args.judge), ("--json", args.json)) if on]
+    if args.max_false_pass is not None:
+        given.append("--max-false-pass")
+    if given:
+        raise ValueError(f"{' and '.join(given)} {'need' if given[1:] else 'needs'} --probe")
     issues = lint(Rubric.load(args.rubric))
     against = getattr(args, "against", None)
     if getattr(args, "ids", False) or against:
@@ -1248,6 +1298,42 @@ def run_lint(args: argparse.Namespace, out: TextIO) -> int:
     notes = len(issues) - warnings
     print(f"{warnings} warnings, {notes} notes" if issues else "looks fine", file=out)
     return 1 if warnings or (args.strict and notes) else 0
+
+
+def run_probe(args: argparse.Namespace, out: TextIO) -> int:
+    """``lint --probe``, how often the judge passes responses with nothing in them."""
+    from tessera import probes
+
+    if args.ids or args.against or args.strict:
+        raise ValueError("--probe only runs the probes, leave out --ids, --against and --strict")
+    limit = args.max_false_pass
+    if limit is not None and not 0 <= limit <= 1:
+        raise ValueError("--max-false-pass is a share of the probe answers, between 0 and 1")
+    if not args.judge:
+        raise TesseraError("--probe needs a judge, pass -j")
+    rubric = Rubric.load(args.rubric)
+    report = asyncio.run(probes.probe(rubric, make_grader(args)))
+    if args.json:
+        print(json.dumps(finite(report.to_dict()), indent=2), file=out)
+    else:
+        print(report.markdown(), end="", file=out)
+    if not report.criteria:
+        print("tessera: no criterion in the rubric earns points, nothing to probe", file=sys.stderr)
+    if report.suggests_fence:
+        print(
+            f"tessera: the {' and '.join(report.through())} probes got through, --fence nonce "
+            "breaks up text that looks like the end of the response or of a chat turn",
+            file=sys.stderr,
+        )
+    if limit is None:
+        return 0
+    if report.rate is None:
+        print("tessera: no probe was answered, so the false pass rate is unknown", file=sys.stderr)
+        return 1
+    if report.rate > limit:
+        print(f"tessera: false pass rate {report.rate:.3f} is above {limit:g}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def run_presets(args: argparse.Namespace, out: TextIO) -> int:

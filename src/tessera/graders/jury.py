@@ -24,10 +24,11 @@ import dataclasses
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, TypeVar
 
-from tessera import observe
+from tessera import observe, requires
+from tessera.constrain import Constrain, Constraint
 from tessera.criterion import Criterion
 from tessera.fence import Fence
-from tessera.graders.base import Grader, assemble, run_check
+from tessera.graders.base import Grader, Shape, assemble, run_check, shared_constrain
 from tessera.graders.panels import PanelMode, member, panel_mode
 from tessera.judges import Completion, Judge, Message
 from tessera.results import CriterionResult, GradeResult, Verdict
@@ -158,6 +159,8 @@ class Jury(Grader):
     :mod:`tessera.graders.panels`. Each juror fits the response to its own window,
     so ``refit`` goes on the jurors. ``fence`` goes on the jurors built here from
     judges and specs, and jurors passed in as graders have to use the same one.
+    ``constrain`` goes on the jurors built here, and jurors passed in as graders keep
+    their own, see :mod:`tessera.constrain`.
     """
 
     takes_decision_models = True
@@ -175,6 +178,7 @@ class Jury(Grader):
         confidence: Share = "answered",
         panels: PanelMode | None = None,
         fence: Fence | None = None,
+        constrain: Constrain | None = None,
     ) -> None:
         if isinstance(jurors, str) or len(jurors) < 2:
             raise ValueError("a jury needs at least two jurors")
@@ -182,7 +186,9 @@ class Jury(Grader):
             raise ValueError(f"unknown method {method!r}")
         if confidence not in ("answered", "all"):
             raise ValueError(f"confidence should be answered or all, got {confidence!r}")
-        self.jurors = [member(j, concurrency=concurrency, fence=fence) for j in jurors]
+        self.jurors = [
+            member(j, concurrency=concurrency, fence=fence, constrain=constrain) for j in jurors
+        ]
         if weights is not None:
             if len(weights) != len(self.jurors):
                 raise ValueError("give one weight per juror")
@@ -208,6 +214,7 @@ class Jury(Grader):
             retries=first.retries,
             on_error=on_error,
             fence=fence,
+            constrain=shared_constrain(self.jurors, constrain),
         )
 
     def pool(self, criterion: Criterion, votes: Sequence[CriterionResult]) -> CriterionResult:
@@ -269,6 +276,10 @@ class Jury(Grader):
     async def grade(
         self, rubric: Rubric, response: str, *, query: str | None = None
     ) -> GradeResult:
+        if requires.used(rubric):
+            # the rule goes by the pooled verdicts, so the jury asks in layers itself
+            return await self._grade_with_requires(rubric, response, query)
+
         def failed(error: str) -> GradeResult:
             results = [
                 run_check(c, response)
@@ -294,6 +305,24 @@ class Jury(Grader):
             truncated=any(g.truncated for g in graded),
             sections=rubric.sections,
         )
+
+    async def _grade_judged(
+        self, criteria: Sequence[Criterion], response: str, query: str | None
+    ) -> tuple[list[CriterionResult], bool]:
+        # each juror fits the response to its own window, as in grade
+        self._votes_on_criteria()
+        graded = await self._each(
+            lambda j: j._grade_judged(criteria, response, query),
+            lambda error: (
+                [CriterionResult.failure(c, error, attempts=0) for c in criteria],
+                False,
+            ),
+        )
+        pooled = [self.pool(c, [found[i] for found, _ in graded]) for i, c in enumerate(criteria)]
+        return pooled, any(cut for _, cut in graded)
+
+    def _asks_in_layers(self, criteria: Sequence[Criterion]) -> bool:
+        return any(j._asks_in_layers(criteria) for j in self.jurors)
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
@@ -345,6 +374,8 @@ class Jury(Grader):
         parse: Callable[[str], T | None],
         repair: str,
         max_tokens: int | None = None,
+        *,
+        constraint: Constraint | None = None,
     ) -> tuple[T | None, Completion | None, int, str]:
         """Ask every juror the same prompt and return the winning answer.
 
@@ -352,10 +383,12 @@ class Jury(Grader):
         step labels of a process grade say, comes from the first juror that answered.
         A pairwise pick goes by vote too, and ties are broken the same way whatever
         order the jurors are in. With ``panels="legacy"`` a pick comes from the first
-        juror and a tie is broken by juror order, as in 0.4.
+        juror and a tie is broken by juror order, as in 0.4. A ``constraint`` goes to
+        every juror.
         """
+        shape: Shape = {} if constraint is None else {"constraint": constraint}
         answers = await self._each(
-            lambda j: j.ask(messages, parse, repair, max_tokens),
+            lambda j: j.ask(messages, parse, repair, max_tokens, **shape),
             lambda error: (None, None, 0, error),
         )
         calls = sum(a[2] for a in answers)

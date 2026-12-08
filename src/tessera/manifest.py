@@ -201,6 +201,7 @@ def describe_grader(grader: Grader) -> dict[str, Any]:
         "confidence",
         "panels",
         "refit",
+        "constrain",
     ):
         value = getattr(grader, name, None)
         if value is not None:

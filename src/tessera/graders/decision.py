@@ -85,6 +85,11 @@ class Decision(Grader):
         # nothing is generated, so no room is kept for output
         return Budget(self.context_window, reserve_output=0)
 
+    def _asks_in_layers(self, criteria: Sequence[Criterion]) -> bool:
+        # a rubric that fits one request is asked in one, layers only save requests
+        # when it is split over several
+        return len(criteria) > self.client.max_questions
+
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
         size = self.client.max_questions
         chunks = [criteria[i : i + size] for i in range(0, len(criteria), size)]

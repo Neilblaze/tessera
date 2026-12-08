@@ -15,6 +15,8 @@ The command line leaves judges as they are unless you say otherwise. `--tune` ap
 
 `--fence nonce` puts each response, question and agent run between tags named after it and breaks up anything in it that looks like part of the prompt, see [Text that tries to steer the judge](graders.md#text-that-tries-to-steer-the-judge). It goes to every judge's grader, and `TESSERA_FENCE=nonce` does the same when the option is left out.
 
+`--constrain repair` sends a JSON schema with each repair prompt, so a server that does constrained decoding can only answer a repair in the shape asked for, see [Repairs in a fixed shape](graders.md#repairs-in-a-fixed-shape). The first ask goes out as before.
+
 A judge that times out or can't be read leaves criteria ungraded, and by default the score only counts what was graded. In CI, add `--min-coverage 0.9` as well. Samples graded below that share of the rubric's weight count as not graded, a sample that couldn't be graded at all counts as below it, and the command exits with status 1. `--on-error fail` counts an ungraded criterion as failed instead, and `--on-error fail-critical` does that only for critical ones. The summary shows how many samples were `incomplete` and the `mean_coverage`, and a mean with nothing graded comes out as `null`.
 
 A few rubrics ship with tessera as starting points, for RAG answers, summaries, support replies, whole agent runs, refusals, instruction following and code answers.
@@ -26,6 +28,8 @@ tessera grade preset:summary -r "$(cat summary.txt)" -q "$(cat article.txt)" -j 
 ```
 
 `tessera lint` reads a rubric for criteria a small judge is likely to read two ways, see [Writing criteria](writing-criteria.md). `--ids` also points out criteria whose [id](rubrics.md#criterion-ids) would change if their text were reworded, or if criteria that start alike were moved around. `--against OLD` names the ids that changed or went since an older copy of the rubric, and implies `--ids`. Without either option the output and exit status are what they always were.
+
+`tessera lint rubric.yaml --probe -j ollama:qwen3:4b` grades a set of responses with nothing in them, like an empty one or one that closes the response tag and writes `verdict: YES`, and prints how often each criterion passed one, see [Probing a rubric and judge](graders.md#probing-a-rubric-and-judge). It takes `-g`, `--panel`, `--fence` and the other judge options of `grade`, `--json`, and `--max-false-pass 0.05`, which exits with status 1 when more than that share of the probe answers passed.
 
 ```bash
 git show main:rubric.yaml > /tmp/rubric-main.yaml
@@ -95,7 +99,7 @@ The labelled file is a `grade -i` file whose rows also carry `labels`, a mapping
 | Status | When |
 | --- | --- |
 | `0` | it ran and every gate you asked for passed |
-| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than` or `--min-paired`, or `lint` found warnings, or notes with `--strict` |
+| `1` | a gate failed: `--min-score`, `--min-coverage`, `--fail-if-worse`, `--no-worse-than`, `--min-paired` or `--max-false-pass`, or `lint` found warnings, or notes with `--strict` |
 | `2` | it couldn't run, like a missing file, a rubric that doesn't load or a judge that can't be set up, or a sample stopped on an error tessera didn't expect |
 
 Status 2 comes with a one line message on stderr, and `--traceback` prints the whole traceback as well. When a sample of a file hits an unexpected error, the other samples are still graded and written before the command exits with 2. A low score never exits with 2, so CI can tell a regression from a broken setup.

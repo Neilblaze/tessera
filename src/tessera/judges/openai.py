@@ -17,7 +17,8 @@ class OpenAICompatible(HTTPJudge):
     """Client for servers that speak the OpenAI chat completions API.
 
     That covers vLLM, llama.cpp's llama-server, LM Studio, SGLang, Ollama's ``/v1``
-    route and most hosted APIs.
+    route and most hosted APIs. A ``schema`` call option goes out as a strict
+    ``json_schema`` ``response_format``.
     """
 
     def __init__(
@@ -69,6 +70,12 @@ class OpenAICompatible(HTTPJudge):
         ):
             if options.get(key) is not None:
                 payload[key] = options[key]
+        if options.get("schema") is not None:
+            # a grader's constrained repair, see tessera.constrain
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": options["schema"], "strict": True},
+            }
         for extra in (self.extra_body, options.get("extra_body") or {}):
             for key, value in extra.items():
                 if isinstance(value, dict) and isinstance(payload.get(key), dict):

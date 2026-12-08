@@ -20,10 +20,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
-from tessera import observe
+from tessera import observe, requires
+from tessera.constrain import Constrain, Constraint
 from tessera.criterion import Criterion
 from tessera.fence import Fence
-from tessera.graders.base import Grader, assemble, run_check
+from tessera.graders.base import Grader, Shape, assemble, run_check, shared_constrain
 from tessera.graders.panels import PanelMode, member, panel_mode
 from tessera.judges import Completion, Judge, Message
 from tessera.metrics.calibration import GRID, SelectiveThreshold, selective_threshold
@@ -93,7 +94,9 @@ class Cascade(Grader):
     unless ``panels="legacy"``.
 
     ``fence`` goes on the stages built here from judges and specs, and stages passed
-    in as graders have to use the same one, see :mod:`tessera.fence`.
+    in as graders have to use the same one, see :mod:`tessera.fence`. ``constrain``
+    goes on the stages built here, and stages passed in as graders keep their own, see
+    :mod:`tessera.constrain`.
     """
 
     takes_decision_models = True
@@ -109,10 +112,13 @@ class Cascade(Grader):
         escalate_unscored: bool = False,
         abstain: float | None = None,
         fence: Fence | None = None,
+        constrain: Constrain | None = None,
     ) -> None:
         if isinstance(stages, str) or len(stages) < 2:
             raise ValueError("a cascade needs at least two stages")
-        self.stages = [member(s, concurrency=concurrency, fence=fence) for s in stages]
+        self.stages = [
+            member(s, concurrency=concurrency, fence=fence, constrain=constrain) for s in stages
+        ]
         self.panels: PanelMode = panel_mode(panels)
         if isinstance(threshold, (int, float)):
             thresholds = [float(threshold)] * (len(self.stages) - 1)
@@ -147,6 +153,7 @@ class Cascade(Grader):
             retries=first.retries,
             on_error=on_error,
             fence=fence,
+            constrain=shared_constrain(self.stages, constrain),
         )
 
     def sure(self, result: CriterionResult, stage: int) -> bool:
@@ -271,6 +278,9 @@ class Cascade(Grader):
     async def grade(
         self, rubric: Rubric, response: str, *, query: str | None = None
     ) -> GradeResult:
+        if requires.used(rubric):
+            # the rule goes by the answers that stood, so the cascade asks in layers itself
+            return await self._grade_with_requires(rubric, response, query)
         checked = {c.id: run_check(c, response) for c in rubric.criteria if c.check is not None}
         judged = [c for c in rubric.criteria if c.check is None]
         found, truncated = await self.escalate(judged, response, query, fit=True)
@@ -279,6 +289,15 @@ class Cascade(Grader):
         return assemble(
             results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
         )
+
+    async def _grade_judged(
+        self, criteria: Sequence[Criterion], response: str, query: str | None
+    ) -> tuple[list[CriterionResult], bool]:
+        # each stage fits the response to its own window, as in grade
+        return await self.escalate(criteria, response, query, fit=True)
+
+    def _asks_in_layers(self, criteria: Sequence[Criterion]) -> bool:
+        return any(s._asks_in_layers(criteria) for s in self.stages)
 
     async def judge_criteria(
         self, criteria: Sequence[Criterion], response: str, *, query: str | None = None
@@ -321,12 +340,15 @@ class Cascade(Grader):
         parse: Callable[[str], T | None],
         repair: str,
         max_tokens: int | None = None,
+        *,
+        constraint: Constraint | None = None,
     ) -> tuple[T | None, Completion | None, int, str]:
         """Free form prompts carry no confidence, so only a failed answer escalates."""
         calls = 0
         last: tuple[T | None, Completion | None, int, str] = (None, None, 0, "")
+        shape: Shape = {} if constraint is None else {"constraint": constraint}
         for stage in self.stages:
-            last = await stage.ask(messages, parse, repair, max_tokens)
+            last = await stage.ask(messages, parse, repair, max_tokens, **shape)
             calls += last[2]
             if last[0] is not None:
                 break

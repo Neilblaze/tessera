@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import Sequence
 from typing import Literal
 
+from tessera import constrain as constraining
 from tessera import observe, prompts
+from tessera.constrain import Constrain
 from tessera.criterion import Criterion
 from tessera.errors import ContextLengthError, JudgeError
 from tessera.fence import Fence
@@ -37,6 +39,11 @@ class Batched(Grader):
     ``fallback="unreadable"`` a batch the judge failed on leaves its criteria
     ungraded at once, and only a reply that couldn't be read, or a prompt the
     server found too long, is asked again one criterion at a time.
+
+    With ``constrain="repair"``, a reply that left criteria unread is first asked
+    once more as a batch, for those criteria only, with a JSON schema for their
+    verdicts, see :mod:`tessera.constrain`. What that still leaves unread is asked one
+    criterion at a time as before.
     """
 
     def __init__(
@@ -54,6 +61,7 @@ class Batched(Grader):
         fallback: Fallback = "always",
         refit: bool = False,
         fence: Fence | None = None,
+        constrain: Constrain | None = None,
     ) -> None:
         if max_criteria < 1:
             raise ValueError("max_criteria must be at least 1")
@@ -69,10 +77,16 @@ class Batched(Grader):
             on_error=on_error,
             refit=refit,
             fence=fence,
+            constrain=constrain,
         )
         self.max_criteria = max_criteria
         self.fallback: Fallback = fallback
         self._batch_tokens = max_tokens
+
+    def _asks_in_layers(self, criteria: Sequence[Criterion]) -> bool:
+        # a batch holds several criteria anyway, so a rubric with requires is asked in
+        # its usual batches and the rule applied after
+        return False
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
         # a batch needs room for at least the longest criteria it might hold
@@ -134,6 +148,7 @@ class Batched(Grader):
     ) -> list[CriterionResult]:
         messages = prompts.batch(chunk, response, query=query, fence=self.fence)
         parsed: dict[int, ParsedVerdict] = {}
+        repaired: set[int] = set()
         try:
             completion = await self.call_judge(
                 messages, temperature=self.temperature, max_tokens=self._answer_tokens(len(chunk))
@@ -157,6 +172,8 @@ class Batched(Grader):
                     len(parsed),
                     len(chunk),
                 )
+            if self.constrain == "repair" and self.retries:
+                repaired = await self._repair_chunk(chunk, messages, completion.text, parsed)
         results: list[CriterionResult] = []
         for index, criterion in enumerate(chunk):
             verdict = parsed.get(index)
@@ -164,5 +181,56 @@ class Batched(Grader):
                 results.append(await self.judge_one(criterion, response, query))
                 continue
             label = VERDICTS[verdict.label]
-            results.append(CriterionResult.from_verdict(criterion, label, verdict.reason))
+            result = CriterionResult.from_verdict(criterion, label, verdict.reason)
+            if index in repaired:
+                result = result.model_copy(update={"attempts": 2})
+            results.append(result)
         return results
+
+    async def _repair_chunk(
+        self,
+        chunk: list[Criterion],
+        messages: list[Message],
+        reply: str,
+        parsed: dict[int, ParsedVerdict],
+    ) -> set[int]:
+        """Ask once more, with a schema, for the verdicts of ``chunk`` the reply left
+        unread, and add those it gives to ``parsed``. Returns their indexes.
+
+        A judge that fails or refuses the schema leaves them to be asked one at a time,
+        as they would be without ``constrain``.
+        """
+        missing = [
+            i
+            for i, c in enumerate(chunk)
+            if i not in parsed or (parsed[i].label == "na" and not c.allow_na)
+        ]
+        if not missing or constraining.refused(self.judge):
+            return set()
+        constraint = constraining.batch(chunk, missing)
+        turn: list[Message] = [
+            *messages,
+            {"role": "assistant", "content": reply},
+            {"role": "user", "content": constraint.repair},
+        ]
+        observe.note_repair()
+        try:
+            completion = await self.call_judge(
+                turn,
+                temperature=self.temperature,
+                max_tokens=self._answer_tokens(len(missing)),
+                schema=constraint.schema,
+            )
+        except JudgeError as exc:
+            if constraining.refusal(exc):
+                constraining.note_refusal(self.judge, exc)
+            else:
+                _log.info(
+                    "repairing a batch failed on %s, asking one at a time, %s", self.judge.name, exc
+                )
+            return set()
+        answer, _ = split_reasoning(completion.text)
+        found = parse_batch(answer, len(chunk))
+        fixed = {i for i in missing if i in found}
+        parsed.update((i, found[i]) for i in fixed)
+        return fixed

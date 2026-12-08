@@ -97,6 +97,30 @@ Built in checks are `contains`, `regex`, `length`, `json`, `starts_with`, `ends_
 
 Other packages can add check types, and a rubric file names them by their `type` like a built in one, `{type: wordlist, words: [refund, return]}` say. Such a file only loads where the package that offers the type is installed, with this version of tessera or a newer one. A check type of your own is a subclass of `tessera.checks.BaseCheck`, which also works in Python without being a plugin, see [Plugins](plugins.md). When one raises, the criterion is left ungraded, as for your own function.
 
+## Criteria that need others
+
+Some criteria only make sense once another holds. "Puts the steps in the right order" says little about a response that gives no steps. `requires` names the ids of criteria in the same rubric that must hold first, as a list or a single id.
+
+```yaml
+criteria:
+  - requirement: Gives the steps to reset the router
+    id: gives-steps
+    weight: 2
+  - requirement: Puts the steps in the right order
+    requires: gives-steps
+  - requirement: Says to wait 30 seconds before plugging it back in
+    requires: [gives-steps]
+    critical: true
+```
+
+A prerequisite holds when it is met. For a scaled criterion that is a level at or above the middle of its scale, the line that marks it met in results, and for a check a value of at least 0.5. When a prerequisite is not met, or is N/A itself, the criterion that needs it is N/A with a reason like `skipped, needs gives-steps, which was not met`, and drops out of the score like any N/A. A `critical` criterion skipped this way gates nothing, since it didn't apply. When the judge failed on a prerequisite, the criteria that need it are graded as usual. Chains work, and checks can need criteria and be needed by them.
+
+The rubric refuses an id that isn't in it, a criterion that requires itself and criteria that require each other in a loop, and names them. `tessera validate` shows what each criterion needs. `tessera lint` notes a criterion that needs a penalty, since a penalty holds when the mistake is made.
+
+`PerCriterion`, `Logprob`, the panels made of them and `TrajectoryGrader` ask in layers, first the criteria that need nothing and then those whose prerequisites are settled, so a skipped criterion costs no judge call. Each layer waits for the one before. `Decision` does the same when the rubric is split over several requests. `Batched`, and `Decision` when the rubric fits one request, ask everything as usual and apply the rule after. `Holistic(run_checks=True)` keeps what a failed check ruled out from the judge and lists it as N/A, and plain `Holistic`, which gives one score, ignores `requires`.
+
+A rubric that uses `requires` needs tessera 0.6 or later, older versions refuse the key. A rubric without it dumps, fingerprints and grades as before.
+
 ## Presets
 
 A few rubrics ship with tessera as starting points. Load one with `Rubric.load("preset:rag-answer")`, or print it with `tessera presets rag-answer` and edit the copy.

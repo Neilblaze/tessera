@@ -176,6 +176,13 @@ def lint(rubric: Rubric) -> list[Issue]:
         issues.append(
             Issue(None, "note", "penalties-only", "only mistakes, so a response starts at 1")
         )
+    # a penalty is met when the mistake is there, which is rarely what requires means
+    weights = {c.id: c.weight for c in rubric.criteria}
+    for c in rubric.criteria:
+        for need in c.requires:
+            if weights.get(need, 0) < 0:
+                message = f"needs {need}, a penalty, so it is only graded when that mistake is made"
+                issues.append(Issue(c.id, "note", "requires-penalty", message))
     return sorted(issues, key=lambda i: i.level != "warning")
 
 

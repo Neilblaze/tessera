@@ -11,12 +11,14 @@ penalty criterion asks which response has less of the problem.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Literal
 
+from tessera import constrain as constraining
 from tessera import prompts
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader
@@ -83,6 +85,22 @@ def parse_winner(text: str) -> Pick | None:
     reason = _REASON.search(text)
     winner: Winner = "tie" if word in _TIES else "a" if word == "a" else "b"
     return Pick(winner, reason.group(1).strip() if reason else "")
+
+
+def _read_pick(text: str) -> Pick | None:
+    """A reply that is one JSON object with a winner, as a constrained repair sends,
+    read as JSON, and anything else as :func:`parse_winner` reads it."""
+    try:
+        found = json.loads(text.strip())
+    except (ValueError, RecursionError):
+        found = None
+    if isinstance(found, dict) and isinstance(found.get("winner"), str):
+        word = found["winner"].strip().lower()
+        if word in ("a", "b") or word in _TIES:
+            winner: Winner = "tie" if word in _TIES else "a" if word == "a" else "b"
+            reason = found.get("reason")
+            return Pick(winner, reason.strip() if isinstance(reason, str) else "")
+    return parse_winner(text)
 
 
 @dataclass(frozen=True)
@@ -175,6 +193,12 @@ class Pairwise:
         return a, b, query
 
     async def _ask(self, messages: list[Message]) -> tuple[Pick | None, int]:
+        if self.grader.constrain == "repair":
+            # a constrained repair answers in json, read so its reason comes out clean
+            pick, _, calls, _ = await self.grader.ask(
+                messages, _read_pick, REPAIR_PAIR, constraint=constraining.pick()
+            )
+            return pick, calls
         pick, _, calls, _ = await self.grader.ask(messages, parse_winner, REPAIR_PAIR)
         return pick, calls
 

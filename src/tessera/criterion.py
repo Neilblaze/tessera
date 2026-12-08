@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import math
 import re
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from pydantic import (
     WrapSerializer,
     WrapValidator,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -27,6 +29,12 @@ from tessera import plugins
 from tessera.checks import BUILT_IN_TYPES, Check, coerce, is_plugin_check, plugin_problem
 
 _NON_WORD = re.compile(r"[^a-z0-9]+")
+# pydantic 2.12 and later leave a field out by its value, older ones get a wrap serializer
+_EXCLUDE_IF = "exclude_if" in inspect.signature(Field).parameters
+
+
+def _empty(value: Any) -> bool:
+    return not value
 
 
 def slugify(text: str, max_words: int = 6) -> str:
@@ -130,6 +138,10 @@ class Criterion(BaseModel):
 
     A criterion with a ``check`` is decided in Python and never reaches the judge.
     The requirement text defaults to a description of the check.
+
+    ``requires`` names criteria of the same rubric that must hold first. When one of
+    them came out unmet or N/A, this one is N/A and the judge is not asked, see
+    :mod:`tessera.requires`. Rubric files with it need tessera 0.6 or later.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -145,6 +157,19 @@ class Criterion(BaseModel):
         Check | None, WrapValidator(_keep_plugin_check), WrapSerializer(_dump_check)
     ] = None
     section: str | None = None
+    # ids of criteria that must hold first. left out of every dump while empty, so a
+    # criterion without it dumps and fingerprints exactly as before it existed
+    requires: tuple[str, ...] = Field(default=(), exclude_if=_empty) if _EXCLUDE_IF else ()
+
+    if not _EXCLUDE_IF:
+
+        @model_serializer(mode="wrap")
+        def _leave_out_empty_requires(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+            # no return type, so json schemas still list the fields
+            data = handler(self)
+            if not self.requires and isinstance(data, dict):
+                data.pop("requires", None)
+            return data
 
     def __init__(self, requirement: str | None = None, /, **data: Any) -> None:
         if requirement is not None:
@@ -180,6 +205,22 @@ class Criterion(BaseModel):
         if not math.isfinite(value):
             raise ValueError("weight must be a finite number")
         return value
+
+    @field_validator("requires", mode="before")
+    @classmethod
+    def _one_or_many(cls, value: Any) -> Any:
+        # a single id reads as a list of one, and null as none
+        if value is None:
+            return ()
+        return (value,) if isinstance(value, str) else value
+
+    @field_validator("requires")
+    @classmethod
+    def _clean_requires(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not need.strip() for need in value):
+            raise ValueError("requires holds an empty id")
+        # an id named twice counts once
+        return tuple(dict.fromkeys(value))
 
     @property
     def is_penalty(self) -> bool:

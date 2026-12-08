@@ -112,6 +112,10 @@ class Rubric(BaseModel):
                 criterion if cid == criterion.id else criterion.model_copy(update={"id": cid})
             )
         object.__setattr__(self, "criteria", tuple(fixed))
+        if any(c.requires for c in fixed):
+            from tessera.requires import validate
+
+            validate(fixed)
         return self
 
     def _check_sections(self) -> None:

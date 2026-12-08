@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tessera import prompts
+from tessera import prompts, requires
 from tessera.agents.trajectory import Trajectory, render_step
 from tessera.criterion import Criterion
 from tessera.graders.base import Grader, assemble, run_check
@@ -162,9 +162,18 @@ class TrajectoryGrader:
             parts = await asyncio.gather(*(on_window(criterion, w) for w in windows))
             return combine(criterion, list(parts))
 
-        found = await asyncio.gather(*(judge(c) for c in whole), *(on_answer(c) for c in final))
-        by_id = {**checked, **{r.id: r for r in found}}
-        results = [by_id[c.id] for c in rubric.criteria]
+        if requires.used(rubric):
+
+            async def ask(criteria: list[Criterion]) -> list[CriterionResult]:
+                asked = (on_answer(c) if FINAL in c.tags else judge(c) for c in criteria)
+                return list(await asyncio.gather(*asked))
+
+            # a criterion whose prerequisite didn't hold is never asked about any window
+            results = await requires.in_layers(rubric, checked, ask)
+        else:
+            found = await asyncio.gather(*(judge(c) for c in whole), *(on_answer(c) for c in final))
+            by_id = {**checked, **{r.id: r for r in found}}
+            results = [by_id[c.id] for c in rubric.criteria]
         return assemble(
             results,
             on_error=self.grader.on_error,

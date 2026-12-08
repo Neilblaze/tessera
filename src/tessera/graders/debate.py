@@ -15,10 +15,12 @@ import asyncio
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
+from tessera import constrain as constraining
 from tessera import prompts
+from tessera.constrain import Constrain, Constraint
 from tessera.criterion import Criterion
 from tessera.fence import Fence
-from tessera.graders.base import VERDICTS, Grader
+from tessera.graders.base import VERDICTS, Grader, Shape, shared_constrain
 from tessera.graders.jury import Method, _winner, pool
 from tessera.graders.panels import PanelMode, panel_mode
 from tessera.graders.per_criterion import PerCriterion
@@ -74,7 +76,8 @@ class Debate(Grader):
     :mod:`tessera.graders.panels`.
 
     ``fence`` goes on the debaters built here from judges and specs, and debaters
-    passed in as graders have to use the same one.
+    passed in as graders have to use the same one. ``constrain`` goes on the debaters
+    built here, and each debater's repairs follow its own, see :mod:`tessera.constrain`.
     """
 
     def __init__(
@@ -89,13 +92,16 @@ class Debate(Grader):
         panels: PanelMode | None = None,
         refit: bool = False,
         fence: Fence | None = None,
+        constrain: Constrain | None = None,
     ) -> None:
         if isinstance(debaters, str) or len(debaters) < 2:
             raise ValueError("a debate needs at least two debaters")
         if rounds < 1:
             raise ValueError("rounds must be at least 1")
         self.debaters = [
-            d if isinstance(d, Grader) else PerCriterion(d, concurrency=concurrency, fence=fence)
+            d
+            if isinstance(d, Grader)
+            else PerCriterion(d, concurrency=concurrency, fence=fence, constrain=constrain)
             for d in debaters
         ]
         self.panels: PanelMode = panel_mode(panels)
@@ -112,6 +118,7 @@ class Debate(Grader):
             on_error=on_error,
             refit=refit,
             fence=fence,
+            constrain=shared_constrain(self.debaters, constrain),
         )
 
     def prompt_for_overhead(self, criteria: Sequence[Criterion]) -> list[Message]:
@@ -183,8 +190,9 @@ class Debate(Grader):
             asked = prompts.scaled(criterion, response, query=query, fence=self.fence)
             messages = prompts.with_views(asked, others, fence=self.fence)
             repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+            shape = debater._shape(lambda: constraining.score(scale.low, scale.high))
             score, _, used, _ = await debater.ask(
-                messages, lambda text: parse_score(text, scale.low, scale.high), repair
+                messages, lambda text: parse_score(text, scale.low, scale.high), repair, **shape
             )
             if isinstance(score, ParsedScore):
                 found = CriterionResult.from_level(criterion, score.value, score.reason)
@@ -200,7 +208,8 @@ class Debate(Grader):
         asked = prompts.binary(criterion, response, query=query, fence=self.fence)
         messages = prompts.with_views(asked, others, fence=self.fence)
         repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
-        verdict, _, used, _ = await debater.ask(messages, parse, repair)
+        shape = debater._shape(lambda: constraining.verdict(criterion))
+        verdict, _, used, _ = await debater.ask(messages, parse, repair, **shape)
         if verdict is None:
             return previous.model_copy(update={"attempts": used})
         found = CriterionResult.from_verdict(criterion, VERDICTS[verdict.label], verdict.reason)
@@ -255,15 +264,19 @@ class Debate(Grader):
         parse: Callable[[str], T | None],
         repair: str,
         max_tokens: int | None = None,
+        *,
+        constraint: Constraint | None = None,
     ) -> tuple[T | None, Completion | None, int, str]:
         """Every debater answers and the answers go to a vote.
 
-        With ``panels="legacy"`` only the first debater answers, as in 0.4.
+        With ``panels="legacy"`` only the first debater answers, as in 0.4. A
+        ``constraint`` goes to every debater that answers.
         """
+        shape: Shape = {} if constraint is None else {"constraint": constraint}
         if self.panels == "legacy":
-            return await super().ask(messages, parse, repair, max_tokens)
+            return await super().ask(messages, parse, repair, max_tokens, **shape)
         answers = await asyncio.gather(
-            *(d.ask(messages, parse, repair, max_tokens) for d in self.debaters)
+            *(d.ask(messages, parse, repair, max_tokens, **shape) for d in self.debaters)
         )
         calls = sum(a[2] for a in answers)
         parsed = [(a[0], a[1], 1.0) for a in answers if a[0] is not None]

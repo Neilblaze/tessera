@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from tessera import prompts
+from tessera import constrain as constraining
+from tessera import prompts, requires
 from tessera.criterion import Criterion, Scale
 from tessera.errors import GradingError
 from tessera.graders.base import Grader, assemble, run_check
@@ -60,6 +61,13 @@ class Holistic(Grader):
             return await self._judge_whole(rubric.criteria, response, query)
         checked = [run_check(c, response) for c in rubric.criteria if c.check is not None]
         judged = [c for c in rubric.criteria if c.check is None]
+        if requires.used(rubric):
+            # the judge's verdicts aren't known one by one, so only the checks can rule
+            # criteria out. those the checks ruled out are left out of what it reads
+            settled = requires.settle(requires.order(rubric.criteria), {r.id: r for r in checked})
+            judged = [c for c in judged if c.id not in settled]
+            # the skipped ones are listed with the checks, N/A drops out of the score
+            checked = [settled[c.id] for c in rubric.criteria if c.id in settled]
         if not judged:
             return assemble(checked, on_error=self.on_error)
         whole = await self._judge_whole(judged, response, query)
@@ -92,8 +100,9 @@ class Holistic(Grader):
         messages = prompts.holistic(criteria, response, self.scale, query=query, fence=self.fence)
         low, high = self.scale.low, self.scale.high
         repair = prompts.render(prompts.REPAIR_SCALED, low=str(low), high=str(high))
+        shape = self._shape(lambda: constraining.score(low, high))
         parsed, _, _, error = await self.ask(
-            messages, lambda text: parse_score(text, low, high), repair
+            messages, lambda text: parse_score(text, low, high), repair, **shape
         )
         max_score = sum(c.weight for c in criteria if c.weight > 0)
         if parsed is None:

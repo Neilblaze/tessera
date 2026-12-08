@@ -9,11 +9,13 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
-from typing import Any, ClassVar, Literal, TypeVar
+from typing import Any, ClassVar, Literal, TypedDict, TypeVar
 
-from tessera import observe, prompts
+from tessera import constrain as constraining
+from tessera import observe, prompts, requires
 from tessera._sync import run_sync
 from tessera.checks import BUILT_IN_CHECKS, FunctionCheck, Outcome
+from tessera.constrain import Constrain, Constraint
 from tessera.criterion import Criterion
 from tessera.errors import ContextLengthError, ContextOverflowError, JudgeError
 from tessera.fence import Fence, fence_mode
@@ -28,6 +30,14 @@ from tessera.tokens import Budget, estimate_messages, estimate_tokens, truncate_
 
 FitPolicy = Literal["truncate", "error"]
 T = TypeVar("T")
+
+
+class Shape(TypedDict, total=False):
+    """The keyword :meth:`Grader.ask` takes with ``constrain`` on, empty with it off."""
+
+    constraint: Constraint
+
+
 # maps the judge's probability that a criterion is met to a better one, a fitted
 # PlattScaler say
 Calibrator = Callable[[float], float]
@@ -63,6 +73,8 @@ class Grader(ABC):
     ``fence="nonce"`` puts the response and the question between tags named after
     them and breaks up anything in them that looks like part of the prompt, see
     :mod:`tessera.fence`. ``TESSERA_FENCE=nonce`` does that for every grader.
+    ``constrain="repair"`` sends a JSON schema for the answer with each repair prompt,
+    never with the first ask, see :mod:`tessera.constrain`.
     """
 
     # decision models answer typed questions and write no text, only graders built
@@ -74,6 +86,7 @@ class Grader(ABC):
     takes_fence: ClassVar[bool] = True
     # what __init__ sets, here for subclasses that never call it
     fence: Fence = "plain"
+    constrain: Constrain | None = None
 
     def __init__(
         self,
@@ -88,11 +101,13 @@ class Grader(ABC):
         on_error: ErrorPolicy = "exclude",
         refit: bool = False,
         fence: Fence | None = None,
+        constrain: Constrain | None = None,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         if retries < 0:
             raise ValueError("retries can't be negative")
+        self.constrain = constraining.mode(constrain)
         self.judge = resolve(judge)
         if judge_kind(self.judge) == "decision" and not self.takes_decision_models:
             raise TypeError(
@@ -149,6 +164,8 @@ class Grader(ABC):
     async def grade(
         self, rubric: Rubric, response: str, *, query: str | None = None
     ) -> GradeResult:
+        if requires.used(rubric):
+            return await self._grade_with_requires(rubric, response, query)
         # checks see the full response, only the judge gets the truncated one
         checked = {c.id: run_check(c, response) for c in rubric.criteria if c.check is not None}
         judged = [c for c in rubric.criteria if c.check is None]
@@ -161,6 +178,42 @@ class Grader(ABC):
         return assemble(
             results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
         )
+
+    async def _grade_with_requires(
+        self, rubric: Rubric, response: str, query: str | None
+    ) -> GradeResult:
+        """:meth:`grade` for a rubric whose criteria require others, see
+        :mod:`tessera.requires`. The criteria are asked in layers when that saves calls,
+        and all at once with the rule applied after when it doesn't."""
+        checked = {c.id: run_check(c, response) for c in rubric.criteria if c.check is not None}
+        judged = [c for c in rubric.criteria if c.check is None]
+        truncated = False
+
+        async def ask(criteria: list[Criterion]) -> list[CriterionResult]:
+            nonlocal truncated
+            found, cut = await self._grade_judged(criteria, response, query)
+            truncated = truncated or cut
+            return found
+
+        if judged and not self._asks_in_layers(judged):
+            by_id = {**checked, **{r.id: r for r in await ask(judged)}}
+            results = requires.apply(rubric, [by_id[c.id] for c in rubric.criteria])
+        else:
+            results = await requires.in_layers(rubric, checked, ask)
+        return assemble(
+            results, on_error=self.on_error, truncated=truncated, sections=rubric.sections
+        )
+
+    async def _grade_judged(
+        self, criteria: Sequence[Criterion], response: str, query: str | None
+    ) -> tuple[list[CriterionResult], bool]:
+        """What :meth:`grade` does with the criteria the judge reads, for some of them.
+        Returns the results and whether the response or query was cut."""
+        return await self._fit_and_judge(criteria, response, query)
+
+    def _asks_in_layers(self, criteria: Sequence[Criterion]) -> bool:
+        """Whether asking about ``criteria`` a layer at a time saves judge calls."""
+        return True
 
     async def _fit_and_judge(
         self, criteria: Sequence[Criterion], response: str, query: str | None = None
@@ -265,13 +318,19 @@ class Grader(ABC):
                 return None
             return parsed
 
-        parsed, completion, attempts, error = await self.ask(messages, parse, repair)
+        shape = self._shape(lambda: constraining.verdict(criterion))
+        parsed, completion, attempts, error = await self.ask(messages, parse, repair, **shape)
         if parsed is None:
             return CriterionResult.failure(
                 criterion, error, raw=completion.text if completion else None, attempts=attempts
             )
         result = CriterionResult.from_verdict(criterion, VERDICTS[parsed.label], parsed.reason)
         return result.model_copy(update={"attempts": attempts})
+
+    def _shape(self, make: Callable[[], Constraint]) -> Shape:
+        """``{"constraint": make()}`` with ``constrain`` on, to pass to :meth:`ask`, and
+        nothing with it off, so a subclass's own ``ask`` is called as before."""
+        return {"constraint": make()} if self.constrain == "repair" else {}
 
     async def judge_scaled(
         self, criterion: Criterion, response: str, query: str | None = None
@@ -280,8 +339,9 @@ class Grader(ABC):
         assert scale is not None
         messages = prompts.scaled(criterion, response, query=query, fence=self.fence)
         repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+        shape = self._shape(lambda: constraining.score(scale.low, scale.high))
         parsed, completion, attempts, error = await self.ask(
-            messages, lambda text: parse_score(text, scale.low, scale.high), repair
+            messages, lambda text: parse_score(text, scale.low, scale.high), repair, **shape
         )
         if parsed is None:
             return CriterionResult.failure(
@@ -301,8 +361,9 @@ class Grader(ABC):
         scale = criterion.scale
         if scale is not None:
             repair = prompts.render(prompts.REPAIR_SCALED, low=str(scale.low), high=str(scale.high))
+            shape = self._shape(lambda: constraining.score(scale.low, scale.high))
             score, completion, attempts, error = await self.ask(
-                messages, lambda text: parse_score(text, scale.low, scale.high), repair
+                messages, lambda text: parse_score(text, scale.low, scale.high), repair, **shape
             )
             if score is None:
                 raw = completion.text if completion else None
@@ -318,7 +379,8 @@ class Grader(ABC):
             return parsed
 
         repair = prompts.render(prompts.REPAIR_BINARY, choices=prompts.choices(criterion))
-        verdict, completion, attempts, error = await self.ask(messages, parse, repair)
+        shape = self._shape(lambda: constraining.verdict(criterion))
+        verdict, completion, attempts, error = await self.ask(messages, parse, repair, **shape)
         if verdict is None:
             raw = completion.text if completion else None
             return CriterionResult.failure(criterion, error, raw=raw, attempts=attempts)
@@ -331,32 +393,60 @@ class Grader(ABC):
         parse: Callable[[str], T | None],
         repair: str,
         max_tokens: int | None = None,
+        *,
+        constraint: Constraint | None = None,
     ) -> tuple[T | None, Completion | None, int, str]:
         """Call the judge and parse, re asking up to ``retries`` times.
 
         Returns the parsed value or None, the last completion, the number of calls
         made and the last error message.
+
+        With ``constraint``, each repair asks for JSON with the constraint's prompt and
+        sends its schema, see :mod:`tessera.constrain`. The first call never does. A
+        judge that refuses the schema gets the plain repair at once, and no schema
+        after that, so the call it refused is the only one added.
         """
         tokens = max_tokens or self.max_tokens
         completion: Completion | None = None
         error = ""
+        # the repair turns asking for json, while messages keeps the plain ones
+        shaped: list[Message] | None = None
+        refused = 0
         for attempt in range(1, self.retries + 2):
             if attempt > 1:
                 observe.note_repair()
                 _log.info("%s, asking %s again (call %d)", error, self.judge.name, attempt)
             try:
-                completion = await self.call_judge(
-                    messages, temperature=self.temperature, max_tokens=tokens
-                )
+                if shaped is not None and not constraining.refused(self.judge):
+                    assert constraint is not None
+                    try:
+                        completion = await self.call_judge(
+                            shaped,
+                            temperature=self.temperature,
+                            max_tokens=tokens,
+                            schema=constraint.schema,
+                        )
+                    except JudgeError as exc:
+                        if not constraining.refusal(exc):
+                            raise
+                        constraining.note_refusal(self.judge, exc)
+                        refused += 1
+                        completion = await self.call_judge(
+                            messages, temperature=self.temperature, max_tokens=tokens
+                        )
+                else:
+                    completion = await self.call_judge(
+                        messages, temperature=self.temperature, max_tokens=tokens
+                    )
             except JudgeError as exc:
                 if self.on_error == "raise":
                     raise
                 _log.warning("judge %s failed, %s", self.judge.name, exc)
-                return None, completion, attempt, f"judge failed, {exc}"
+                return None, completion, attempt + refused, f"judge failed, {exc}"
             answer, _ = split_reasoning(completion.text)
             parsed = parse(answer)
             if parsed is not None:
-                return parsed, completion, attempt, ""
+                return parsed, completion, attempt + refused, ""
             if not answer and completion.finish_reason == "length":
                 # spent the whole budget thinking, give it more room next time
                 error = "ran out of tokens before answering"
@@ -379,13 +469,28 @@ class Grader(ABC):
                 if self._room(turn) < tokens:
                     # the reasoning would push the repair turn past the window
                     reply = answer
+                elif constraint is not None:
+                    shown: list[Message] = [
+                        *(shaped or messages),
+                        {"role": "assistant", "content": reply},
+                        {"role": "user", "content": constraint.repair},
+                    ]
+                    if self._room(shown) < tokens:
+                        reply = answer
+            if constraint is not None:
+                shaped = [
+                    *(messages if shaped is None else shaped),
+                    {"role": "assistant", "content": reply},
+                    {"role": "user", "content": constraint.repair},
+                ]
             messages = [
                 *messages,
                 {"role": "assistant", "content": reply},
                 {"role": "user", "content": repair},
             ]
-        _log.warning("no answer from %s in %d calls, %s", self.judge.name, attempt, error)
-        return None, completion, attempt, error
+        calls = attempt + refused
+        _log.warning("no answer from %s in %d calls, %s", self.judge.name, calls, error)
+        return None, completion, calls, error
 
     def _room(self, messages: Sequence[Message]) -> int:
         """Tokens the window has left for a reply to ``messages``, by the estimate."""
@@ -477,6 +582,15 @@ def choose_fence(grader: Grader, given: Fence | None) -> Fence:
     return found.pop() if found else "plain"
 
 
+def shared_constrain(team: Sequence[Grader], given: Constrain | None) -> Constrain | None:
+    """A panel's ``constrain``, ``given`` or else the one its members that send prompts
+    all have. The panel's own only matters for prompts it asks its members itself."""
+    if given is not None:
+        return constraining.mode(given)
+    found = {m.constrain for m in team if writes_prompts(m)}
+    return found.pop() if len(found) == 1 else None
+
+
 def run_check(criterion: Criterion, response: str) -> CriterionResult:
     assert criterion.check is not None
     try:
@@ -553,4 +667,7 @@ def grade_checks(rubric: Rubric, response: str) -> GradeResult:
     missing = [c.id for c in rubric.criteria if c.check is None]
     if missing:
         raise ValueError(f"criteria {missing} need a judge, pass judge= or grader=")
-    return assemble([run_check(c, response) for c in rubric.criteria], sections=rubric.sections)
+    results = [run_check(c, response) for c in rubric.criteria]
+    if requires.used(rubric):
+        results = requires.apply(rubric, results)
+    return assemble(results, sections=rubric.sections)

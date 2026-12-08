@@ -712,8 +712,8 @@ def _resuming(
             match = f". Pass --tokens {used} to match" if used in tokens.ESTIMATORS else ""
             print(
                 f"tessera: {args.output} was graded with the {used} token estimator, says "
-                f"{kept}, and this run uses {now}, so long responses may be cut in other "
-                f"places{match}",
+                f"{kept}, and this run uses {now}, so long responses, agent run steps and "
+                f"debate reasons may be cut in other places{match}",
                 file=sys.stderr,
             )
         was, mode = _panels_used(found), getattr(grader, "panels", None)

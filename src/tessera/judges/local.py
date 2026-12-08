@@ -10,6 +10,7 @@ Needs the ``local`` extra, ``pip install "tessera-evals[local]"``.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import threading
 from collections.abc import Mapping, Sequence
@@ -19,6 +20,7 @@ from tessera.errors import JudgeError
 from tessera.judges.base import Completion, Message, shape_messages
 
 SpecialTokens = Literal["escape", "keep"]
+SPECIAL_TOKENS_ENV = "TESSERA_SPECIAL_TOKENS"
 
 
 class Transformers:
@@ -34,7 +36,9 @@ class Transformers:
     reply. To stop that, a space goes after the first character of each control token
     the model's template uses, and of its bos and eos tokens, in every message before
     the template reads it. That is ``special_tokens="escape"``, the default.
-    ``special_tokens="keep"`` leaves the messages as they are.
+    ``special_tokens="keep"`` leaves the messages as they are, and
+    ``TESSERA_SPECIAL_TOKENS=keep`` does the same for every judge not given a setting,
+    on the command line and in the MCP server too.
     """
 
     def __init__(
@@ -54,8 +58,7 @@ class Transformers:
             raise ValueError(
                 f"special_tokens should be escape, keep or None, got {special_tokens!r}"
             )
-        # None is the default, which escapes
-        self.special_tokens: SpecialTokens = special_tokens or "escape"
+        self.special_tokens: SpecialTokens = special_tokens or _special_tokens_env()
         # read from the tokenizer once it is loaded
         self._controls: re.Pattern[str] | None = None
         self._controls_read = False
@@ -260,3 +263,13 @@ def control_pattern(tokenizer: Any) -> re.Pattern[str] | None:
     """A pattern for :func:`control_tokens`, None when the tokenizer has none."""
     tokens = control_tokens(tokenizer)
     return re.compile("|".join(re.escape(t) for t in tokens)) if tokens else None
+
+
+def _special_tokens_env() -> SpecialTokens:
+    """``TESSERA_SPECIAL_TOKENS``, or escape when it says nothing."""
+    found = os.environ.get(SPECIAL_TOKENS_ENV, "").strip().lower()
+    if not found:
+        return "escape"
+    if found not in ("escape", "keep"):
+        raise ValueError(f"{SPECIAL_TOKENS_ENV} should be escape or keep, got {found!r}")
+    return "keep" if found == "keep" else "escape"

@@ -1,10 +1,12 @@
 """How panels answer prompts that aren't a plain criterion against a response.
 
 Agent runs, step labels, pairwise comparisons, blame, grounding and MQM build their
-own prompts. By default, ``panels="full"``, a panel answers those as the panel it
-is. A Jury pools the answers with its ``method`` and gives a confidence, a Cascade
-escalates unsure answers and a Debate argues them out. The reason a Jury or Debate
-gives also says how many of its members failed, when any did.
+own prompts. By default, ``panels="full"``, a panel grades the windows of an agent
+run as the panel it is. A Jury pools the answers with its ``method`` and gives a
+confidence, a Cascade escalates unsure answers and a Debate argues them out. A Jury
+and a Debate ask every member about the other prompts, and their verdicts and
+pairwise picks go by vote. The reason a Jury or Debate gives also says how many of
+its members failed, when any did.
 
 ``panels="legacy"``, or ``TESSERA_PANELS=legacy`` for every panel, keeps the 0.4
 answers, made with less than the whole panel. A Debate asks only its first

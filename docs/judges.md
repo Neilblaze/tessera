@@ -25,7 +25,7 @@ await rubric.grade(answer, judge="vllm:Qwen/Qwen3-4B-Instruct-2507@http://gpu-bo
 | `transformers` | in process | needs the `local` extra |
 | `openai`, `openrouter`, `groq`, `together`, `hf` | hosted | key from `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` or `HF_TOKEN` |
 
-A hosted provider's key goes to that provider. If an `@url` points it somewhere else, say a proxy, the key only goes along with `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, or pass `api_key` yourself. Otherwise it stays behind, and the `tessera` logger says so once for each host, naming the key, so a proxy that answers 401 has a reason next to it. On the command line `-v` shows that line. `TESSERA_FORWARD_KEYS=0` holds keys back without it.
+A hosted provider's key goes to that provider. If an `@url` points it somewhere else, say a proxy, the key only goes along with `forward_keys=True` or `TESSERA_FORWARD_KEYS=1`, or pass `api_key` yourself. Otherwise it stays behind, and the `tessera` logger says so once for each key and host, naming the key, so a proxy that answers 401 has a reason next to it. On the command line `-v` shows that line. `TESSERA_FORWARD_KEYS=0` holds keys back without it.
 
 Decision models such as Jev, Clef and Laya have specs of their own, `jev:`, `cloudflare:`, `laya:` and `systemone:`, and a grader of their own. See [Decision models](decision-models.md).
 
@@ -115,7 +115,7 @@ It returns token probabilities too, so the `Logprob` grader works with it.
 
 The chat template reads a control token like `<|im_end|>` in a message as the real thing, so a response that holds one can end its turn and write the judge's reply. To stop that, the judge puts a space after the first character of each control token before the template reads the messages. That is `special_tokens="escape"`, the default. The control tokens are the tokenizer's special tokens that its chat template writes, plus its bos and eos tokens. This only changes messages that hold one.
 
-`special_tokens="keep"` leaves the messages as they are.
+`special_tokens="keep"` leaves the messages as they are, and `TESSERA_SPECIAL_TOKENS=keep` does the same for every `transformers` judge not given a setting, the ones built from a spec on the command line or in the MCP server included.
 
 ```python
 judge = Transformers("Qwen/Qwen3-1.7B", special_tokens="keep")

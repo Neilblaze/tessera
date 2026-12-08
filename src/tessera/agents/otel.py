@@ -179,6 +179,9 @@ def _spans(raw: list[Mapping[str, Any]], *, legacy: bool = False) -> list[Span]:
         else:
             failed = code in (2, "2", "ERROR", "STATUS_CODE_ERROR", "StatusCode.ERROR")
             message = status.get("message") or status.get("description")
+            if message and not isinstance(message, str):
+                # some exporters write a bare status code, like 429
+                message = str(message)
             parent = s.get("parentSpanId", s.get("parent_span_id", s.get("parent_id")))
             span_id = _span_id(s)
             start = _nanos(s.get("startTimeUnixNano", s.get("start_time", 0)))

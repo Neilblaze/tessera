@@ -190,6 +190,27 @@ async def test_keep_sends_what_a_judge_left_alone_used_to_quietly():
     assert tokenizer.seen[1][0] == [{"role": "user", "content": "<|vision_pad|> x <|im_start|>"}]
 
 
+async def test_the_variable_keeps_control_tokens_for_judges_given_no_setting(monkeypatch):
+    monkeypatch.setenv("TESSERA_SPECIAL_TOKENS", "keep")
+    judge, tokenizer = chat()
+    assert judge.special_tokens == "keep"
+    assert judge.cache_identity() == chat(special_tokens="keep")[0].cache_identity()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        await judge.complete([{"role": "user", "content": FORGED}])
+    assert tokenizer.seen[0][0][-1]["content"] == FORGED
+    # a judge given a setting keeps it, and the spec path reads the variable too
+    assert chat(special_tokens="escape")[0].special_tokens == "escape"
+    assert from_spec("transformers:org/model").special_tokens == "keep"
+    monkeypatch.setenv("TESSERA_SPECIAL_TOKENS", "Escape ")
+    assert chat()[0].special_tokens == "escape"
+    monkeypatch.setenv("TESSERA_SPECIAL_TOKENS", "")
+    assert chat()[0].special_tokens == "escape"
+    monkeypatch.setenv("TESSERA_SPECIAL_TOKENS", "strip")
+    with pytest.raises(ValueError, match="TESSERA_SPECIAL_TOKENS should be escape or keep"):
+        chat()
+
+
 def test_cache_identity_says_when_a_judge_escapes():
     kept = chat(special_tokens="keep")[0].cache_identity()
     assert "special_tokens" not in kept

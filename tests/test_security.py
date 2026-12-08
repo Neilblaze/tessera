@@ -42,7 +42,7 @@ KEYS = (
 def clean_env(monkeypatch, caplog):
     for name in KEYS:
         monkeypatch.delenv(name, raising=False)
-    # every test hears about each host afresh
+    # every test hears about each key and host afresh
     monkeypatch.setattr(key_rules, "_told", set())
     caplog.set_level(logging.WARNING, logger="tessera")
 
@@ -93,6 +93,12 @@ def test_key_to_another_host_stays_behind_and_says_so_once(monkeypatch, caplog):
     assert quiet(from_spec, "openai:m@https://proxy.example:8443/v1").api_key is None
     assert "proxy.example:8443" in held_back(caplog)[1]
     assert len(held_back(caplog)) == 2
+    # and so does another key for the same host, like a gateway for several providers
+    monkeypatch.setenv("GROQ_API_KEY", "gq-real")
+    assert quiet(from_spec, "groq:m@https://proxy.example/v1").api_key is None
+    assert quiet(from_spec, "groq:other@https://proxy.example/v1").api_key is None
+    assert held_back(caplog)[2].startswith("GROQ_API_KEY was not sent to proxy.example,")
+    assert len(held_back(caplog)) == 3
 
 
 def test_a_password_in_the_url_stays_out_of_the_log(monkeypatch, caplog):

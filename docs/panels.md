@@ -98,7 +98,7 @@ The others' reasons are cut short to keep prompts small.
 
 ## Agent runs and other prompts
 
-Grading an agent run, labelling steps, pairwise comparisons, blame, grounding and MQM all build their own prompts instead of asking about a criterion against a response. A panel answers those as the whole panel.
+Grading an agent run, labelling steps, pairwise comparisons, blame, grounding and MQM all build their own prompts instead of asking about a criterion against a response. A jury and a debate ask every member about those, and agent runs are graded by the whole panel.
 
 ```python
 from tessera.agents import TrajectoryGrader
@@ -107,7 +107,7 @@ jury = Jury(jurors)
 result = await TrajectoryGrader(jury).grade(rubric, run)
 ```
 
-The windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts, like pairwise picks and blame, go to every juror or debater and are put to a vote, and a tie between jurors comes out the same whatever order they are in.
+The windows of an agent run are graded by the whole panel, the same way a plain response is. A jury pools them with its method and reports a confidence, a cascade escalates unsure answers, and a debate argues each one out. Other prompts go to every juror or debater. Verdicts, like a grounding claim or one of blame's step by step questions, and pairwise picks are put to a vote, and a tie comes out the same whatever order the members are in. Scores take the weighted median. Other answers, like step labels, MQM spans and the step blame names all at once or by binary search, come from the first member that answered. A cascade asks its stages about those other prompts in turn, and moves on only when an answer fails, since they carry no confidence.
 
 A cascade stage escalates an agent run window only when it reports a confidence for it. A jury does, while a `Logprob` stage reads token probabilities only for a plain response, so in front of agent runs put a jury first, or expect only failed answers to move on.
 

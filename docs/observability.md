@@ -32,10 +32,11 @@ logging.basicConfig(level=logging.INFO)
 
 | Logger | What it says |
 | --- | --- |
-| `tessera.judge` | each call at debug level, HTTP retries at info |
+| `tessera.judge` | each call at debug level, HTTP retries at info, and an API key held back from a host that isn't its provider's at warning |
 | `tessera.grader` | repair prompts and fallbacks at info, criteria the judge failed on at warning |
 | `tessera.cache` | hits and misses, at debug level |
 | `tessera.runner` | samples that could not be graded, at warning |
+| `tessera.agents` | traces read as an empty run, spans of several traces read as one, and steps left without a label, at warning |
 
 Error text from HTTP judges has keys and bearer tokens blanked out before it gets here.
 

@@ -801,3 +801,15 @@ def test_an_old_export_of_several_traces_gives_one_run_each(tmp_path):
         run = from_otel(data, turns="count")
     assert roles(run) == ["assistant:one", "assistant:two"]
     assert run.metadata == {}
+
+
+@pytest.mark.parametrize("description", [429, 1.5, True, ["rate", "limited"]])
+def test_a_status_that_isnt_text_still_loads(description):
+    span = chat("1", 10, [U1], [A2])
+    span["status"] = {"code": 2, "description": description}
+    for turns in (None, "suffix"):
+        [*_, answer] = from_otel([span], turns=turns).steps
+        assert answer.error == str(description)
+    # count reads the status as 0.4 did, which knew only its message
+    [*_, answer] = from_otel([span], turns="count").steps
+    assert answer.error == "error"

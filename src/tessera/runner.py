@@ -75,7 +75,10 @@ def _agent_run(value: Any) -> Trajectory:
     from tessera.agents.adapters import from_any
 
     try:
-        return from_any(value)
+        if isinstance(value, list) and not all(isinstance(item, Mapping) for item in value):
+            # from_any skips such items, which would leave less of the run than was given
+            raise ValueError("it is a list holding something other than objects")
+        run = from_any(value)
     except ValidationError as exc:
         first = exc.errors()[0]
         where = ".".join(str(part) for part in first["loc"])
@@ -85,6 +88,11 @@ def _agent_run(value: Any) -> Trajectory:
     except (TypeError, AttributeError, KeyError, IndexError) as exc:
         # a shape from_any guessed but couldn't follow, like messages that aren't objects
         problem = f"its parts aren't in the shape it looks like, {type(exc).__name__}: {exc}"
+    else:
+        # a saved trajectory may have no steps, anything else read that way was empty
+        if run.steps or (isinstance(value, Mapping) and "steps" in value):
+            return run
+        problem = "it reads as a run with no steps"
     raise ValueError(
         f"the trajectory isn't an agent run tessera can read, {problem}. It is graded "
         "as the sample's run, and can be a Trajectory or a saved one, chat messages, "

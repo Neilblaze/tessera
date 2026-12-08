@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from tessera import FunctionJudge, PerCriterion, Rubric, manifest
+from tessera.agents import Trajectory
 from tessera.cli import main
 from tessera.errors import JudgeError
 from tessera.runner import (
@@ -209,6 +210,10 @@ def test_sample_reads_a_trajectory_as_an_agent_run():
         ({"messages": [1]}, "its parts aren't in the shape it looks like, AttributeError"),
         ({"output": 5}, "its parts aren't in the shape it looks like, TypeError"),
         ([{"role": None}], "message 0 has an unknown role None"),
+        ([], "it reads as a run with no steps"),
+        ({"messages": []}, "it reads as a run with no steps"),
+        (["hi", "there"], "it is a list holding something other than objects"),
+        ([{"role": "user", "content": "hi"}, 3], "a list holding something other than objects"),
     ],
 )
 def test_sample_refuses_a_trajectory_it_cant_read(value, problem):
@@ -552,3 +557,12 @@ def test_stream_resume_refuses_repeated_ids_before_touching_the_output(
         assert run(*args, "--stream", "--resume")[0] == 2
     assert "ids repeat" in err.getvalue()
     assert out_file.read_text() == before
+
+
+def test_a_sample_with_only_an_empty_raw_run_is_refused():
+    with pytest.raises(ValidationError, match="it reads as a run with no steps"):
+        Sample(id="a", trajectory=[])
+    # a saved trajectory with no steps still comes back as one, so dumps round trip
+    empty = Sample(id="a", response="Paris", trajectory=Trajectory(task="t"))
+    assert Sample.model_validate(empty.model_dump()) == empty
+    assert Sample.model_validate_json(empty.model_dump_json()) == empty

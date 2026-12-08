@@ -4,9 +4,9 @@ A provider's key, like ``OPENAI_API_KEY``, is read from the environment and alwa
 goes to that provider. When a spec's ``@url`` or a ``base_url`` points somewhere
 else, the key only goes along when asked to, with ``forward_keys=True`` or
 ``TESSERA_FORWARD_KEYS=1``, or pass ``api_key`` yourself. A key held back because
-nothing was said is logged once per host on the ``tessera.judge`` logger, so a proxy
-that starts answering 401 has a reason next to it. Keys for servers you run
-yourself, laya and systemone, always follow their ``@url``.
+nothing was said is logged on the ``tessera.judge`` logger, once for each key and
+host, so a proxy that starts answering 401 has a reason next to it. Keys for servers
+you run yourself, laya and systemone, always follow their ``@url``.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
 _log = observe.get_logger("judge")
-# hosts already told about a key held back, so each is logged once
-_told: set[str] = set()
+# keys and hosts already logged, so each key held back is named once per host
+_told: set[tuple[str, str]] = set()
 
 
 def _origin(url: str) -> tuple[str, str, int | None]:
@@ -65,7 +65,7 @@ def env_key(
 
     ``home`` is where the provider lives. Anywhere else the key only goes with
     ``forward_keys=True`` or ``TESSERA_FORWARD_KEYS=1``, and when neither says either
-    way it is held back and logged once per host. ``warn`` is off for servers people
+    way it is held back and logged once per key and host. ``warn`` is off for servers people
     run themselves, where pointing ``@url`` at your own box is the normal setup. Their
     keys follow the ``@url`` whatever ``TESSERA_FORWARD_KEYS`` says, and only
     ``forward_keys=False`` holds them back, as the MCP server does for specs a call
@@ -87,9 +87,9 @@ def env_key(
 def _held_back(provider: str, key_env: str, url: str) -> None:
     # host and port only, a password in the url stays out of the log
     host = urlsplit(url).netloc.rpartition("@")[2].lower()
-    if host in _told:
+    if (key_env, host) in _told:
         return
-    _told.add(host)
+    _told.add((key_env, host))
     _log.warning(
         "%s was not sent to %s, which is not where %s lives. Pass forward_keys=True or "
         "set %s=1 to send it there",

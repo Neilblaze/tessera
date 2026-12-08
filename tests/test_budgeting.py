@@ -427,8 +427,8 @@ def test_resume_notes_another_estimator(tmp_path, monkeypatch, capsys):
     assert main([*args, "--resume"]) == 0
     err = capsys.readouterr().err
     assert f"tessera: {out} was graded with the v1 token estimator, says " in err
-    assert "this run uses v2, so long responses may be cut in other places" in err
-    assert "cut in other places. Pass --tokens v1 to match\n" in err
+    assert "this run uses v2, so long responses, agent run steps and debate reasons may " in err
+    assert "be cut in other places. Pass --tokens v1 to match\n" in err
     assert [json.loads(line)["id"] for line in out.read_text().splitlines()] == ["a", "b"]
     # a function counted that run, so no flag matches it
     kept = manifest.sidecar(out)

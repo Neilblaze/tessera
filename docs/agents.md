@@ -46,7 +46,7 @@ The task is taken from the first user message unless you set `run.task`.
 
 A file of runs grades like a file of responses. Give each row the run under `trajectory` and pass `--trajectories` to `tessera grade`, or read the file with `load_samples(path, trajectory_key="trajectory")`, and `evaluate` grades those samples with a `TrajectoryGrader` around your grader. Without the flag or the key, a row's `trajectory` is kept in its metadata like any other field and the row is graded by its `response`, and so are rows given to `evaluate` as dicts.
 
-A `Sample` built directly reads its `trajectory` as the run. `Sample(trajectory=...)` takes a `Trajectory`, or anything `from_any` reads, and grades it in place of the response, which it can leave out. A value it can't read is refused, with what is wrong with it. To keep a reference run on a `Sample` next to its response, put it under another key, in `metadata` say.
+A `Sample` built directly reads its `trajectory` as the run. `Sample(trajectory=...)` takes a `Trajectory`, or anything `from_any` reads, and grades it in place of the response, which it can leave out. A value it can't read is refused, with what is wrong with it, and so are a list holding anything but objects and messages that come to no steps. To keep a reference run on a `Sample` next to its response, put it under another key, in `metadata` say.
 
 ## What the judge sees
 

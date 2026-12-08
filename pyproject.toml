@@ -61,7 +61,7 @@ docs = [
     "mkdocs-material>=9.7",
     "mkdocstrings-python>=2.0",
     # the mkdocstrings that still runs on 3.10 breaks on the pymdown 12 highlighter
-    "pymdown-extensions>=10.2,<12",
+    "pymdown-extensions>=10.2,<13",
 ]
 
 [tool.hatch.version]

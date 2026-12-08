@@ -476,8 +476,9 @@ The difference is significant when its interval leaves out 0.
 When samples come in groups, like several tries of each task, tries of one task move
 together and resampling them one by one makes the interval too narrow. With
 `cluster`, each resample draws whole groups instead, as many as there are, with
-replacement, and takes the mean over every sample in the groups drawn. Of the $G$
-groups, resample $r$ draws $g^{(r)}_1$ to $g^{(r)}_G$.
+replacement, and takes the mean over every sample in the groups drawn. Reports
+comparing runs group the tries of a repeated sample id this way without being
+asked. Of the $G$ groups, resample $r$ draws $g^{(r)}_1$ to $g^{(r)}_G$.
 
 ```math
 \bar{x}^{(r)} = \frac{\sum_{j=1}^{G} \sum_{i \in g^{(r)}_j} x_i}{\sum_{j=1}^{G} \lvert g^{(r)}_j \rvert}

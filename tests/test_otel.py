@@ -162,13 +162,6 @@ def test_load_splits_traces(tmp_path):
     assert load_otel(str(single)).answer == "4C and rain."
 
 
-@pytest.fixture(autouse=True)
-def fresh_warning():
-    otel._warned = False
-    yield
-    otel._warned = False
-
-
 def message(role, text=None, calls=(), answers=()):
     parts = [{"type": "text", "content": text}] if text is not None else []
     parts += [{"type": "tool_call", "id": i, "name": n, "arguments": {}} for i, n in calls]
@@ -244,16 +237,22 @@ def test_suffix_keeps_a_user_turn_a_trimmed_history_hides():
     assert "user:book the cheapest" not in roles(from_otel(SLIDING, turns="count"))
 
 
-def test_count_warns_once_when_suffix_would_differ():
-    with pytest.warns(FutureWarning, match="turns='suffix'"):
-        from_otel(SLIDING)
+def test_suffix_is_the_default_and_count_keeps_the_old_reading():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        from_otel(SLIDING)
-        otel._warned = False
-        from_otel(SLIDING, turns="count")
-        # a trace both read the same way says nothing
-        from_otel(TRACE)
+        default, count = from_otel(SLIDING), from_otel(SLIDING, turns="count")
+        assert from_otel(SLIDING, turns=None) == default == from_otel(SLIDING, turns="suffix")
+    assert "user:book the cheapest" in roles(default)
+    # the run 0.4.2 gave by default, without a warning
+    assert roles(count) == [
+        "user:find flights",
+        "assistant",
+        "tool:3 flights",
+        "assistant:found 3",
+        "assistant",
+        "tool:booked",
+        "assistant:done",
+    ]
 
 
 def test_suffix_reads_tool_results_from_the_next_call():
@@ -327,6 +326,14 @@ def test_suffix_refuses_several_traces():
     spans = [chat("1", 10, [U1], [A2]), chat("2", 20, [U2], [A2], trace="t2")]
     with pytest.raises(ValueError, match="2 traces"):
         from_otel(spans, turns="suffix")
+    with pytest.raises(ValueError, match="turns='count' reads them as one"):
+        from_otel(spans)
+    # count reads them as one run, as the default did before
+    assert roles(from_otel(spans, turns="count")) == [
+        "user:find flights",
+        "assistant:found 3",
+        "assistant:found 3",
+    ]
     with pytest.raises(ValueError, match="count or suffix"):
         from_otel(spans, turns="tail")  # type: ignore[arg-type]
 
@@ -534,10 +541,8 @@ def test_numeric_ids_and_odd_arguments_still_load(monkeypatch):
         {"role": "tool", "parts": [{"type": "tool_call_response", "id": 7, "response": "sunny"}]},
     ]
     spans = [chat("1", 10, history, [message("assistant", "sunny")])]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        assert roles(from_otel(spans)) == ["user:weather?", "assistant:sunny"]
-    calls = from_otel(spans, turns="suffix").tool_calls()
+    assert roles(from_otel(spans, turns="count")) == ["user:weather?", "assistant:sunny"]
+    calls = from_otel(spans).tool_calls()
     assert (calls[0].id, calls[0].arguments) == ("7", {"_value": [1, 2]})
     events = [
         {
@@ -564,14 +569,14 @@ def test_numeric_ids_and_odd_arguments_still_load(monkeypatch):
     ]
     assert roles(from_otel(events, turns="count")) == ["user:weather?", "assistant:sunny"]
 
-    # the suffix reading only decides the warning, a trace it can't read still loads
+    # count never runs the suffix reading, so a trace only it can't read still loads
     def broken(*args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(otel, "_by_suffix", broken)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert from_otel(TRACE).answer == "4C and rain."
+        assert from_otel(TRACE, turns="count").answer == "4C and rain."
 
 
 def plain(sid, parent, name, start, attrs, **extra):
@@ -721,8 +726,9 @@ def test_suffix_credits_a_reply_to_the_agent_that_gave_it():
     assert [s.content for s in t.steps].count("Booked flight 1.") == 1
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        from_otel(group)
-        from_otel(back)
+        assert from_otel(back) == t
+        from_otel(group, turns="count")
+        from_otel(back, turns="count")
 
 
 def test_suffix_takes_a_tool_result_once_without_call_ids():
@@ -760,7 +766,7 @@ def test_iso_times_with_any_number_of_digits(text, nanos):
     assert otel._nanos(text) == nanos
 
 
-def test_an_old_export_of_several_traces_stays_one_run(tmp_path):
+def test_an_old_export_of_several_traces_gives_one_run_each(tmp_path):
     def legacy(sid, trace, text):
         out = json.dumps([{"role": "assistant", "parts": [{"type": "text", "content": text}]}])
         return span(
@@ -780,12 +786,16 @@ def test_an_old_export_of_several_traces_stays_one_run(tmp_path):
     }
     path = tmp_path / "old.json"
     path.write_text(json.dumps(data))
-    with pytest.warns(FutureWarning, match="one run each"):
-        run = load_otel(str(path))
-    assert not isinstance(run, list)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for turns in (None, "suffix", "count"):
+            runs = load_otel(str(path), turns=turns)
+            assert isinstance(runs, list) and [roles(r) for r in runs] == [
+                ["assistant:one"],
+                ["assistant:two"],
+            ]
+            assert [r.metadata["trace_id"] for r in runs] == ["A", "B"]
+        # the one run 0.4.2's load_otel gave, read from the parsed file
+        run = from_otel(data, turns="count")
     assert roles(run) == ["assistant:one", "assistant:two"]
-    runs = load_otel(str(path), turns="suffix")
-    assert isinstance(runs, list) and [roles(r) for r in runs] == [
-        ["assistant:one"],
-        ["assistant:two"],
-    ]
+    assert run.metadata == {}

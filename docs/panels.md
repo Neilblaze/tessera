@@ -251,7 +251,7 @@ found.difference, found.significant
 
 The bootstrap treats every sample as independent. Often they aren't: an agent tried five times on each task, or ten questions asked about one document. Samples in a group move together, so counting them separately makes the interval too narrow, and the paired gap comes out "significant" when the run just did better on a few tasks and worse on others. With 20 tasks of 5 tries each, the plain interval for the mean covered the true value about 57% of the time instead of 95%.
 
-Pass `cluster` to resample whole groups. `"id"` groups the samples that share an id, which is how repeated tries are saved, and any other key groups by that key in each sample's metadata.
+Pass `cluster` to resample whole groups. `"id"` groups the samples that share an id, which is how repeated tries are saved, and any other key groups by that key in each sample's metadata. `delta` and `compare_runs` group repeated ids by id without being asked.
 
 ```python
 from tessera.runs import compare_runs, delta
@@ -264,7 +264,7 @@ compare_runs({"old": old, "new": new}, cluster="task")
 
 `bootstrap_ci` and `paired_bootstrap` take `clusters=`, one group per value. The estimate is the same either way, only the interval changes, and groups of one sample give exactly the interval you'd get without them. Several samples all in one group raise a `ValueError`, here and in `Report.ci`, since one group leaves nothing to resample. `delta` and `compare_runs` leave that interval out instead. With fewer than about 10 groups the grouped interval still runs a little narrow, so treat it as rough.
 
-When ids repeat and no `cluster` was given, `compare_runs` gives a `FutureWarning`, because from 0.5 it groups by id. `delta` gives it only when an id repeats among the samples it pairs up, since the nth try pairs with the nth and grouping by id changes nothing otherwise. `cluster=False` keeps each try separate, as now, without the warning.
+When no `cluster` is given and an id repeats in any run, `compare_runs` and `tessera report` group by id, the same as `cluster="id"`, and say so. When no id repeats, the runs are compared sample by sample, which gives the numbers grouping by id would, and the report says nothing of groups. `delta` groups by id when an id repeats among the samples it pairs up, since the nth try pairs with the nth and grouping by id changes nothing otherwise, and then sets `clusters`. `cluster=False` keeps each try separate.
 
 ### No worse than
 
@@ -279,7 +279,7 @@ That is a one sided test at 2.5% with the usual 95% interval. `compare_runs(...,
 
 ### Which criteria moved
 
-The criteria table flags any pass rate that moved by 0.05 or more, and with twenty criteria some of those moves are noise. `compare_runs(..., holm=True)`, or `tessera report --holm`, marks with `*` the changes that hold up. For each criterion it takes the samples both runs graded it on, leaving out N/A and errors, counts the samples where it went from not ok to ok and those where it went the other way, and runs an exact sign test, McNemar's test for yes or no outcomes. Holm's method then corrects the p-values for the number of criteria, and a change is marked when its corrected p-value is below 0.05. With `cluster`, each group's mean change counts once.
+The criteria table flags any pass rate that moved by 0.05 or more, and with twenty criteria some of those moves are noise. `compare_runs(..., holm=True)`, or `tessera report --holm`, marks with `*` the changes that hold up. For each criterion it takes the samples both runs graded it on, leaving out N/A and errors, counts the samples where it went from not ok to ok and those where it went the other way, and runs an exact sign test, McNemar's test for yes or no outcomes. Holm's method then corrects the p-values for the number of criteria, and a change is marked when its corrected p-value is below 0.05. With `cluster`, or ids grouped without it, each group's mean change counts once.
 
 The marks use only the shared samples, while the rates in the table come from all of each run's samples, so a mark and the change shown beside it can disagree when the runs graded different samples. The marks never change the exit status. `sign_test` and `holm` are in `tessera.metrics` for use on their own.
 

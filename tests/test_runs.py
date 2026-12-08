@@ -5,7 +5,7 @@ import warnings
 
 import pytest
 
-from tessera import FunctionJudge, PerCriterion, Rubric, runs
+from tessera import FunctionJudge, PerCriterion, Rubric
 from tessera.cli import main, run_names
 from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.runner import Report, SampleResult, evaluate
@@ -48,8 +48,7 @@ async def test_round_trip_and_markdown(tmp_path):
     assert "| s1 | 0.000 | 0.500 | +0.500 |" in text
 
 
-def test_unshared_and_repeated_ids(monkeypatch):
-    monkeypatch.setattr(runs, "_warned", False)
+def test_unshared_and_repeated_ids():
     base = Report(
         samples=[
             SampleResult(id="a", score=0.5),
@@ -58,16 +57,17 @@ def test_unshared_and_repeated_ids(monkeypatch):
         ]
     )
     run = Report(samples=[SampleResult(id="a", score=0.5), SampleResult(id="c", score=0.0)])
-    # only the first try of a has a partner, so no id repeats among the pairs
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         found = delta(base, run, "run")
-    assert (found.paired, found.only_here, found.only_baseline) == (1, 1, 2)
-    assert found.comparison is None
-    with pytest.warns(FutureWarning, match="ids repeat"):
         text = compare_runs({"base": base, "run": run})
+    # only the first try of a has a partner, so no id repeats among the pairs
+    assert (found.paired, found.only_here, found.only_baseline) == (1, 1, 2)
+    assert found.comparison is None and found.clusters is None
     assert "too few shared samples" in text
     assert "Left out 1 only in run, 2 only in base." in text
+    # the baseline repeats an id, so the report groups by id
+    assert text == compare_runs({"base": base, "run": run}, cluster="id")
 
 
 def test_no_difference_and_ungraded():
@@ -280,31 +280,78 @@ def test_holm_leaves_out_what_one_run_didnt_grade():
     assert "A * marks" not in compare_runs({"a": base}, holm=True)
 
 
-def test_repeated_ids_warn_once(monkeypatch):
-    monkeypatch.setattr(runs, "_warned", False)
+def test_repeated_ids_are_grouped_by_id():
     base, run = tried()
-    with pytest.warns(FutureWarning, match="cluster='id'"):
-        compare_runs({"a": base, "b": run})
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        compare_runs({"a": base, "b": run})
-    monkeypatch.setattr(runs, "_warned", False)
-    with pytest.warns(FutureWarning, match="grouped by id"):
-        delta(base, run)
-    monkeypatch.setattr(runs, "_warned", False)
+        text = compare_runs({"a": base, "b": run})
+        found = delta(base, run)
+    assert text == compare_runs({"a": base, "b": run}, cluster="id")
+    assert "Intervals resample whole groups of samples by `id`." in text
+    assert "Better on 22, worse on 26 of 48 shared samples in 12 groups." in text
+    assert found == delta(base, run, cluster="id")
+    assert found.clusters == 12 and not found.comparison.significant
+    # cluster=False counts each try, and its report says nothing of groups
+    apart = compare_runs({"a": base, "b": run}, cluster=False)
+    assert apart != text and "group" not in apart and ", worse." in apart
+    assert delta(base, run, cluster=False).comparison.significant
+    # ids that don't repeat give the report and the numbers they always gave
     unique = run_of([0.1, 0.2, 0.3])
+    other = run_of([0.2, 0.2, 0.5])
+    plain = compare_runs({"a": unique, "b": other})
+    assert plain == compare_runs({"a": unique, "b": other}, cluster=False)
+    assert "group" not in plain
+    assert delta(unique, other) == delta(unique, other, cluster=False)
+    assert delta(unique, other).clusters is None
+
+
+def test_no_cluster_gives_what_0_4_2_gave():
+    # two tries each of two samples, with the numbers and text 0.4.2 gave by default
+    def tries(*scores):
+        pairs = zip("aabb", scores, strict=True)
+        return Report(samples=[SampleResult(id=i, score=s) for i, s in pairs])
+
+    base, run = tries(0.5, 0.6, 0.4, 0.3), tries(0.7, 0.9, 0.2, 0.5)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        compare_runs({"a": base, "b": run}, cluster=False)
-        compare_runs({"a": base, "b": run}, cluster="id")
-        delta(base, run, cluster=False)
-        compare_runs({"a": unique, "b": unique})
-        delta(unique, unique)
-    assert not runs._warned
+        found = delta(base, run, cluster=False)
+        text = compare_runs({"base": base, "run": run}, cluster=False)
+    gap = found.comparison.difference
+    assert (gap.estimate, gap.low, gap.high, found.comparison.p_better) == (
+        0.125,
+        -0.1,
+        0.275,
+        0.849,
+    )
+    assert found.comparison.clusters is None and found.clusters is None
+    assert text == (
+        "# Eval report\n\n| run | samples | not graded | mean | 95% CI |\n"
+        "| --- | ---: | ---: | ---: | ---: |\n| **base** | 4 | 0 | 0.450 | 0.350 to 0.550 |\n"
+        "| run | 4 | 0 | 0.575 | 0.325 to 0.800 |\n\n## Against base\n\n"
+        "- **run** +0.125 (95% CI -0.100 to +0.275), no clear difference. Better on 3, "
+        "worse on 1 of 4 shared samples.\n\n## Samples that moved most\n\n"
+        "| sample | base | run | change |\n| --- | ---: | ---: | ---: |\n"
+        "| a | 0.600 | 0.900 | +0.300 |\n| b | 0.400 | 0.200 | -0.200 |\n"
+        "| b | 0.300 | 0.500 | +0.200 |\n| a | 0.500 | 0.700 | +0.200 |\n"
+    )
+    # the default groups the tries by id
+    grouped = delta(base, run)
+    assert grouped.clusters == 2 and grouped.comparison.difference.low == 0.0
 
 
-def test_delta_warns_only_when_paired_ids_repeat(monkeypatch):
-    monkeypatch.setattr(runs, "_warned", False)
+def test_too_few_groups_by_default():
+    # one shared id tried three times is one group, which says nothing
+    base = Report(samples=[SampleResult(id="a", score=s) for s in (0.5, 0.6, 0.4)])
+    run = Report(samples=[SampleResult(id="a", score=s) for s in (0.7, 0.9, 0.8)])
+    found = delta(base, run)
+    assert (found.comparison, found.clusters, found.paired) == (None, 1, 3)
+    text = compare_runs({"base": base, "run": run})
+    assert "too few shared groups to say" in text and "of 3 shared samples in 1 group." in text
+    assert "| **base** | 3 | 0 | 0.500 |  |" in text
+    assert delta(base, run, cluster=False).comparison is not None
+
+
+def test_delta_groups_only_when_paired_ids_repeat():
     ids = [f"s{i}" for i in range(12)]
     base = Report(samples=[SampleResult(id=i, score=0.5 + 0.03 * n) for n, i in enumerate(ids)])
     # the run tried every sample twice and the baseline once, so the pairs are unique
@@ -318,18 +365,17 @@ def test_delta_warns_only_when_paired_ids_repeat(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         found = delta(base, run)
-    assert not runs._warned
+    assert found == delta(base, run, cluster=False) and found.clusters is None
     grouped = delta(base, run, cluster="id")
     assert found.comparison.difference == grouped.comparison.difference
     assert found.comparison.p_better == grouped.comparison.p_better
     assert (found.paired, found.only_here, grouped.clusters) == (12, 12, 12)
-    # the run's own interval does change, so compare_runs still warns
-    with pytest.warns(FutureWarning, match="ids repeat"):
-        compare_runs({"base": base, "run": run})
+    # the run's own interval does change, so the report groups by id
+    text = compare_runs({"base": base, "run": run})
+    assert text == compare_runs({"base": base, "run": run}, cluster="id")
+    assert "of 12 shared samples in 12 groups." in text
     # tried more than once in both, the pairs repeat
-    monkeypatch.setattr(runs, "_warned", False)
-    with pytest.warns(FutureWarning, match="grouped by id"):
-        delta(run, run)
+    assert delta(run, run).clusters == 12
 
 
 def write_run(path, report):
@@ -340,18 +386,18 @@ def write_run(path, report):
 def test_cli_report_by_group(tmp_path, capsys):
     base, run = tried()
     a, b = write_run(tmp_path / "a.jsonl", base), write_run(tmp_path / "b.jsonl", run)
-    # the exit status follows the markdown, both come from one set of deltas
-    assert main(["report", a, b, "--fail-if-worse"]) == 1
-    found = capsys.readouterr()
-    assert ", worse." in found.out
-    assert "sample ids repeat in a, b" in found.err and "--cluster id" in found.err
-    assert "FutureWarning" not in found.err
-    assert main(["report", a, b, "--fail-if-worse", "--cluster", "id"]) == 0
+    # repeated ids are grouped by id, and the exit status follows the markdown
+    assert main(["report", a, b, "--fail-if-worse"]) == 0
     found = capsys.readouterr()
     assert "no clear difference" in found.out and "in 12 groups." in found.out
     assert found.err == ""
+    assert main(["report", a, b, "--fail-if-worse", "--cluster", "id"]) == 0
+    assert capsys.readouterr() == found
+    # each try on its own, as 0.4.2 counted them by default, without a note
     assert main(["report", a, b, "--fail-if-worse", "--no-cluster"]) == 1
-    assert "ids repeat" not in capsys.readouterr().err
+    found = capsys.readouterr()
+    assert ", worse." in found.out and "group" not in found.out
+    assert found.err == "tessera: worse than a, b\n"
     assert main(["report", a, b, "--cluster", "page"]) == 2
     assert "no 'page' in its metadata" in capsys.readouterr().err
     with pytest.raises(SystemExit):

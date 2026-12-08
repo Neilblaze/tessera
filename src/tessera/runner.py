@@ -10,14 +10,13 @@ import shutil
 import stat
 import statistics
 import uuid
-import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from tessera import manifest, observe
 from tessera.agents.trajectory import Trajectory
@@ -40,9 +39,11 @@ class Sample(BaseModel):
 
     A sample with a ``trajectory`` is an agent run, graded window by window with
     :class:`~tessera.agents.TrajectoryGrader`, and ``response`` can then be left out.
-    ``trajectory`` takes a :class:`~tessera.agents.Trajectory`. Anything else under
-    that key, like a reference run kept in the same row, is ignored as in 0.4 with a
-    ``FutureWarning``. Read runs from rows with ``load_samples(..., trajectory_key=)``.
+    ``trajectory`` takes a :class:`~tessera.agents.Trajectory`, or anything
+    :func:`~tessera.agents.from_any` reads, like chat messages, Responses API items
+    or a saved trajectory, and is graded in place of the response. A value it can't
+    read is refused. Keep a reference run under another key, in ``metadata`` say.
+    Rows read from a file become runs only with ``load_samples(..., trajectory_key=)``.
     """
 
     id: str
@@ -56,7 +57,7 @@ class Sample(BaseModel):
     @classmethod
     def _needs_something(cls, data: Any) -> Any:
         if isinstance(data, Mapping) and "response" not in data:
-            if not isinstance(data.get("trajectory"), Trajectory):
+            if data.get("trajectory") is None:
                 raise ValueError("a sample needs a response, or a trajectory to grade instead")
         return data
 
@@ -65,14 +66,31 @@ class Sample(BaseModel):
     def _only_runs(cls, value: Any) -> Any:
         if value is None or isinstance(value, Trajectory):
             return value
-        warnings.warn(
-            "Sample ignores a 'trajectory' that isn't a Trajectory, as 0.4 did. In 0.5 it "
-            "will be read as an agent run, so build one with tessera.agents.from_any, or "
-            "keep the reference run under another key",
-            FutureWarning,
-            stacklevel=2,
-        )
-        return None
+        return _agent_run(value)
+
+
+def _agent_run(value: Any) -> Trajectory:
+    """``value`` read with :func:`~tessera.agents.from_any`, or a ValueError that says
+    what is wrong with it rather than where the reading broke."""
+    from tessera.agents.adapters import from_any
+
+    try:
+        return from_any(value)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        problem = f"{first['msg']} at {where}" if where else first["msg"]
+    except ValueError as exc:
+        problem = str(exc)
+    except (TypeError, AttributeError, KeyError, IndexError) as exc:
+        # a shape from_any guessed but couldn't follow, like messages that aren't objects
+        problem = f"its parts aren't in the shape it looks like, {type(exc).__name__}: {exc}"
+    raise ValueError(
+        f"the trajectory isn't an agent run tessera can read, {problem}. It is graded "
+        "as the sample's run, and can be a Trajectory or a saved one, chat messages, "
+        "content blocks, Responses API items or smolagents steps. Keep a reference run "
+        "under another key"
+    )
 
 
 class SampleResult(BaseModel):
@@ -274,7 +292,10 @@ def load_samples(
     """Read samples from a jsonl file. Unknown keys end up in ``metadata``.
 
     With ``trajectory_key``, a row holding that key is an agent run, in any shape
-    :func:`~tessera.agents.from_any` reads, and needs no response.
+    :func:`~tessera.agents.from_any` reads, and needs no response. Without it a
+    ``trajectory`` in a row is kept in ``metadata`` like any other key, and the row
+    needs its response. A :class:`Sample` built directly reads its ``trajectory`` as
+    a run either way.
     """
     return list(
         iter_samples(

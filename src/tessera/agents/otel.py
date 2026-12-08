@@ -19,23 +19,23 @@ reply of a model call its token counts and model, and steps the time their span 
 as ``latency_ms``.
 
 ``turns`` decides how the conversation is put back together. Every model call
-repeats the history before it, so only part of its input is new. ``"count"``, the
-default until 0.5, counts user messages across the whole trace and takes the ones
-past the most seen so far, which misses a new user turn once a framework trims the
-history, a sub-agent's task, and tool results that only show up in the next call's
-input. ``"suffix"`` follows each agent's history as it grows and takes what was
-added since that agent's last call.
+repeats the history before it, so only part of its input is new. ``"suffix"``, the
+default, follows each agent's history as it grows and takes what was added since
+that agent's last call. ``"count"`` counts user messages across the whole trace and
+takes the ones past the most seen so far, which misses a new user turn once a
+framework trims the history, a sub-agent's task, and tool results that only show up
+in the next call's input.
 
-``"count"`` reads a trace the way 0.4 did, so a run 0.4 built comes out the same.
-The newer readings, span events, OpenInference and OpenLLMetry spans, ``agent.name``,
-a status description and the SDK's ``parent_id``, fill in a trace 0.4 found nothing
-in or could not load. ``"suffix"`` always uses them.
+``"count"`` is the reading tessera used by default before 0.5. A trace 0.4 could
+read gives the run it gave then, and the newer readings, span events, OpenInference
+and OpenLLMetry spans, ``agent.name``, a status description and the SDK's
+``parent_id``, fill in a trace 0.4 found nothing in or could not load. ``"suffix"``
+always uses them.
 """
 
 from __future__ import annotations
 
 import json
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -49,7 +49,6 @@ Span = dict[str, Any]
 Turns = Literal["count", "suffix"]
 
 _log = observe.get_logger("agents")
-_warned = False
 
 _CHAT = ("chat", "text_completion", "generate_content")
 _ROLES: dict[str, Role] = {
@@ -165,8 +164,8 @@ def _start_040(raw: Mapping[str, Any]) -> int:
 
 
 def _spans(raw: list[Mapping[str, Any]], *, legacy: bool = False) -> list[Span]:
-    """Spans as plain dicts. ``legacy`` reads ids, parents, errors and start times as
-    0.4 did, for spans :func:`_loads_in_040` passed."""
+    """Spans as plain dicts. ``legacy`` reads ids, parents, errors and start times the
+    way 0.4 read them, for spans :func:`_loads_in_040` passed."""
     spans: list[Span] = []
     for s in raw:
         status = s.get("status") or {}
@@ -610,20 +609,21 @@ def _tool_step(
 def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None) -> Trajectory:
     """Build a trajectory from GenAI spans of one trace.
 
-    ``turns`` is ``"count"`` or ``"suffix"``, see the module notes. Left out it is
-    ``"count"``, with a ``FutureWarning`` when ``"suffix"``, the default from 0.5,
-    would have put the run together differently. ``"count"`` gives the run 0.4 gave
-    for a trace 0.4 read, and reads the rest with everything ``"suffix"`` knows.
+    ``turns`` is ``"suffix"``, the default, or ``"count"``, see the module notes.
+    ``"count"`` gives the run 0.4 gave for a trace 0.4 read, and reads the rest with
+    everything ``"suffix"`` knows. It also reads spans of several traces as one run,
+    where ``"suffix"`` refuses them and :func:`load_otel` splits them.
     """
     if turns not in (None, "count", "suffix"):
         raise ValueError(f"turns should be count or suffix, got {turns!r}")
     raw = _raw_list(data)
     spans = _spans(raw)
     traces = {s["trace"] for s in spans if s["trace"]}
-    if turns == "suffix":
+    if turns != "count":
         if len(traces) > 1:
             raise ValueError(
-                f"these spans come from {len(traces)} traces, load_otel splits them into runs"
+                f"these spans come from {len(traces)} traces, load_otel splits them into "
+                "runs, or turns='count' reads them as one"
             )
         built = _by_suffix(spans, task)
     else:
@@ -632,43 +632,11 @@ def from_otel(data: Any, *, task: str | None = None, turns: Turns | None = None)
             built = _by_count(_spans(raw, legacy=True), task, legacy=True)
         if not built.steps:
             built = _by_count(spans, task)
-        if turns is None and not (_warned or len(traces) > 1):
-            try:
-                other = _by_suffix(spans, task)
-            except Exception:
-                # only there to decide the warning, a trace it can't read still loads
-                other = built
-            if _differs(built, other):
-                _warn()
     if not built.steps:
         _log.warning("no model calls or tool runs in these %d spans, the run is empty", len(spans))
     if len(traces) == 1:
         built.metadata.setdefault("trace_id", next(iter(traces)))
     return built
-
-
-def _differs(a: Trajectory, b: Trajectory) -> bool:
-    def shape(t: Trajectory) -> list[tuple[Any, ...]]:
-        return [
-            (s.role, s.content.strip(), s.tool_call_id, tuple(c.id or c.name for c in s.tool_calls))
-            for s in t.steps
-        ]
-
-    return shape(a) != shape(b)
-
-
-def _warn() -> None:
-    global _warned
-    if _warned:
-        return
-    _warned = True
-    warnings.warn(
-        "from_otel rebuilt this run by counting user turns, and following each agent's "
-        "history would have put it together differently. Pass turns='suffix' for that, "
-        "which becomes the default in 0.5, or turns='count' to keep this",
-        FutureWarning,
-        stacklevel=3,
-    )
 
 
 def _agents(spans: list[Span], *, legacy: bool = False) -> dict[Any, str | None]:
@@ -701,8 +669,8 @@ def _agents(spans: list[Span], *, legacy: bool = False) -> dict[Any, str | None]
 
 
 def _by_count(spans: list[Span], task: str | None, *, legacy: bool = False) -> Trajectory:
-    """The reconstruction tessera has used since agent runs came in. ``legacy`` reads
-    the spans only the ways 0.4 did."""
+    """The reconstruction behind ``turns="count"``, the default before 0.5. ``legacy``
+    reads the spans only the ways 0.4 knew."""
     agents = _agents(spans, legacy=legacy)
     ops = _operations(spans, legacy=legacy)
     steps: list[Step] = []
@@ -896,12 +864,10 @@ def load_otel(
     path: str, *, task: str | None = None, turns: Turns | None = None
 ) -> list[Trajectory] | Trajectory:
     """Read an OTLP JSON file, the collector's JSONL or the SDK's console output.
-    Several traces in one file come back as a list, one run per trace.
-
-    0.4 found traces only under ``scopeSpans``, so it read an export in the older
-    ``instrumentationLibrarySpans`` shape as one run however many traces it held.
-    Such a file still comes back as one run, with a ``FutureWarning``. From 0.5 it is
-    split like any other, and ``turns="suffix"``, the 0.5 reading, splits it now.
+    Several traces in one file come back as a list, one run per trace, with any
+    ``turns``. That holds for an export in the older ``instrumentationLibrarySpans``
+    shape too, which 0.4 read as one run. Pass the parsed file to
+    ``from_otel(..., turns="count")`` to read such an export as one run.
     """
     with open(path, encoding="utf-8") as f:
         documents = _documents(f.read())
@@ -917,30 +883,7 @@ def load_otel(
     if len(traces) <= 1:
         data: Any = documents[0] if len(documents) == 1 else raw
         return from_otel(data, task=task, turns=turns)
-    if len(documents) == 1 and turns != "suffix" and _one_run_in_040(documents[0]):
-        warnings.warn(
-            f"load_otel read the {len(traces)} traces in this instrumentationLibrarySpans "
-            "export as one run, as 0.4 did. From 0.5 they come back as one run each, "
-            "pass turns='suffix' for that now",
-            FutureWarning,
-            stacklevel=2,
-        )
-        return from_otel(documents[0], task=task, turns=turns)
     return [from_otel(group, task=task, turns=turns) for group in traces.values()]
-
-
-def _one_run_in_040(data: Any) -> bool:
-    """Whether 0.4's load_otel, which looked for traces under ``scopeSpans`` only, read
-    this export as a single run."""
-    if not (isinstance(data, Mapping) and "resourceSpans" in data):
-        return False
-    found = {
-        str(s.get("traceId", s.get("trace_id", "")))
-        for resource in data["resourceSpans"]
-        for scope in resource.get("scopeSpans", [])
-        for s in scope.get("spans", [])
-    }
-    return len(found) <= 1
 
 
 def _documents(text: str) -> list[Any]:

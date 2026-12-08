@@ -58,7 +58,7 @@ from tessera.runner import (
     load_samples,
     stream,
 )
-from tessera.runs import _compare, _repeats, load_report
+from tessera.runs import _cluster_key, _compare, load_report
 from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
 GRADERS: dict[str, type[Grader]] = {
@@ -276,12 +276,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--cluster",
         metavar="KEY",
         help="resample whole groups of samples that share metadata KEY, or the same id with "
-        "id, for repeated tries or several questions on one document",
+        "id, for repeated tries or several questions on one document. Without it, runs "
+        "whose sample ids repeat are grouped by id",
     )
     grouping.add_argument(
         "--no-cluster",
         action="store_true",
-        help="count repeated tries of a sample as separate samples, as 0.4 does, without a note",
+        help="count repeated tries of a sample as separate samples instead of grouping them by id",
     )
     report.add_argument(
         "--no-worse-than",
@@ -1072,9 +1073,10 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
     margin = getattr(args, "no_worse_than", None)
     if margin is not None and not margin >= 0:
         raise ValueError("--no-worse-than is how much worse a run may be, 0 or more")
-    cluster = getattr(args, "cluster", None)
-    if cluster is None and not getattr(args, "no_cluster", False):
-        _note_repeats(runs)
+    # repeated ids are grouped by id unless --cluster or --no-cluster says otherwise
+    cluster = _cluster_key(runs.values(), getattr(args, "cluster", None))
+    if getattr(args, "no_cluster", False):
+        cluster = None
     baseline = args.baseline or next(iter(runs))
     _note_prompts(paths, baseline)
     text, deltas = _compare(
@@ -1127,18 +1129,6 @@ def run_report(args: argparse.Namespace, out: TextIO) -> int:
         )
         code = 1
     return code
-
-
-def _note_repeats(runs: dict[str, Report]) -> None:
-    # one note in place of the FutureWarning compare_runs would give
-    repeated = [name for name, report in runs.items() if _repeats(report)]
-    if repeated:
-        print(
-            f"tessera: sample ids repeat in {', '.join(repeated)}, so each try counts as a "
-            "separate sample and intervals may come out too narrow. From 0.5 report groups "
-            "tries by id, add --cluster id for that now, or --no-cluster to keep this",
-            file=sys.stderr,
-        )
 
 
 def _note_prompts(paths: dict[str, Path], baseline: str) -> None:

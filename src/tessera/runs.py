@@ -9,17 +9,17 @@ Samples are lined up by id, so the gap between runs is measured on the same
 samples with a paired bootstrap. Samples that only one run has are counted and
 left out of the paired numbers.
 
-When samples come in groups, like repeated tries of one task or several questions
-on one document, pass ``cluster`` so the intervals resample whole groups.
+When samples come in groups, like several questions on one document, pass
+``cluster`` so the intervals resample whole groups. Repeated tries of a sample,
+saved under the same id, are grouped by id unless ``cluster=False``.
 """
 
 from __future__ import annotations
 
 import math
 import statistics
-import warnings
 from collections import Counter
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -33,8 +33,6 @@ from tessera.runner import Report, SampleResult, _groups_of
 NOTABLE = 0.05
 # a criterion change is marked when its holm adjusted p-value is below this
 SIGNIFICANT = 0.05
-
-_warned = False
 
 
 def load_report(path: str | Path) -> Report:
@@ -73,7 +71,7 @@ class Delta:
     worse: int
     comparison: Comparison | None
     moved: list[tuple[str, float, float]]
-    # how many groups the shared samples came in, when grouped with cluster
+    # how many groups the shared samples came in, when they were grouped
     clusters: int | None = None
 
 
@@ -82,18 +80,16 @@ def _repeats(report: Report) -> bool:
     return len(set(ids)) < len(ids)
 
 
-def _warn_repeats(repeated: bool) -> None:
-    global _warned
-    if _warned or not repeated:
-        return
-    _warned = True
-    warnings.warn(
-        "sample ids repeat, and each try counts as a separate sample as in 0.4, which "
-        "makes intervals too narrow when tries of a sample go together. From 0.5 they are "
-        "grouped by id, pass cluster='id' for that now, or cluster=False to keep this",
-        FutureWarning,
-        stacklevel=3,
-    )
+def _cluster_key(runs: Iterable[Report], cluster: str | Literal[False] | None) -> str | None:
+    """What a comparison of ``runs`` groups samples by, None for nothing.
+
+    Left out, that is the id when an id repeats in any run. When none does, the runs
+    are compared sample by sample, as with ``cluster=False``, which gives the numbers
+    grouping by id would, and a report that says nothing of groups.
+    """
+    if cluster is None:
+        return "id" if any(_repeats(r) for r in runs) else None
+    return cluster if isinstance(cluster, str) else None
 
 
 def delta(
@@ -109,9 +105,9 @@ def delta(
 
     ``cluster`` resamples whole groups of shared samples for the interval, ``"id"``
     for repeated tries of a sample and any other key for ``metadata[key]``, read
-    from the baseline. The estimate stays the same. Without it, an id that repeats
-    among the shared samples gives a ``FutureWarning``, since they will be grouped by
-    id from 0.5, and ``cluster=False`` keeps each try separate without one.
+    from the baseline. The estimate stays the same. Left out, the shared samples
+    are grouped by id when an id repeats among them, and ``clusters`` says how many
+    groups there were. ``cluster=False`` keeps each try separate.
     """
     base, here = _keyed(baseline), _keyed(run)
     pairs: list[tuple[tuple[str, int], float, float]] = []
@@ -123,7 +119,7 @@ def delta(
         # the nth try pairs with the nth, so grouping by id only changes the numbers
         # when an id repeats among the pairs
         ids = [k[0] for k, _, _ in pairs]
-        _warn_repeats(len(set(ids)) < len(ids))
+        cluster = "id" if len(set(ids)) < len(ids) else False
     a = [new for _, _, new in pairs]
     b = [old for _, old, _ in pairs]
     groups = None
@@ -252,18 +248,16 @@ def compare_runs(
 
     ``cluster`` resamples whole groups of samples in every interval, ``"id"`` for
     repeated tries of a sample and any other key for ``metadata[key]``, and says how
-    many groups the shared samples came in. Without it, repeated ids give a
-    ``FutureWarning``, since they will be grouped by id from 0.5, and
-    ``cluster=False`` keeps each try separate without one.
+    many groups the shared samples came in. Left out, it is ``"id"`` when an id
+    repeats in any run, and when no id repeats the runs are compared sample by
+    sample. ``cluster=False`` keeps each try separate.
 
     ``margin`` says for each run whether it is shown to be at most that much worse
     than the baseline. ``holm`` marks the criteria whose change holds up on the
     shared samples, by an exact sign test corrected for the number of criteria with
     Holm's method.
     """
-    if cluster is None:
-        _warn_repeats(any(_repeats(r) for r in runs.values()))
-    key = cluster if isinstance(cluster, str) else None
+    key = _cluster_key(runs.values(), cluster)
     text, _ = _compare(
         runs, baseline=baseline, title=title, movers=movers, cluster=key, margin=margin, holm=holm
     )

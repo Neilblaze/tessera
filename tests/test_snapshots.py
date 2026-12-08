@@ -987,6 +987,9 @@ def test_cli_snapshot(tmp_path, monkeypatch):
     out["report/repeated/cluster"] = run(
         "report", f"a={tries_a}", f"b={tries_b}", "--cluster", "id"
     )
+    out["report/repeated/no_cluster"] = run(
+        "report", f"a={tries_a}", f"b={tries_b}", "--no-cluster"
+    )
     out["validate"] = run("validate", str(rubric))
     out["lint"] = run("lint", str(rubric))
     out["lint/ids"] = run("lint", str(rubric), "--ids")

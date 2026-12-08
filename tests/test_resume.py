@@ -1,8 +1,10 @@
 import contextlib
 import io
 import json
+import warnings
 
 import pytest
+from pydantic import ValidationError
 
 from tessera import FunctionJudge, PerCriterion, Rubric, manifest
 from tessera.cli import main
@@ -136,6 +138,24 @@ def test_trajectory_rows(tmp_path):
         load_samples(path, trajectory_key="trajectory")
 
 
+async def test_rows_keep_a_trajectory_as_metadata_without_the_key(tmp_path):
+    run_ = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]}
+    row = {"id": "a", "response": "Paris", "trajectory": run_}
+    path = rows(tmp_path / "in.jsonl", [row])
+    kept = Sample(id="a", response="Paris", metadata={"trajectory": run_})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert load_samples(path) == [kept] == list(iter_samples(path))
+        # rows given to evaluate are read the same way, the response is graded
+        report = await evaluate(
+            [row], PerCriterion(FunctionJudge(lambda m: "verdict: YES")), rubric=Rubric(["helps"])
+        )
+    assert report.samples[0].metadata == {"trajectory": run_}
+    assert report.samples[0].result.criteria[0].span is None
+    # a Sample built straight from the row reads it as a run
+    assert Sample.model_validate(row).trajectory.answer == "yo"
+
+
 async def test_evaluate_grades_agent_runs():
     seen = []
 
@@ -156,18 +176,49 @@ def load_run(data):
     return from_any(data)
 
 
-def test_sample_takes_only_a_trajectory_it_was_given():
+def test_sample_reads_a_trajectory_as_an_agent_run():
     run_ = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]}
-    # a reference run kept next to the answer is ignored, as 0.4 did
-    with pytest.warns(FutureWarning, match="ignores a 'trajectory'"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         sample = Sample(id="a", response="Paris", trajectory=run_)
-    assert sample.trajectory is None and sample.response == "Paris"
-    with pytest.raises(ValueError, match="needs a response"):
-        Sample(id="a", trajectory=[{"role": "user", "content": "hi"}])
+        alone = Sample(id="a", trajectory=[{"role": "user", "content": "hi"}])
+    # read as from_any reads it, and graded in place of the response
+    assert sample.trajectory == load_run(run_) and sample.response == "Paris"
+    assert alone.trajectory.question == "hi" and alone.response == ""
+    assert Sample.model_validate({"id": "a", "trajectory": run_}).trajectory == load_run(run_)
+    # a dumped sample comes back with its run
+    assert Sample.model_validate(alone.model_dump()) == alone
+    assert Sample.model_validate_json(alone.model_dump_json()) == alone
+    # a reference run kept under another key is left alone, as 0.4.2 left a trajectory
+    kept = Sample(id="a", response="Paris", metadata={"reference": run_})
+    assert kept.trajectory is None and kept.response == "Paris"
     # a sample with nothing to grade is refused, as it was
     with pytest.raises(ValueError, match="needs a response"):
         Sample(id="a", text="typo for response")
+    with pytest.raises(ValueError, match="needs a response"):
+        Sample(id="a", trajectory=None)
     assert Sample(id="a", trajectory=load_run(run_)).trajectory.answer == "yo"
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        ("notes", "could not tell what kind of agent log this is"),
+        (3, "could not tell what kind of agent log this is"),
+        ({"steps": "bad"}, "Input should be a valid list at steps"),
+        ({"messages": [1]}, "its parts aren't in the shape it looks like, AttributeError"),
+        ({"output": 5}, "its parts aren't in the shape it looks like, TypeError"),
+        ([{"role": None}], "message 0 has an unknown role None"),
+    ],
+)
+def test_sample_refuses_a_trajectory_it_cant_read(value, problem):
+    with pytest.raises(ValidationError) as caught:
+        Sample(id="a", response="Paris", trajectory=value)
+    text = str(caught.value)
+    assert "trajectory\n  Value error, the trajectory isn't an agent run tessera can read" in text
+    assert problem in text and "Keep a reference run under another key" in text
+    # one error, for the field, not a traceback from the adapter
+    assert caught.value.error_count() == 1
 
 
 def test_load_results_skips_a_cut_line(tmp_path):
@@ -351,6 +402,71 @@ def test_cli_trajectories(rubric_file, judge, tmp_path):
     assert code == 0
     assert json.loads(out)["mean"] == 1.0
     assert "[2] assistant: Paris" in judge[0]
+
+
+def graded_line(sid, score, check, run_):
+    """A result line as 0.4.2 wrote it for a row graded as a response."""
+    common = {"weight": 1.0}
+    paris = {"id": "names-paris-as-the-capital", "requirement": "Names Paris as the capital"}
+    paris |= {**common, "verdict": "met", "value": 1.0, "reason": ""}
+    paris |= {"critical": False, "truncated": False, "attempts": 1}
+    length = {"id": "at-most-20-words", "requirement": "At most 20 words", **common, **check}
+    length |= {"critical": False, "truncated": False, "attempts": 0}
+    result = {"score": score, "raw_score": score * 2, "max_score": 2.0, "coverage": 1.0}
+    result |= {"gated": False, "criteria": [paris, length], "truncated": False, "reason": ""}
+    line = {"id": sid, "score": score, "result": result, "metadata": {"trajectory": run_}}
+    return json.dumps(line, separators=(",", ":"))
+
+
+@pytest.mark.parametrize(
+    ("stream", "low"), [((), 0.5), (("--stream",), 0.260009)], ids=["whole", "stream"]
+)
+def test_cli_keeps_a_trajectory_as_metadata_without_the_flag(
+    rubric_file, judge, tmp_path, stream, low
+):
+    chat = {"messages": [{"role": "user", "content": "capital?"}]}
+    chat["messages"].append({"role": "assistant", "content": "Paris"})
+    alone = [{"role": "user", "content": "hi"}]
+    items = [
+        {"id": "a", "response": "Lyon " * 25, "trajectory": chat},
+        {"id": "b", "response": "Paris", "trajectory": alone},
+    ]
+    data = rows(tmp_path / "in.jsonl", items)
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file), *stream]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        code, out = run(*args)
+    # the responses are graded and the runs kept, the lines and summary 0.4.2 gave
+    assert code == 0
+    long = {"verdict": "unmet", "value": 0.0, "reason": "25 words, allows at most 20"}
+    short = {"verdict": "met", "value": 1.0, "reason": "1 words"}
+    assert sorted(out_file.read_text().splitlines()) == [
+        graded_line("a", 0.5, long, chat),
+        graded_line("b", 1.0, short, alone),
+    ]
+    summary = json.loads(out)
+    assert (summary["n"], summary["graded"], summary["mean"], summary["ci95"]) == (
+        2,
+        2,
+        0.75,
+        [low, 1.0],
+    )
+    assert not any("assistant:" in asked for asked in judge)
+
+
+def test_cli_trajectories_from_another_key(rubric_file, judge, tmp_path):
+    chat = [{"role": "user", "content": "capital?"}, {"role": "assistant", "content": "Paris"}]
+    reference = [{"role": "user", "content": "capital?"}, {"role": "assistant", "content": "Rome"}]
+    row = {"id": "a", "run": {"messages": chat}, "trajectory": {"messages": reference}}
+    data = rows(tmp_path / "in.jsonl", [row])
+    out_file = tmp_path / "out.jsonl"
+    args = ["grade", str(rubric_file), "-i", str(data), "-j", "f:m", "-o", str(out_file)]
+    assert run(*args, "--trajectories", "run")[0] == 0
+    result = SampleResult.model_validate_json(out_file.read_text())
+    assert result.metadata == {"trajectory": {"messages": reference}}
+    assert any("[2] assistant: Paris" in asked for asked in judge)
+    assert not any("Rome" in asked for asked in judge)
 
 
 def test_resume_writes_in_input_order(rubric_file, judge, tmp_path):

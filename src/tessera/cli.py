@@ -1907,7 +1907,11 @@ def _use_card(card: JudgeCard | None, args: argparse.Namespace, grader: Grader) 
     if card is None:
         return
     name = str(args.card)
-    for note in [*card.apply(grader, name=name), *card.differences(grader, name=name)]:
+    # a manifest records --early-exit with the grader, and so does a card
+    early = bool(getattr(args, "early_exit", False))
+    notes = card.apply(grader, name=name)
+    notes += card.differences(grader, name=name, early_exit=early)
+    for note in notes:
         print(f"tessera: {note}", file=sys.stderr)
 
 
@@ -1919,6 +1923,18 @@ def _card_section(args: argparse.Namespace, paths: dict[str, Path], runs: dict[s
     from tessera.cards import JudgeCard, corrected_section
 
     card = JudgeCard.load(path)
+    if not card.scores or len(card.scores) < 2:
+        # the report stands without the section, and so does its exit status
+        print(
+            f"tessera: {path} holds fewer than 2 samples scored by people, so it can't correct "
+            "a mean and the report leaves that section out. Give the labelled rows a score "
+            "from 0 to 1 and calibrate again",
+            file=sys.stderr,
+        )
+        return ""
+    own = card.calibrator()
+    unknown = f"so its mean is corrected as for a run graded without the calibrator {path} holds"
+    calibrated: list[str] = []
     for name, run in paths.items():
         kept = manifest.sidecar(run)
         if not kept.is_file():
@@ -1927,6 +1943,8 @@ def _card_section(args: argparse.Namespace, paths: dict[str, Path], runs: dict[s
                 "taken to fit it",
                 file=sys.stderr,
             )
+            if own is not None:
+                print(f"tessera: nothing says how {run} was graded, {unknown}", file=sys.stderr)
             continue
         found = manifest.read(kept)
         info = found.get("rubric")
@@ -1938,7 +1956,22 @@ def _card_section(args: argparse.Namespace, paths: dict[str, Path], runs: dict[s
             )
         for note in card.differences(found, name=str(path), run=f"run {name}"):
             print(f"tessera: {note}", file=sys.stderr)
-    return corrected_section(card, runs, name=str(path))
+        if own is None:
+            continue
+        grader = found.get("grader")
+        if not isinstance(grader, dict):
+            print(f"tessera: {kept} doesn't say how {run} was graded, {unknown}", file=sys.stderr)
+        elif grader.get("calibrator") == {"type": "PlattScaler", "a": own.a, "b": own.b}:
+            if card.calibrated_scores and len(card.calibrated_scores) >= 2:
+                calibrated.append(name)
+            else:
+                print(
+                    f"tessera: run {name} was graded with the calibrator {path} holds, and the "
+                    "card has no scores rescored with it, so the corrected mean leans the way "
+                    "the calibrator moved the judge. Calibrate again",
+                    file=sys.stderr,
+                )
+    return corrected_section(card, runs, name=str(path), calibrated=calibrated)
 
 
 async def run_calibrate(args: argparse.Namespace, out: TextIO) -> int:
@@ -1949,6 +1982,7 @@ async def run_calibrate(args: argparse.Namespace, out: TextIO) -> int:
         raise ValueError("--delta and --abstain go with --alpha")
     rubric = Rubric.load(args.rubric)
     labelled = load_labelled(args.input, rubric)
+    unexpected: list[SampleResult] = []
     if args.results is not None:
         card = _card_from_results(args, rubric, labelled)
     else:
@@ -1958,7 +1992,7 @@ async def run_calibrate(args: argparse.Namespace, out: TextIO) -> int:
             )
         if any(c.check is None for c in rubric.criteria) and not args.judge:
             raise TesseraError("this rubric needs a judge, pass --judge")
-        card = await cards.calibrate(
+        card, report = await cards._calibrate(
             rubric,
             labelled,
             make_grader(args),
@@ -1970,16 +2004,26 @@ async def run_calibrate(args: argparse.Namespace, out: TextIO) -> int:
             early_exit=args.early_exit,
             source=args.rubric,
         )
-    card.save(args.output)
-    out.write(card.markdown())
-    missed = len(labelled.rows) - card.samples
-    if missed:
+        unexpected = [s for s in report.samples if s.error and s.error.startswith(UNEXPECTED)]
+    total = len(labelled.rows)
+    if card.samples:
+        card.save(args.output)
+        out.write(card.markdown())
+        missed = total - card.samples
+        if missed:
+            print(
+                f"tessera: {missed} of {total} labelled rows were not graded, and count as "
+                "ungraded in the card",
+                file=sys.stderr,
+            )
+    else:
+        # a card with nothing graded behind it says nothing
         print(
-            f"tessera: {missed} of {len(labelled.rows)} labelled rows were not graded, and "
-            "count as ungraded in the card",
+            f"tessera: none of the {total} labelled rows were graded, so no card was written",
             file=sys.stderr,
         )
-    return 0
+    code = _crashed(len(unexpected), total, unexpected[0] if unexpected else None)
+    return code if card.samples else 2
 
 
 def _card_from_results(args: argparse.Namespace, rubric: Rubric, labelled: Labelled) -> JudgeCard:
@@ -2020,19 +2064,27 @@ def _card_from_results(args: argparse.Namespace, rubric: Rubric, labelled: Label
         setup = cards.from_manifest(record)
     elif args.judge:
         # described, not called, and without opening the cache
-        setup = cards.describe(make_grader(argparse.Namespace(**{**vars(args), "cache": None})))
+        setup = cards.describe(
+            make_grader(argparse.Namespace(**{**vars(args), "cache": None})),
+            early_exit=bool(args.early_exit),
+        )
     else:
         print(
             f"tessera: no manifest next to {args.results} and no --judge, so the card can't "
             "say what graded the results",
             file=sys.stderr,
         )
+    # the scores rescored with the card's calibrator count ungraded criteria as the run did
+    described = setup.get("grader") if setup else None
+    said = described.get("on_error") if isinstance(described, dict) else None
+    on_error = said if said in ERROR_POLICIES else args.on_error
     card = cards.make_card(
         rubric,
         {row.id: by_id[row.id] for row in labelled.rows},
         labelled.labels,
         scores=labelled.scores,
         source=args.rubric,
+        on_error=cast(ErrorPolicy, on_error),
     )
     return card.model_copy(update=setup) if setup else card
 

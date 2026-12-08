@@ -23,7 +23,7 @@ from tessera.errors import TesseraError
 from tessera.labels import Label, Labelled, load_labelled, resolve_labels
 from tessera.lint import lint
 from tessera.metrics.agreement import krippendorff_alpha
-from tessera.results import CriterionResult, Verdict
+from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.runner import Report
 from tessera.runs import load_report
@@ -44,6 +44,9 @@ UNSURE = 0.6
 
 # graders whose confidence is the share of members that agreed
 PANELS = {"Jury": "jury", "Debate": "debate"}
+
+# one sample, the input it came from when inputs differ, its id and its try
+Unit = tuple[str | None, str, int]
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,9 @@ class Health:
     below 0.6, out of ``unsure_n``. ``unstable`` is the share of the ``shared``
     samples graded in more than one file whose verdict differed, and ``alpha`` is
     Krippendorff's alpha over those files. ``accuracy`` and ``kappa`` compare with
-    people's labels on ``labelled`` answers. A number is None when nothing measured it.
+    people's labels on ``labelled`` samples, each compared once, with the first result
+    its id got in the order the files were given. A number is None when nothing
+    measured it.
     """
 
     id: str
@@ -268,19 +273,36 @@ def diagnose(
                 if s.result is not None
             ]
         )
+    by_input = len(inputs) > 1
+    # the sample behind each answer, its id and try, within its input when inputs differ
+    units: list[list[Unit]] = []
+    for run, samples in zip(loaded, rows, strict=True):
+        tries: dict[str, int] = {}
+        keys: list[Unit] = []
+        for sample, _ in samples:
+            done = tries.get(sample, 0)
+            tries[sample] = done + 1
+            keys.append((run.input if by_input else None, sample, done))
+        units.append(keys)
     labelled: dict[str, Any] = {}
     if read is not None:
-        graded = [(s.id, s.result) for run in loaded for s in run.report.samples]
-        labelled, _ = agreements(rubric, graded, read)
+        # people labelled each sample once, so it is compared once, with the first result
+        # its id got in the order the files were given
+        first: dict[str, GradeResult | None] = {}
+        for run in loaded:
+            for s in run.report.samples:
+                if first.get(s.id) is None:
+                    first[s.id] = s.result
+        labelled, _ = agreements(rubric, list(first.items()), read)
 
     issues = lint(rubric)
     criteria: list[Health] = []
     flags: list[Flag] = []
     for c in rubric.criteria:
         found = [
-            (run, sample, by_id[c.id])
-            for run, samples in zip(loaded, rows, strict=True)
-            for sample, by_id in samples
+            (run, unit, by_id[c.id])
+            for run, samples, keys in zip(loaded, rows, units, strict=True)
+            for (_, by_id), unit in zip(samples, keys, strict=True)
             if c.id in by_id
         ]
         n = len(found)
@@ -294,21 +316,22 @@ def diagnose(
             errors=_share(verdicts.count(Verdict.ERROR), n),
             truncated=_share(sum(r.truncated for _, _, r in found), n),
         )
-        answered = [r for _, _, r in found if r.verdict is not Verdict.ERROR]
+        answered = [(unit, r) for _, unit, r in found if r.verdict is not Verdict.ERROR]
         sure = [
-            (run.grader in PANELS, r.confidence)
-            for run, _, r in found
+            (run.grader in PANELS, unit, r.confidence)
+            for run, unit, r in found
             if r.verdict is not Verdict.ERROR and r.confidence is not None
         ]
-        split = [conf for on, conf in sure if on]
-        alone = [conf for on, conf in sure if not on]
+        split = [conf for on, _, conf in sure if on]
+        alone = [conf for on, _, conf in sure if not on]
+        split_samples = len({unit for on, unit, _ in sure if on})
         if split:
             health.split_n = len(split)
             health.split = sum(conf < 1.0 - 1e-9 for conf in split) / len(split)
         if alone:
             health.unsure_n = len(alone)
             health.unsure = sum(conf < UNSURE for conf in alone) / len(alone)
-        _stability(health, loaded, rows, c.id, c.scale is not None, len(inputs) > 1)
+        _stability(health, loaded, rows, c.id, c.scale is not None, by_input)
         entry = labelled.get(c.id)
         if entry is not None:
             health.labelled = entry.n
@@ -323,9 +346,11 @@ def diagnose(
             flags.append(Flag(cid, kind, message))
 
         if health.errors is not None and health.errors >= ERROR_RATE:
-            flag("errors", f"ungraded on {_pct(health.errors)} of {n} samples")
+            counted = _answers(n, len({unit for _, unit, _ in found}))
+            flag("errors", f"ungraded on {_pct(health.errors)} of {counted}")
         if health.split is not None and health.split >= PANEL_SPLIT:
-            flag("split", f"{panel} split on {_pct(health.split)} of {health.split_n} samples")
+            counted = _answers(health.split_n, split_samples)
+            flag("split", f"{panel} split on {_pct(health.split)} of {counted}")
         if health.unstable is not None and health.unstable >= UNSTABLE:
             flag(
                 "unstable",
@@ -357,21 +382,34 @@ def diagnose(
     )
 
 
-def _same(scaled: bool, answered: Sequence[CriterionResult]) -> str:
-    """Why the criterion never tells samples apart, or an empty string."""
+def _answers(count: int, samples: int) -> str:
+    """``count`` answers, called samples when no sample was graded more than once."""
+    if count == samples:
+        return f"{count} samples"
+    return f"{count} answers from {samples} samples"
+
+
+def _same(scaled: bool, answered: Sequence[tuple[Unit, CriterionResult]]) -> str:
+    """Why the criterion never tells samples apart, or an empty string.
+
+    A sample graded in several files counts once, and every answer has to agree.
+    """
     if scaled:
-        levels = [r.level for r in answered if r.level is not None]
-        if len(levels) >= SAME_N and len(set(levels)) == 1:
-            return f"level {levels[0]:g} on all {len(levels)} samples that got one"
+        levels = [(unit, r.level) for unit, r in answered if r.level is not None]
+        count = len({unit for unit, _ in levels})
+        seen = {level for _, level in levels}
+        if count >= SAME_N and len(seen) == 1:
+            return f"level {seen.pop():g} on all {count} samples that got one"
         return ""
-    said = [r.verdict for r in answered if r.verdict in (Verdict.MET, Verdict.UNMET)]
-    if len(said) < SAME_N:
+    said = [(unit, r.verdict) for unit, r in answered if r.verdict in (Verdict.MET, Verdict.UNMET)]
+    count = len({unit for unit, _ in said})
+    if count < SAME_N:
         return ""
-    met = said.count(Verdict.MET)
-    if met == len(said):
-        return f"met on all {len(said)} samples that got a verdict"
-    if met == 0:
-        return f"met on none of the {len(said)} samples that got a verdict"
+    verdicts = {verdict for _, verdict in said}
+    if verdicts == {Verdict.MET}:
+        return f"met on all {count} samples that got a verdict"
+    if verdicts == {Verdict.UNMET}:
+        return f"met on none of the {count} samples that got a verdict"
     return ""
 
 

@@ -15,7 +15,7 @@ Take 50 to 100 responses from what you grade, picked at random, not the hard one
 - `labels` maps a criterion to the person's answer. Name the criterion by its id or by its requirement text, the way `benchmarks/agreement.py` reads it. The answer is `true` or `false`, a level for a scaled criterion, like `4` on a scale of 1 to 5, or `null` where the criterion didn't apply. Leave out the criteria nobody labelled.
 - `score`, when a row has one, is the person's overall score for the response, from 0 to 1. Correcting a run's mean needs it.
 
-A row needs `labels`, a `score` or both, and an id of its own. A label naming a criterion the rubric doesn't have is refused, so a typo can't quietly drop labels. Label before you look at the judge's verdicts, and give the criteria ids of their own so rewording one doesn't orphan its labels, see `tessera lint --ids`.
+A row needs `labels` naming at least one criterion, a `score` or both, and an id of its own, so a row with empty `labels` and no `score` is refused. A label naming a criterion the rubric doesn't have is refused, so a typo can't quietly drop labels. Label before you look at the judge's verdicts, and give the criteria ids of their own so rewording one doesn't orphan its labels, see `tessera lint --ids`.
 
 ## Making a card
 
@@ -23,7 +23,7 @@ A row needs `labels`, a `score` or both, and an id of its own. A label naming a 
 tessera calibrate rubric.yaml -i labelled.jsonl -j ollama:qwen3:4b -g logprob -o card.json
 ```
 
-`calibrate` takes the options `grade` takes for the grader, `-j`, `-g`, `--panel`, `--threshold`, `--tune`, `--fence`, `--tokens`, `--cache`, `--context-window` and the rest, so the card measures what `grade` will run. It grades the labelled rows, writes the card to `-o` and prints its numbers as markdown. It takes no `--spread`, so it measures one replica of a model, and a card made that way matches a `grade --spread` run of the same model, since a pool is compared as the model it pools, whichever servers it ran on.
+`calibrate` takes the options `grade` takes for the grader, `-j`, `-g`, `--panel`, `--threshold`, `--tune`, `--fence`, `--tokens`, `--cache`, `--context-window` and the rest, so the card measures what `grade` will run. It grades the labelled rows, writes the card to `-o` and prints its numbers as markdown. With `--early-exit` the card records it with the grader, as a manifest does, so `grade --card` and `report --card` compare it too. When no labelled row could be graded, no card is written and the exit status is 2. A row that stopped on an error tessera didn't expect gives status 2 with the line `grade` prints, and the card is still written from the rows that were graded. It takes no `--spread`, so it measures one replica of a model, and a card made that way matches a `grade --spread` run of the same model, since a pool is compared as the model it pools, whichever servers it ran on.
 
 When the rows are already graded, `--results` reads them from a file `grade -o` wrote instead of grading again. Every labelled row needs a result there, and results for other ids are left out. A manifest next to the results has to name the same rubric, and it says what graded them. Without one, the card takes that from `-j` and `-g` when you give them, and otherwise leaves it out.
 
@@ -70,6 +70,7 @@ Every number comes with `n`, the count behind it, and a number that too few labe
 | `overall` | every yes or no criterion pooled, checks left out, with the calibration `grade --card` uses |
 | `cascade` | the thresholds, `abstain`, `alpha` and `delta` from `--alpha`, and `n`, the answers the test ran on. `"inf"` is a stage that found no threshold |
 | `scores` | each row's judge score paired with the person's, for rows that had a `score` |
+| `calibrated_scores` | the same pairs with the judge's answers put through the card's calibrator first, as `grade --card` scores them, `null` without a calibration |
 
 Raw accuracy flatters a judge on a criterion most responses meet, which is why kappa sits next to it. The card also records the grader and judges as a manifest describes them, the prompts fingerprint, the fence and the token estimator.
 
@@ -95,7 +96,7 @@ Without `--card` nothing of this happens, and results, manifests and output are 
 tessera report old.jsonl new.jsonl --card card.json
 ```
 
-The correction assumes the labelled rows were drawn like the samples of each run, from the same kind of responses, and that people scored on the judge's 0 to 1 scale. When they weren't, the corrected mean is no better than the judge's, and can be worse. A run whose manifest names another rubric is refused, and one graded with another judge or grader gets a note on stderr. The section never changes the exit status.
+The correction assumes the labelled rows were drawn like the samples of each run, from the same kind of responses, and that people scored on the judge's 0 to 1 scale. When they weren't, the corrected mean is no better than the judge's, and can be worse. A run whose manifest names another rubric is refused, and one graded with another judge or grader gets a note on stderr. A run whose manifest shows the card's calibrator, as `grade --card` records it, is corrected with `calibrated_scores`, so both sides of the correction come from the same scores, and a run without a manifest is corrected with `scores`, with a note on stderr that nothing says how it was graded. A card with fewer than 2 rows scored by people can't correct a mean, so the report leaves the section out and says so on stderr. The section never changes the exit status.
 
 In Python, `JudgeCard.load` reads a card, `apply` gives a grader its calibrator and thresholds, `differences` lists what a grader or a run's manifest does differently, and `corrected_mean` takes a run's scores.
 
@@ -145,7 +146,7 @@ A criterion is flagged when
 | `same` | it got the same verdict, or the same level, on every one of at least 10 samples, so it never tells responses apart |
 | `lint` | `tessera lint` warns about it, notes are listed but not flagged |
 
-The thresholds sit at the top of `tessera.doctor`. Samples are lined up across files by id, and the nth try of an id with the nth. Two files graded from different inputs aren't compared, when their manifests say so, and when the manifests show different graders or judges, the output notes that `unstable` then shows how they disagree more than how steady one judge is. To measure a judge's own noise, grade the same file twice with the same settings, without a cache.
+The thresholds sit at the top of `tessera.doctor`. Samples are lined up across files by id, and the nth try of an id with the nth. A sample is an id and its try, and one graded in several files counts once toward the minimums and in the counts the flags give. `kappa` compares each labelled sample once, with the first result its id got in the order the files are given. `same` needs every answer to a sample to agree. The `errors` and `split` rates are shares of every answer over the files, and their flags say "20 answers from 10 samples" when a sample was graded more than once. Two files graded from different inputs aren't compared, when their manifests say so, and when the manifests show different graders or judges, the output notes that `unstable` then shows how they disagree more than how steady one judge is. To measure a judge's own noise, grade the same file twice with the same settings, without a cache.
 
 ```python
 from tessera.doctor import diagnose

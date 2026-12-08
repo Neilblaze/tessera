@@ -22,9 +22,9 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, Discriminator, Tag, field_serializer, field_validator
 
-from tessera import manifest, tokens
+from tessera import manifest, requires, tokens
 from tessera.errors import TesseraError
-from tessera.graders.base import Grader
+from tessera.graders.base import Grader, assemble, calibrated
 from tessera.graders.cascade import Cascade, CascadeCalibration
 from tessera.graders.decision import Decision
 from tessera.graders.logprob import Logprob
@@ -32,9 +32,10 @@ from tessera.labels import Label, Labelled, load_labelled, resolve_labels
 from tessera.metrics.agreement import cohen_kappa, spearman
 from tessera.metrics.calibration import PlattScaler, brier, expected_calibration_error
 from tessera.metrics.intervals import Interval, ppi_mean, wilson
-from tessera.results import GradeResult, Verdict
+from tessera.results import CriterionResult, GradeResult, Verdict
 from tessera.rubric import Rubric
 from tessera.runner import Report, SampleResult, evaluate
+from tessera.scoring import ERROR_POLICIES, ErrorPolicy
 
 FORMAT = 1
 # below this many labelled answers a number says more about luck than about the
@@ -185,6 +186,9 @@ class JudgeCard(BaseModel):
     graded. ``criteria`` holds a :class:`BinaryAgreement` or :class:`ScaledAgreement`
     per labelled criterion, and ``overall`` pools the yes or no ones. ``scores``
     pairs the judge's score with the person's for each row that had one.
+    ``calibrated_scores`` holds the same pairs with the judge's answers put through
+    the card's calibrator first, as a grader given it by :meth:`apply` scores them,
+    and is null when the card has no calibrator.
     """
 
     format: int = FORMAT
@@ -201,6 +205,7 @@ class JudgeCard(BaseModel):
     overall: Overall
     cascade: CascadeSettings | None = None
     scores: list[tuple[float, float]] | None = None
+    calibrated_scores: list[tuple[float, float]] | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> JudgeCard:
@@ -241,20 +246,31 @@ class JudgeCard(BaseModel):
             "escalate_unscored": True,
         }
 
-    def corrected_mean(self, scores: Sequence[float], level: float = 0.95) -> Interval:
+    def corrected_mean(
+        self, scores: Sequence[float], level: float = 0.95, *, calibrated: bool = False
+    ) -> Interval:
         """The mean people would give the samples behind ``scores``, from the judge's.
 
         ``scores`` are the judge's scores on a run. The card's pairs of judge and human
         scores correct their mean with :func:`~tessera.metrics.ppi_mean`. That holds
-        only when the card's rows were drawn like the run's samples.
+        only when the card's rows were drawn like the run's samples. With
+        ``calibrated``, the run was graded with the card's calibrator, and the pairs in
+        :attr:`calibrated_scores` correct it, so both sides come from the same scores.
         """
         if not self.scores:
             raise ValueError(
                 "the card holds no scores from people, give the labelled rows a score from "
                 "0 to 1 and calibrate again"
             )
-        judge = [j for j, _ in self.scores]
-        human = [h for _, h in self.scores]
+        pairs = self.scores
+        if calibrated:
+            if not self.calibrated_scores:
+                raise ValueError(
+                    "the card holds no scores rescored with its calibrator, calibrate again"
+                )
+            pairs = self.calibrated_scores
+        judge = [j for j, _ in pairs]
+        human = [h for _, h in pairs]
         return ppi_mean(judge, human, list(scores), level=level)
 
     def agreement(self, criterion_id: str) -> BinaryAgreement | ScaledAgreement:
@@ -310,15 +326,17 @@ class JudgeCard(BaseModel):
         *,
         name: str = "the card",
         run: str = "this run",
+        early_exit: bool = False,
     ) -> list[str]:
         """Where ``setup`` differs from what the card measured, as plain notes.
 
         ``setup`` is a grader, or a run's manifest. The judges, the grader, the fence,
         the prompt templates and the token estimator are compared. How fast a run goes,
         its concurrency, cache and limits, isn't. A calibrator the card gave is not a
-        difference either.
+        difference either. ``early_exit`` says a grader will grade agent runs with
+        ``early_exit=True``, which a manifest records and a grader can't say.
         """
-        now = _setup_of(setup)
+        now = _setup_of(setup, early_exit)
         own = self.calibrator()
         notes: list[str] = []
         hold = ", so the card's numbers may not hold for it"
@@ -417,10 +435,17 @@ def _judges_in(described: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [dict(judge)] if isinstance(judge, Mapping) else []
 
 
-def describe(grader: Grader) -> dict[str, Any]:
-    """The grader, judges, prompts, fence and token estimator, as a card records them."""
+def describe(grader: Grader, *, early_exit: bool = False) -> dict[str, Any]:
+    """The grader, judges, prompts, fence and token estimator, as a card records them.
+
+    ``early_exit`` records that agent runs are graded with ``early_exit=True``, as a
+    manifest does.
+    """
+    described = _plain(manifest.describe_grader(grader))
+    if early_exit:
+        described["early_exit"] = True
     return {
-        "grader": _plain(manifest.describe_grader(grader)),
+        "grader": described,
         "judges": [_plain(manifest.describe_judge(g.judge)) for g in _leaves(grader)],
         "prompts": manifest.prompts_fingerprint(fence=grader.fence),
         "fence": grader.fence,
@@ -444,9 +469,9 @@ def from_manifest(found: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _setup_of(setup: Grader | Mapping[str, Any]) -> dict[str, Any]:
+def _setup_of(setup: Grader | Mapping[str, Any], early_exit: bool = False) -> dict[str, Any]:
     if isinstance(setup, Grader):
-        return describe(setup)
+        return describe(setup, early_exit=early_exit)
     return from_manifest(setup)
 
 
@@ -667,6 +692,27 @@ def _results(
     return out
 
 
+def _rescored(
+    rubric: Rubric, result: GradeResult, scaler: PlattScaler, on_error: ErrorPolicy
+) -> float:
+    """The score ``result`` would have had from a grader with ``scaler`` as its calibrator.
+
+    Logprob and Decision map each answer they read from the judge's probabilities,
+    the ones with a confidence, and score the rubric as every grader does. Checks,
+    levels and verdicts read from text stay as they are.
+    """
+    criteria = {c.id: c for c in rubric.criteria}
+    found: list[CriterionResult] = []
+    for r in result.criteria:
+        criterion = criteria.get(r.id)
+        if criterion is not None and criterion.check is None and r.confidence is not None:
+            r = calibrated(r, scaler)
+        found.append(r)
+    if requires.used(rubric):
+        found = requires.apply(rubric, found)
+    return assemble(found, on_error=on_error, sections=rubric.sections).score
+
+
 def make_card(
     rubric: Rubric,
     results: Mapping[str, SampleResult | GradeResult | None] | Report,
@@ -676,6 +722,7 @@ def make_card(
     grader: Grader | None = None,
     cascade: CascadeCalibration | None = None,
     source: str | None = None,
+    on_error: ErrorPolicy | None = None,
 ) -> JudgeCard:
     """A card from results already graded.
 
@@ -684,7 +731,9 @@ def make_card(
     the criterion named by id or text as in a labelled file. ``scores`` maps a sample
     id to the person's overall score from 0 to 1. ``grader`` is what graded the
     results, ``cascade`` what :meth:`~tessera.Cascade.calibrate` found for it, and
-    ``source`` where the rubric came from.
+    ``source`` where the rubric came from. ``on_error`` is how the results scored a
+    criterion left ungraded, the grader's own by default and ``"exclude"`` without
+    one, and the card's ``calibrated_scores`` are scored the same way.
 
     A labelled sample with no result counts in each criterion's ``errors``. Without a
     grader, the card can't say what it measured, and :meth:`JudgeCard.differences`
@@ -704,6 +753,18 @@ def make_card(
     pairs = [
         (score, human[s]) for s in human if (score := found.get(s, (None, None))[1]) is not None
     ]
+    rescored: list[tuple[float, float]] = []
+    fitted = overall.calibration
+    if fitted is not None:
+        scaler = PlattScaler(fitted.a, fitted.b)
+        policy = on_error or getattr(grader, "on_error", None) or "exclude"
+        if policy not in ERROR_POLICIES:
+            raise ValueError(f"on_error should be one of {', '.join(ERROR_POLICIES)}")
+        for s, value in human.items():
+            result, score = found.get(s, (None, None))
+            # the same rows as the plain pairs
+            if result is not None and score is not None:
+                rescored.append((_rescored(rubric, result, scaler, policy), value))
     settings = None
     if cascade is not None:
         settings = CascadeSettings(
@@ -730,6 +791,7 @@ def make_card(
         overall=overall,
         cascade=settings,
         scores=pairs or None,
+        calibrated_scores=rescored or None,
     )
 
 
@@ -752,8 +814,38 @@ async def calibrate(
     from one. With ``alpha``, ``grader`` has to be a :class:`~tessera.Cascade`. Each
     stage then grades the rows on its own first, :meth:`~tessera.Cascade.calibrate`
     picks the thresholds with ``delta`` and ``abstain``, and the cascade it leaves
-    grades the rows for the card. The cascade is changed in place.
+    grades the rows for the card. The cascade is changed in place. With
+    ``early_exit`` the card records it with the grader, as a manifest does.
     """
+    card, _ = await _calibrate(
+        rubric,
+        samples,
+        grader,
+        alpha=alpha,
+        delta=delta,
+        abstain=abstain,
+        parallel=parallel,
+        trajectory_key=trajectory_key,
+        early_exit=early_exit,
+        source=source,
+    )
+    return card
+
+
+async def _calibrate(
+    rubric: Rubric,
+    samples: Labelled | str | Path,
+    grader: Grader,
+    *,
+    alpha: float | None,
+    delta: float,
+    abstain: bool,
+    parallel: int,
+    trajectory_key: str | None,
+    early_exit: bool,
+    source: str | None,
+) -> tuple[JudgeCard, Report]:
+    """:func:`calibrate`, with the report of the grading the card was made from."""
     labelled = samples if isinstance(samples, Labelled) else load_labelled(samples, rubric)
     items = labelled.samples(trajectory_key)
     found: CascadeCalibration | None = None
@@ -781,7 +873,7 @@ async def calibrate(
         }
         found = grader.calibrate(graded, marks, alpha=alpha, delta=delta, abstain=abstain)
     report = await evaluate(items, grader, rubric=rubric, parallel=parallel, early_exit=early_exit)
-    return make_card(
+    card = make_card(
         rubric,
         report,
         labelled.labels,
@@ -790,6 +882,9 @@ async def calibrate(
         cascade=found,
         source=source,
     )
+    if early_exit and card.grader is not None:
+        card = card.model_copy(update={"grader": {**card.grader, "early_exit": True}})
+    return card, report
 
 
 # markdown
@@ -923,8 +1018,15 @@ def corrected_section(
     *,
     name: str = "the card",
     level: float = 0.95,
+    calibrated: Iterable[str] = (),
 ) -> str:
-    """A markdown section with each run's mean corrected by the card's scores."""
+    """A markdown section with each run's mean corrected by the card's scores.
+
+    ``calibrated`` names the runs graded with the card's calibrator, which the pairs
+    in :attr:`JudgeCard.calibrated_scores` correct.
+    """
+    chosen = set(calibrated)
+    rescored = [run for run in runs if run in chosen]
     if not card.scores or len(card.scores) < 2:
         raise ValueError(
             f"{name} holds fewer than 2 samples scored by people, so it can't correct a mean. "
@@ -936,7 +1038,7 @@ def corrected_section(
         if len(scored) < 2:
             rows.append([run, str(len(scored)), _num(report.mean if scored else None, 3), "", ""])
             continue
-        found = card.corrected_mean(scored, level)
+        found = card.corrected_mean(scored, level, calibrated=run in chosen)
         rows.append(
             [
                 run,
@@ -955,7 +1057,12 @@ def corrected_section(
         "powered inference. This assumes the labelled samples were drawn like the samples "
         "of each run and scored on the same 0 to 1 scale. When they weren't, the corrected "
         "mean is no better than the judge's.",
-        "",
-        *_table(header, rows),
     ]
+    if rescored:
+        text[-1] += (
+            f" For {', '.join(rescored)}, graded with the card's calibrator, the judge's "
+            "scores on those samples are rescored with it first, so both sides of the "
+            "correction come from the same scores."
+        )
+    text += ["", *_table(header, rows)]
     return "\n".join(text) + "\n"

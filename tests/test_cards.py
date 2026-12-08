@@ -362,6 +362,7 @@ def test_card_round_trip(tmp_path, files, judges):
         "overall",
         "cascade",
         "scores",
+        "calibrated_scores",
     ]
     assert text == json.dumps(data, indent=2) + "\n"
     assert data["format"] == 1 and data["samples"] == 40
@@ -392,6 +393,7 @@ def test_card_round_trip(tmp_path, files, judges):
     assert data["overall"]["n"] == 80
     assert data["cascade"] is None
     assert len(data["scores"]) == 40
+    assert len(data["calibrated_scores"]) == 40
     card = JudgeCard.load(card_path)
     assert isinstance(card.agreement("paris"), BinaryAgreement)
     assert isinstance(card.agreement("tone"), ScaledAgreement)
@@ -953,14 +955,15 @@ def test_report_card_checks(tmp_path, files, judges, capsys):
     code, _ = run("report", a, "--card", card_path)
     assert code == 2
     assert "graded with another rubric than" in capsys.readouterr().err
-    # a card with no scores can't correct anything
+    # a card with no scores can't correct anything, and the report goes on without it
     no_scores = write_rows(tmp_path / "l2.jsonl", rows(scores=False))
     run("calibrate", rubric, "-i", no_scores, "-j", "fake:a", "-o", card_path)
     (tmp_path / "a.jsonl.manifest.json").unlink()
     capsys.readouterr()
-    code, _ = run("report", a, "--card", card_path)
-    assert code == 2
+    code, out = run("report", a, "--card", card_path)
+    assert code == 0
     assert "fewer than 2 samples scored by people" in capsys.readouterr().err
+    assert out == run("report", a)[1]
 
 
 def test_check_rubric_raises_a_tessera_error():
@@ -1052,3 +1055,331 @@ def test_doctor_takes_spread_runs_for_one_judge(tmp_path, files, servers):
     pool = (*on("qwen3-8b", "gpu1", "gpu2"), "--spread")
     assert run("grade", rubric, "-i", labelled, *pool, "-o", other, "--manifest")[0] == 0
     assert any(note in n for n in diagnose(loaded, [*found, other]).notes)
+
+
+# report --card on a run graded with the card
+
+
+def soft_or_word(messages, **options):
+    """The fake judge, with paris answered in a word, no probabilities, when it is 0.6."""
+    content = messages[-1]["content"]
+    if criterion_key(content) == "paris" and answers(content).get("paris") == 0.6:
+        return Completion(text="reason: looked\nverdict: YES")
+    return fake(messages, **options)
+
+
+def test_calibrated_scores_are_what_a_run_with_the_card_scores(tmp_path, files, monkeypatch):
+    _, rubric, labelled = files
+    monkeypatch.setattr(
+        "tessera.cli.from_spec", lambda spec: FunctionJudge(soft_or_word, name=spec)
+    )
+    card_path = tmp_path / "card.json"
+    setup = ("-j", "fake:a", "-g", "logprob")
+    run("calibrate", rubric, "-i", labelled, *setup, "-o", card_path)
+    card = JudgeCard.load(card_path)
+    assert card.calibrator() is not None and card.scores and card.calibrated_scores
+    plain, carded = tmp_path / "plain.jsonl", tmp_path / "carded.jsonl"
+    run("grade", rubric, "-i", labelled, *setup, "-o", plain)
+    run("grade", rubric, "-i", labelled, *setup, "--card", card_path, "-o", carded)
+    graded = load_report(carded)
+    # the run had a verdict in a word, a check and a scaled criterion, none of them mapped
+    words = [r for s in graded.samples for r in s.result.criteria if r.id == "paris"]
+    assert any(r.confidence is None for r in words)
+    # the plain pairs are the run without the card, the rescored ones the run with it
+    assert [j for j, _ in card.scores] == pytest.approx(load_report(plain).scored, abs=1e-12)
+    assert [j for j, _ in card.calibrated_scores] == pytest.approx(graded.scored, abs=1e-12)
+    assert [h for _, h in card.calibrated_scores] == [h for _, h in card.scores]
+    assert card.calibrated_scores != card.scores
+    # the same as a Logprob grader given the card's calibrator from python
+    import asyncio
+
+    grader = Logprob(FunctionJudge(soft_or_word, name="fake:a"), calibrator=card.calibrator())
+    found = load_labelled(labelled, Rubric.load(rubric))
+    report = asyncio.run(evaluate(found.samples(), grader, rubric=Rubric.load(rubric)))
+    assert [j for j, _ in card.calibrated_scores] == pytest.approx(report.scored, abs=1e-12)
+
+
+def test_no_calibrated_scores_without_a_calibrator(tmp_path, files, judges):
+    _, rubric, labelled = files
+    run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", tmp_path / "card.json")
+    card = JudgeCard.load(tmp_path / "card.json")
+    # hard verdicts fit no calibrator
+    assert card.calibrator() is None and card.scores and card.calibrated_scores is None
+    with pytest.raises(ValueError, match="no scores rescored with its calibrator"):
+        card.corrected_mean([0.2, 0.5, 0.9], calibrated=True)
+
+
+def test_corrected_mean_takes_the_calibrated_pairs(tmp_path, files, judges):
+    _, rubric, labelled = files
+    run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-g", "logprob", "-o", tmp_path / "c")
+    card = JudgeCard.load(tmp_path / "c")
+    assert card.calibrated_scores is not None
+    scores = [0.2, 0.9, 0.7, 0.4, 0.55]
+    pairs = card.calibrated_scores
+    expected = ppi_mean([j for j, _ in pairs], [h for _, h in pairs], scores)
+    assert card.corrected_mean(scores, calibrated=True) == expected
+    assert card.corrected_mean(scores) != expected
+
+
+def corrected_rows(out):
+    """The corrected mean of each run in report --card's section, by run name."""
+    section = out.split("## Corrected by people's scores")[1]
+    rows = [line.split(" | ") for line in section.splitlines() if line.startswith("| ")]
+    return {cells[0][2:]: cells[3] for cells in rows[2:]}
+
+
+def test_report_corrects_a_run_graded_with_the_card(tmp_path, files, judges, capsys):
+    _, rubric, labelled = files
+    card_path = tmp_path / "card.json"
+    setup = ("-j", "fake:a", "-g", "logprob")
+    run("calibrate", rubric, "-i", labelled, *setup, "-o", card_path)
+    card = JudgeCard.load(card_path)
+    for name, extra in (("plain", ()), ("carded", ("--card", card_path))):
+        out = tmp_path / f"{name}.jsonl"
+        run("grade", rubric, "-i", labelled, *setup, *extra, "-o", out, "--manifest")
+    capsys.readouterr()
+    plain, carded = tmp_path / "plain.jsonl", tmp_path / "carded.jsonl"
+    code, out = run("report", plain, carded, "--card", card_path)
+    assert code == 0
+    assert capsys.readouterr().err == ""
+    # on the labelled rows themselves, both runs come back to people's mean
+    people = statistics.fmean(h for _, h in card.scores)
+    assert corrected_rows(out) == {"plain": f"{people:.3f}", "carded": f"{people:.3f}"}
+    scored = load_report(carded).scored
+    assert card.corrected_mean(scored, calibrated=True).estimate == pytest.approx(people)
+    # the plain pairs would have pulled it away
+    assert card.corrected_mean(scored).estimate != pytest.approx(people, abs=1e-3)
+    assert "For carded, graded with the card's calibrator" in out
+    assert "For plain" not in out
+
+
+def test_report_says_when_it_cant_tell_how_a_run_was_graded(tmp_path, files, judges, capsys):
+    _, rubric, labelled = files
+    card_path = tmp_path / "card.json"
+    setup = ("-j", "fake:a", "-g", "logprob")
+    run("calibrate", rubric, "-i", labelled, *setup, "-o", card_path)
+    carded = tmp_path / "carded.jsonl"
+    run("grade", rubric, "-i", labelled, *setup, "--card", card_path, "-o", carded, "--manifest")
+    kept = tmp_path / "carded.jsonl.manifest.json"
+    record = json.loads(kept.read_text())
+    # a manifest that doesn't describe the grader
+    kept.write_text(json.dumps({k: v for k, v in record.items() if k != "grader"}))
+    capsys.readouterr()
+    code, out = run("report", carded, "--card", card_path)
+    assert code == 0
+    assert (
+        f"tessera: {kept} doesn't say how {carded} was graded, so its mean is corrected as "
+        f"for a run graded without the calibrator {card_path} holds"
+    ) in capsys.readouterr().err
+    assert "For carded" not in out
+    # no manifest at all
+    kept.unlink()
+    code, _ = run("report", carded, "--card", card_path)
+    err = capsys.readouterr().err
+    assert code == 0
+    assert f"no manifest next to {carded} to check against {card_path}" in err
+    assert f"tessera: nothing says how {carded} was graded, so its mean is corrected" in err
+    # a card with the calibrator but no rescored scores, from before they were kept
+    kept.write_text(json.dumps(record))
+    data = json.loads(card_path.read_text())
+    data["calibrated_scores"] = None
+    card_path.write_text(json.dumps(data))
+    code, out = run("report", carded, "--card", card_path)
+    assert code == 0
+    assert "the card has no scores rescored with it" in capsys.readouterr().err
+    assert "For carded" not in out
+    # a card with no calibrator has nothing to tell
+    run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", card_path)
+    kept.unlink()
+    capsys.readouterr()
+    run("report", carded, "--card", card_path)
+    err = capsys.readouterr().err
+    assert "no manifest next to" in err and "nothing says how" not in err
+
+
+def test_calibrate_from_results_rescores_as_the_run_scored(tmp_path, files, monkeypatch):
+    _, rubric, labelled = files
+
+    def no_tone(messages, **options):
+        # tone goes ungraded on some rows, which --on-error fail counts as missed, and the
+        # question asked again comes after the first one
+        asked = "\n".join(m["content"] for m in messages)
+        if criterion_key(asked) == "tone" and answers(asked).get("tone") == 2:
+            return "no idea"
+        return fake(messages, **options)
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(no_tone, name=spec))
+    setup = ("-j", "fake:a", "-g", "logprob", "--on-error", "fail")
+    graded = tmp_path / "graded.jsonl"
+    run("grade", rubric, "-i", labelled, *setup, "-o", graded, "--manifest")
+    for kept in (True, False):
+        if not kept:
+            (tmp_path / "graded.jsonl.manifest.json").unlink()
+        extra = () if kept else setup
+        card_path = tmp_path / "card.json"
+        code, _ = run(
+            "calibrate", rubric, "-i", labelled, "--results", graded, *extra, "-o", card_path
+        )
+        assert code == 0
+        card = JudgeCard.load(card_path)
+        carded = tmp_path / "carded.jsonl"
+        run("grade", rubric, "-i", labelled, *setup, "--card", card_path, "-o", carded)
+        found = load_report(carded)
+        assert any(r.verdict is Verdict.ERROR for s in found.samples for r in s.result.criteria)
+        assert [j for j, _ in card.calibrated_scores] == pytest.approx(found.scored, abs=1e-12)
+
+
+# calibrate when nothing could be graded
+
+
+def test_calibrate_exits_2_on_an_unexpected_error(tmp_path, files, monkeypatch, capsys):
+    _, rubric, labelled = files
+
+    def broken(messages, **options):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(broken, name=spec))
+    card = tmp_path / "card.json"
+    code, out = run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", card)
+    assert code == 2 and out == ""
+    said = [line for line in capsys.readouterr().err.splitlines() if line.startswith("tessera:")]
+    crashed = (
+        "tessera: 40 of 40 samples stopped on an error tessera didn't expect, 's0' with "
+        "RuntimeError: boom"
+    )
+    assert said == [
+        "tessera: none of the 40 labelled rows were graded, so no card was written",
+        crashed,
+    ]
+    assert not card.exists()
+    # the line grade gives on the same rows
+    code, _ = run("grade", rubric, "-i", labelled, "-j", "fake:a", "-o", tmp_path / "g.jsonl")
+    assert code == 2 and crashed in capsys.readouterr().err
+
+    def some(messages, **options):
+        if answers(messages[-1]["content"]).get("paris") == 0.85:
+            raise RuntimeError("boom")
+        return fake(messages, **options)
+
+    monkeypatch.setattr("tessera.cli.from_spec", lambda spec: FunctionJudge(some, name=spec))
+    code, out = run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", card)
+    assert code == 2 and "# Judge card" in out
+    given = [json.loads(line)["response"] for line in labelled.read_text().splitlines()]
+    missed = sum("paris=0.85" in response for response in given)
+    assert 0 < missed < 40
+    err = capsys.readouterr().err
+    assert f"tessera: {missed} of 40 labelled rows were not graded" in err
+    assert f"tessera: {missed} of 40 samples stopped on an error tessera didn't expect" in err
+    assert JudgeCard.load(card).samples == 40 - missed
+
+
+def test_calibrate_writes_no_card_when_no_row_was_graded(tmp_path, files, capsys):
+    _, rubric, labelled = files
+    ids = [json.loads(line)["id"] for line in labelled.read_text().splitlines()]
+    failed = tmp_path / "failed.jsonl"
+    Report(samples=[SampleResult(id=i, error="judge failed, down") for i in ids]).to_jsonl(failed)
+    card = tmp_path / "card.json"
+    code, out = run("calibrate", rubric, "-i", labelled, "--results", failed, "-o", card)
+    assert code == 2 and out == ""
+    assert (
+        "tessera: none of the 40 labelled rows were graded, so no card was written"
+        in capsys.readouterr().err
+    )
+    assert not card.exists()
+
+
+# --early-exit, recorded in cards as in manifests
+
+
+def test_early_exit_is_recorded_and_compared(tmp_path, files, judges, capsys):
+    _, rubric, labelled = files
+    setup = ("-j", "fake:a", "-g", "logprob")
+    card = tmp_path / "card.json"
+    run("calibrate", rubric, "-i", labelled, *setup, "--early-exit", "-o", card)
+    assert JudgeCard.load(card).grader["early_exit"] is True
+    capsys.readouterr()
+    graded = tmp_path / "graded.jsonl"
+    code, _ = run(
+        "grade",
+        rubric,
+        "-i",
+        labelled,
+        *setup,
+        "--early-exit",
+        "--card",
+        card,
+        "-o",
+        graded,
+        "--manifest",
+    )
+    assert code == 0 and capsys.readouterr().err == ""
+    code, _ = run("report", graded, "--card", card)
+    assert code == 0 and capsys.readouterr().err == ""
+    # without it the run is set up otherwise than the card
+    run("grade", rubric, "-r", "paris=0.9", *setup, "--card", card)
+    assert "measured the Logprob grader with other settings" in capsys.readouterr().err
+    # a card from results graded with it, with the manifest and without
+    plain = tmp_path / "plain.jsonl"
+    run("grade", rubric, "-i", labelled, *setup, "--early-exit", "-o", plain, "--manifest")
+    for kept in (True, False):
+        if not kept:
+            (tmp_path / "plain.jsonl.manifest.json").unlink()
+        extra = () if kept else (*setup, "--early-exit")
+        run("calibrate", rubric, "-i", labelled, "--results", plain, *extra, "-o", card)
+        assert JudgeCard.load(card).grader["early_exit"] is True
+        capsys.readouterr()
+        code, _ = run("grade", rubric, "-r", "paris=0.9", *setup, "--early-exit", "--card", card)
+        assert code == 0 and capsys.readouterr().err == ""
+    # without --early-exit nothing changes
+    run("calibrate", rubric, "-i", labelled, *setup, "-o", card)
+    assert "early_exit" not in JudgeCard.load(card).grader
+    import asyncio
+
+    grader = Logprob(FunctionJudge(fake, name="fake:a"))
+    made = asyncio.run(calibrate(Rubric.load(rubric), labelled, grader, early_exit=True))
+    assert made.grader is not None and made.grader["early_exit"] is True
+
+
+# labelled rows and report --card without scores
+
+
+def test_a_row_with_empty_labels_needs_a_score(tmp_path):
+    rubric = Rubric.from_yaml(RUBRIC)
+    path = write_rows(tmp_path / "l.jsonl", [{"id": "a", "response": "x", "labels": {}}])
+    with pytest.raises(ValueError, match="line 1 has empty labels and no score"):
+        load_labelled(path, rubric)
+    row = {"id": "a", "response": "x", "labels": {}, "score": 1}
+    assert load_labelled(write_rows(tmp_path / "l.jsonl", [row]), rubric).scores == {"a": 1.0}
+
+
+def test_calibrate_refuses_a_row_with_empty_labels(tmp_path, files, judges, capsys):
+    _, rubric, _ = files
+    found = rows(5)
+    found.append({"id": "blank", "response": "paris=0.9", "labels": {}})
+    labelled = write_rows(tmp_path / "blank.jsonl", found)
+    code, _ = run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-o", tmp_path / "c.json")
+    assert code == 2
+    assert "line 6 has empty labels and no score" in capsys.readouterr().err
+    assert not (tmp_path / "c.json").exists()
+
+
+def test_report_card_without_scores_keeps_the_report(tmp_path, files, judges, capsys):
+    _, rubric, _ = files
+    card = tmp_path / "card.json"
+    found = rows(scores=False)
+    found[0]["score"] = 0.5
+    labelled = write_rows(tmp_path / "one.jsonl", found)
+    run("calibrate", rubric, "-i", labelled, "-j", "fake:a", "-g", "logprob", "-o", card)
+    assert len(JudgeCard.load(card).scores or []) == 1
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    run("grade", rubric, "-i", labelled, "-j", "fake:a", "-g", "logprob", "-o", old)
+    run("grade", rubric, "-i", labelled, "-j", "fake:a", "-o", new)
+    for gate in ((), ("--fail-if-worse",), ("--no-worse-than", "0.01")):
+        capsys.readouterr()
+        without = run("report", old, new, *gate)
+        capsys.readouterr()
+        code, out = run("report", old, new, *gate, "--card", card)
+        assert (code, out) == without
+        err = capsys.readouterr().err
+        assert f"tessera: {card} holds fewer than 2 samples scored by people" in err
+        assert "## Corrected" not in out

@@ -403,3 +403,93 @@ def test_command_with_labels(rubric, tmp_path):
     assert code == 1
     assert "| labelled | accuracy | kappa |" in out
     assert "- `cites` kappa 0.00 against people on 20 labelled samples" in out
+
+
+# a sample graded in several files counts once
+
+
+def test_kappa_counts_each_labelled_sample_once(rubric):
+    # people say met on the first half, the judge on every other sample
+    half = KAPPA_N // 2
+    labels = {f"s{i}": {"cites": i < half // 2} for i in range(half)}
+    results = report(mixed(half))
+    found = diagnose(rubric, {"one": results, "two": results}, labels=labels)
+    h = health(found, "cites")
+    # half the minimum, however many files graded them
+    assert h.labelled == half and h.kappa is not None and h.kappa < LOW_KAPPA
+    assert found.flags == []
+    alone = health(diagnose(rubric, [results], labels=labels), "cites")
+    assert (alone.labelled, alone.accuracy, alone.kappa) == (h.labelled, h.accuracy, h.kappa)
+
+
+def test_kappa_takes_the_first_result_of_each_labelled_sample(rubric):
+    labels = {f"s{i}": {"cites": bool(i % 2)} for i in range(KAPPA_N)}
+    agrees = report(mixed(KAPPA_N))
+    flipped = report([answer("cites", UNMET if i % 2 else MET) for i in range(KAPPA_N)])
+    h = health(diagnose(rubric, [agrees, flipped], labels=labels), "cites")
+    assert (h.labelled, h.accuracy) == (KAPPA_N, 1.0)
+    h = health(diagnose(rubric, [flipped, agrees], labels=labels), "cites")
+    assert (h.labelled, h.accuracy) == (KAPPA_N, 0.0)
+    # a sample the first file couldn't grade takes the next file's result
+    failed = Report(samples=[SampleResult(id="s0", error="judge failed"), *flipped.samples[1:]])
+    h = health(diagnose(rubric, [failed, agrees], labels=labels), "cites")
+    assert (h.labelled, h.accuracy) == (KAPPA_N, 1 / KAPPA_N)
+    # labelled samples no file graded are left out, as before
+    h = health(diagnose(rubric, [report(mixed(KAPPA_N - 5))], labels=labels), "cites")
+    assert h.labelled == KAPPA_N - 5
+
+
+def test_same_counts_each_sample_once(rubric, tmp_path):
+    few = report([answer("cites", MET)] * (SAME_N // 2))
+    assert diagnose(rubric, {"one": few, "two": few}).flags == []
+    enough = report([answer("cites", MET)] * SAME_N)
+    found = diagnose(rubric, {"one": enough, "two": enough, "three": enough})
+    assert [f.message for f in found.flags] == [f"met on all {SAME_N} samples that got a verdict"]
+    # one file that says otherwise on one sample, and it isn't the same every time
+    other = report([answer("cites", UNMET)] + [answer("cites", MET)] * (SAME_N - 1))
+    assert diagnose(rubric, {"one": enough, "two": other}).flags == []
+    tone = report([answer("tone", MET, level=4)] * (SAME_N // 2))
+    assert diagnose(rubric, {"one": tone, "two": tone}).flags == []
+    # the tries of one id are samples of their own
+    tries = Report(samples=[sample("x", answer("cites", MET)) for _ in range(SAME_N)])
+    found = diagnose(rubric, {"one": tries, "two": tries})
+    assert [f.message for f in found.flags] == [f"met on all {SAME_N} samples that got a verdict"]
+    # files of other inputs hold other samples under the same ids
+    a = write(tmp_path / "a.jsonl", few, input_sha="1" * 64)
+    b = write(tmp_path / "b.jsonl", few, input_sha="2" * 64)
+    found = diagnose(rubric, [a, b])
+    assert [f.message for f in found.flags] == [f"met on all {SAME_N} samples that got a verdict"]
+
+
+def test_messages_say_answers_when_samples_repeat(rubric, tmp_path):
+    at = mixed(9) + [answer("cites", ERROR)]
+    found = diagnose(rubric, {"one": report(at), "two": report(at)})
+    assert [str(f) for f in found.flags] == ["cites: ungraded on 10% of 20 answers from 10 samples"]
+    cites = [
+        answer("cites", MET if i % 2 else UNMET, confidence=2 / 3 if i < 3 else 1.0)
+        for i in range(10)
+    ]
+    a = write(tmp_path / "a.jsonl", report(cites), grader="Jury")
+    b = write(tmp_path / "b.jsonl", report(cites), grader="Jury")
+    assert [str(f) for f in diagnose(rubric, [a, b]).flags] == [
+        "cites: jury split on 30% of 20 answers from 10 samples"
+    ]
+    # files of other samples are still samples
+    other = Report(samples=[sample(f"t{i}", r) for i, r in enumerate(at)])
+    found = diagnose(rubric, {"one": report(at), "two": other})
+    assert [str(f) for f in found.flags] == ["cites: ungraded on 10% of 20 samples"]
+
+
+def test_command_counts_samples_in_two_files_once(rubric, tmp_path):
+    rubric_path = tmp_path / "rubric.yaml"
+    rubric_path.write_text(RUBRIC)
+    half = KAPPA_N // 2
+    labelled = tmp_path / "labelled.jsonl"
+    rows = [{"id": f"s{i}", "response": "x", "labels": {"cites": i < 5}} for i in range(half)]
+    labelled.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    a = write(tmp_path / "a.jsonl", report(mixed(half)), rubric=rubric)
+    b = write(tmp_path / "b.jsonl", report(mixed(half)), rubric=rubric)
+    for files in ([a], [a, b]):
+        code, out = run("doctor", rubric_path, *files, "--labels", labelled, "--strict")
+        assert code == 0 and "Nothing flagged." in out
+        assert f"| cites | {half * len(files)} |" in out

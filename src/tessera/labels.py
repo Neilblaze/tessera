@@ -152,9 +152,9 @@ class Labelled:
 def load_labelled(path: str | Path, rubric: Rubric) -> Labelled:
     """Read a labelled file, checking every label against ``rubric``.
 
-    Each row needs ``labels``, a ``score`` or both, and its own id. A row that
-    carries its own rubric is refused, since its labels are read against
-    ``rubric``.
+    Each row needs ``labels`` naming at least one criterion, a ``score`` or both, and
+    its own id. A row that carries its own rubric is refused, since its labels are
+    read against ``rubric``.
     """
     rows: list[LabelledRow] = []
     seen: set[str] = set()
@@ -181,6 +181,9 @@ def load_labelled(path: str | Path, rubric: Rubric) -> Labelled:
                 raise ValueError(
                     f"{where}has labels that aren't a mapping from criterion to answer"
                 )
+            if not given and score is None:
+                # nothing to compare the judge with, so grading it would be wasted
+                raise ValueError(f"{where}has empty labels and no score")
             sample_id = str(data.get("id", n))
             if sample_id in seen:
                 raise ValueError(f"{where}repeats the id {sample_id!r}, each row needs its own")

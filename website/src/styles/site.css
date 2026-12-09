@@ -3339,11 +3339,14 @@ main:focus {
   border-bottom: 1px solid var(--rule);
 }
 
+.faq {
+  scroll-margin-top: calc(var(--header-h) + 24px);
+}
+
 .faq summary {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
+  align-items: baseline;
+  gap: 18px;
   padding: 22px 0;
   font-size: 17px;
   font-weight: 500;
@@ -3362,8 +3365,31 @@ main:focus {
   color: var(--accent);
 }
 
+.faq-num {
+  flex: none;
+  width: 22px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  transition: color var(--t-hover) var(--ease-out);
+}
+
+.faq summary:hover .faq-num,
+.faq[open] .faq-num {
+  color: var(--accent);
+}
+
+.faq-q {
+  flex: 1;
+  text-wrap: balance;
+}
+
 .faq-plus {
   position: relative;
+  align-self: center;
   width: 14px;
   height: 14px;
   flex: none;
@@ -3407,13 +3433,93 @@ main:focus {
   block-size: auto;
 }
 
+.faq-body {
+  padding: 0 0 24px 40px;
+}
+
 .faq-body p {
   max-width: 62ch;
-  padding-bottom: 24px;
   font-size: 15.5px;
   line-height: 1.65;
   color: var(--ink-2);
   text-wrap: pretty;
+}
+
+.faq-body code {
+  padding: 0.1em 0.38em;
+  font-size: 0.86em;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+
+.faq-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+  font-size: 14px;
+}
+
+.faq-link {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 4px;
+  transition:
+    color var(--t-hover) var(--ease-out),
+    text-decoration-color var(--t-hover) var(--ease-out);
+}
+
+.faq-link span {
+  display: inline-block;
+  margin-left: 0.4em;
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+.faq-link:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+.faq-link:hover span {
+  transform: translateX(3px);
+}
+
+.faq-anchor {
+  margin-left: auto;
+  padding: 2px 6px;
+  font-family: var(--mono);
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition:
+    opacity var(--t-hover) var(--ease-out),
+    color var(--t-hover) var(--ease-out);
+}
+
+.faq:hover .faq-anchor,
+.faq-anchor:focus-visible {
+  opacity: 1;
+}
+
+.faq-anchor:hover {
+  color: var(--accent);
+}
+
+@media (hover: none) {
+  .faq-anchor {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .faq-link span {
+    transition: none;
+  }
 }
 
 @media (max-width: 860px) {

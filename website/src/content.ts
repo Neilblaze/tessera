@@ -463,43 +463,89 @@ export const agents = {
     ] satisfies Agent[],
 };
 
-export type Faq = { q: string; a: string };
+/** `a` is plain text where `code` in backticks is set in mono; `more` links to the page that goes further. */
+export type Faq = { id: string; q: string; a: string; more?: { label: string; href: string } };
 
 export const faq = {
     kicker: "FAQ",
     title: "Straight answers",
     items: [
         {
+            id: "what",
+            q: "What does tessera do?",
+            a: "You write a rubric, a list of criteria with weights, and negative weights for mistakes. A judge model answers each criterion on its own as a yes or no, and tessera turns the answers into a score from 0 to 1 that shows which criteria passed and why. It grades plain answers, whole agent runs, and runs where several agents hand work to each other.",
+            more: { label: "How a score is made", href: docs("scoring/") },
+        },
+        {
+            id: "trust",
+            q: "Can I trust a small judge?",
+            a: "Not blindly, and tessera doesn't ask you to. Label 50 to 100 responses yourself, and `tessera calibrate` measures how often the judge agrees with you, criterion by criterion. `tessera doctor` reads results you already have, with no judge calls, and points out the criteria that grade badly.",
+            more: { label: "Measuring the judge", href: docs("calibrate/") },
+        },
+        {
+            id: "models",
             q: "Which models work as judges?",
-            a: "Anything served by Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm or Jan, models loaded in process with transformers, and hosted OpenAI style APIs. Tessera keeps notes on 90 small models, so thinking gets switched off and context windows are set right without you looking them up.",
+            a: "Anything served by Ollama, llama.cpp, vLLM, SGLang, LM Studio, mlx-lm or Jan, models loaded in process with transformers, and hosted OpenAI style APIs. A short spec like `ollama:qwen3:4b` picks one. Tessera keeps notes on 90 small models, so thinking gets switched off and context windows are set right without you looking them up.",
+            more: { label: "The models", href: docs("models/") },
         },
         {
+            id: "gpu",
             q: "Do I need a GPU?",
-            a: "Not for small judges. A 1B to 4B model through Ollama or llama.cpp runs on an ordinary laptop, just slower than on a GPU. For big runs, point the judge at a server elsewhere, or spread calls over several replicas of one model.",
+            a: "Not for small judges. A 1B to 4B model through Ollama or llama.cpp runs on an ordinary laptop, just slower than on a GPU. For big runs, point the judge at a server elsewhere, or spread the calls over several replicas of one model with `--spread`.",
+            more: { label: "Judges and servers", href: docs("judges/") },
         },
         {
+            id: "big-model",
             q: "Why not just ask a big model?",
-            a: "You can, through any OpenAI style endpoint. Asked one plain criterion at a time, a 4B judge is often close to an 8B one, it runs where your data is, and a call costs nothing. Whichever you use, tessera calibrate tells you how far to trust it.",
+            a: "You can, through any OpenAI style endpoint. Asked one plain criterion at a time, a 4B judge is often close to an 8B one, it runs where your data is, and a call costs nothing. When one small judge isn't enough, a jury of small judges from different families often beats one bigger judge, and a cascade passes only the criteria it was unsure of on to a bigger model.",
+            more: { label: "More than one judge", href: docs("panels/") },
         },
         {
+            id: "steering",
+            q: "Can a response talk the judge into a pass?",
+            a: "Small judges are easy to steer with a fake `verdict: YES` or a chat model's control tokens. `--fence nonce` wraps what is graded in tags named after a hash of it and defuses anything that looks like tessera's own tags, and `tessera lint --probe` tells you how often empty or hostile answers pass your rubric.",
+            more: { label: "Text that tries to steer the judge", href: docs("graders/#text-that-tries-to-steer-the-judge") },
+        },
+        {
+            id: "fit",
+            q: "Does it fit the evals I already run?",
+            a: "Tessera plugs into Inspect, promptfoo and pytest as the part that grades. It also runs as a GitHub Action that fails the job when a gate you set fails, and `tessera export` writes scores for Phoenix, Langfuse or an OpenTelemetry collector, next to the traces they came from.",
+            more: { label: "Inside other tools", href: docs("integrations/") },
+        },
+        {
+            id: "coding-agents",
+            q: "Can my coding agent use it?",
+            a: "`tessera mcp` serves the grader over MCP, so an agent can grade its own draft against your rubric and see which criteria it missed before you read it. Install tessera once, then give the agent one line that starts the server.",
+            more: { label: "Inside a coding agent", href: docs("coding-agents/") },
+        },
+        {
+            id: "data",
             q: "Does my data leave my machine?",
-            a: "Only if you send it. With a local judge every prompt goes to the server you named. tessera export writes files and sends nothing, and the MCP server only uses judges you set up.",
+            a: "Only if you send it. With a local judge every prompt goes to the server you named. `tessera export` writes files and sends nothing, and the MCP server only uses judges you set up.",
         },
         {
-            q: "Is it on PyPI?",
-            a: "Not yet, so it installs from GitHub. The distribution is tessera-evals and the import name is tessera. The plain tessera on PyPI is an unrelated project, and the two can't share an environment.",
+            id: "install",
+            q: "How do I install it?",
+            a: "With pip from GitHub, on Python 3.10 or newer; the line is under Get started. It isn't on PyPI yet, and the plain tessera there is an unrelated project that can't share an environment with this one. The `local` extra adds transformers for judges inside Python, and `mcp` adds the MCP server.",
+            more: { label: "Get started", href: "#start" },
         },
         {
-            q: "Which Python does it need?",
-            a: "Python 3.10 or newer. CI runs the tests on 3.10, 3.11, 3.12 and 3.13. The local extra adds transformers for judges inside Python, and the mcp extra adds the MCP server.",
+            id: "free",
+            q: "Is it free?",
+            a: "Yes. Tessera is open source under the Apache 2.0 license, commercial use included. A local judge costs nothing per call, and a hosted one bills as its provider does.",
+            more: { label: "The license", href: links.license },
         },
         {
+            id: "stable",
             q: "Is it stable?",
-            a: "Early days. The API may still change before 1.0. Defaults change on a schedule: 0.4 warned about what 0.5 would change, and the old behaviour stayed behind a setting. The changelog says what moved in every release.",
+            a: "Early days, and the API may still change before 1.0. Defaults change on a schedule, though: a release warns about what the next one will change, the old behaviour stays behind a setting, and the changelog says what moved in every release.",
+            more: { label: "The changelog", href: links.changelog },
         },
         {
+            id: "help",
             q: "How can I help?",
-            a: "Bug reports with the judge's raw reply are the most useful kind, and there is an issue template for them. Rubrics that break the loader are welcome too. CONTRIBUTING.md has the setup.",
+            a: "Bug reports with the judge's raw reply are the most useful kind, and there is an issue template for them. Rubrics that break the loader are welcome too.",
+            more: { label: "Contributing", href: links.contributing },
         },
     ] satisfies Faq[],
 };

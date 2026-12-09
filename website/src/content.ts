@@ -463,6 +463,5 @@ export const footer = {
     ],
     license: { label: "Apache License 2.0", href: links.license },
     conduct: { label: "Code of conduct", href: links.conduct },
-    notices: { label: "Third party licenses", href: `${BASE}licenses.md` },
     copyright: "© 2026 tessera contributors",
 };

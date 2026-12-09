@@ -13,12 +13,12 @@
         if (s === "light" || s === "dark") t = s;
       }
     } catch (e) { }
-    if (!t) t = "light";
+    if (!t) t = "dark";
     d.setAttribute("data-theme", t);
     d.style.colorScheme = t;
   })();
 </script>
-<meta name="theme-color" content="#faf9f7">
+<meta name="theme-color" content="#181817">
 <link rel="preload" href="{{ 'assets/fonts/archivo-latin-standard-normal.woff2' | url }}" as="font" type="font/woff2"
   crossorigin>
 <link rel="preload" href="{{ 'assets/fonts/geist-pixel-latin-400-normal.woff2' | url }}" as="font" type="font/woff2"
@@ -31,7 +31,7 @@
 <script>
   document.body.setAttribute("data-md-color-scheme", document.documentElement.dataset.theme === "dark" ? "slate" : "default");
   var m = document.querySelector('meta[name="theme-color"]');
-  if (m && document.documentElement.dataset.theme === "dark") m.content = "#181817";
+  if (m && document.documentElement.dataset.theme !== "dark") m.content = "#faf9f7";
 </script>
 {{ super() }}
 {% endblock %}

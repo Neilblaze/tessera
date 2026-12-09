@@ -49,8 +49,6 @@ export function Footer() {
                     <a href={footer.license.href}>{footer.license.label}</a>
                     <span aria-hidden="true"> · </span>
                     <a href={footer.conduct.href}>{footer.conduct.label}</a>
-                    <span aria-hidden="true"> · </span>
-                    <a href={footer.notices.href}>{footer.notices.label}</a>
                 </p>
             </div>
         </footer>

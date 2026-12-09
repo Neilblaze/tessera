@@ -112,21 +112,85 @@
     },
     true,
   );
+  function copied(b) {
+    if (!b.hasAttribute("data-tx-title")) b.setAttribute("data-tx-title", b.title);
+    b.setAttribute("data-tx-copied", "");
+    b.title = "Copied";
+    clearTimeout(b.txCopied);
+    b.txCopied = setTimeout(function () {
+      b.removeAttribute("data-tx-copied");
+      b.title = b.getAttribute("data-tx-title");
+    }, 1600);
+  }
+
   if (dialog && "MutationObserver" in window) {
     new MutationObserver(function () {
       if (!pressed || !dialog.classList.contains("md-dialog--active")) return;
       var b = pressed;
       pressed = null;
-      if (!b.hasAttribute("data-tx-title")) b.setAttribute("data-tx-title", b.title);
-      b.setAttribute("data-tx-copied", "");
-      b.title = "Copied";
-      clearTimeout(b.txCopied);
-      b.txCopied = setTimeout(function () {
-        b.removeAttribute("data-tx-copied");
-        b.title = b.getAttribute("data-tx-title");
-      }, 1600);
+      copied(b);
     }).observe(dialog, { attributes: true, attributeFilter: ["class"], childList: true, subtree: true });
   }
+
+  // Material adds a copy button only where the deprecated document.queryCommandSupported says
+  // copying works, and none if its script is blocked, so a block left without one gets ours.
+  function write(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (e) {
+      }
+      area.remove();
+      if (ok) resolve();
+      else reject(new Error("copy refused"));
+    });
+  }
+
+  function copyButtons() {
+    document.querySelectorAll(".md-typeset .highlight > pre").forEach(function (pre) {
+      var code = pre.querySelector(":scope > code");
+      if (!code || pre.querySelector('.md-code__button[data-md-type="copy"]')) return;
+      var nav = pre.querySelector(":scope > .md-code__nav");
+      if (!nav) {
+        nav = document.createElement("nav");
+        nav.className = "md-code__nav";
+        pre.insertBefore(nav, code);
+      }
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "md-code__button";
+      b.title = "Copy to clipboard";
+      b.setAttribute("aria-label", "Copy to clipboard");
+      b.setAttribute("data-md-type", "copy");
+      b.setAttribute("data-tx-copy", "");
+      nav.appendChild(b);
+    });
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-tx-copy]") : null;
+    var code = b && b.closest("pre") ? b.closest("pre").querySelector(":scope > code") : null;
+    if (!code) return;
+    // what Material copies: the text as shown, annotations left out, trailing space trimmed
+    code.setAttribute("data-md-copying", "");
+    var text = code.innerText.replace(/\s+$/, "");
+    code.removeAttribute("data-md-copying");
+    write(text).then(
+      function () {
+        copied(b);
+      },
+      function () { },
+    );
+  });
 
   function edges(el) {
     var max = el.scrollWidth - el.clientWidth;
@@ -160,7 +224,15 @@
     });
   }
 
-  if (window.document$ && typeof window.document$.subscribe === "function") window.document$.subscribe(scrollers);
-  else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scrollers);
-  else scrollers();
+  function ready() {
+    scrollers();
+    // after Material has mounted the page's code blocks, so its own buttons are found first
+    requestAnimationFrame(function () {
+      setTimeout(copyButtons, 0);
+    });
+  }
+
+  if (window.document$ && typeof window.document$.subscribe === "function") window.document$.subscribe(ready);
+  else if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready);
+  else ready();
 })();

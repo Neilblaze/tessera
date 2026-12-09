@@ -10,10 +10,12 @@ import { Pipeline } from "./components/Pipeline";
 import { Start } from "./components/Start";
 import { useSpotlight } from "./lib/motion";
 import { useReveal } from "./lib/reveal";
+import { useSounds } from "./lib/sound";
 
 export function App() {
     useReveal();
     useSpotlight();
+    useSounds();
     return (
         <>
             <a className="skip" href="#main">

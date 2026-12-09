@@ -71,7 +71,7 @@ function branch(index, threshold) {
   ];
 }
 
-export function mountCascade(stage, { onSay } = {}) {
+export function mountCascade(stage, { onSay, onStep } = {}) {
   const svg = stage.querySelector("svg");
   const part = (name) => svg.querySelector(`[data-part="${name}"]`);
   const layerA = svg.querySelector('[data-layer="a"]');
@@ -143,6 +143,16 @@ export function mountCascade(stage, { onSay } = {}) {
     if (next === threshold) return;
     threshold = next;
     say();
+  };
+  // a reader's own move, told as notches passed; every 0.05 is a marked one
+  const steer = (value) => {
+    const was = Math.round(threshold * 100);
+    setThreshold(value);
+    const now = Math.round(threshold * 100);
+    if (now === was) return;
+    const lo = now > was ? was + 1 : now;
+    const hi = now > was ? now : was - 1;
+    onStep?.((threshold - M.LOWEST) / (M.HIGHEST - M.LOWEST), Math.floor(hi / 5) * 5 >= lo);
   };
 
   // where a token belongs right now
@@ -364,7 +374,7 @@ export function mountCascade(stage, { onSay } = {}) {
     const dx = event.clientX - dragging.x;
     if (Math.abs(dx) > 2) dragging.moved = true;
     // the whole width of the drawing is the whole range of the slide
-    setThreshold(dragging.from + (dx / width()) * 0.8);
+    steer(dragging.from + (dx / width()) * 0.8);
     describe();
     touch();
   };
@@ -385,7 +395,7 @@ export function mountCascade(stage, { onSay } = {}) {
     else if (event.key === "End") next = M.HIGHEST;
     if (next === null) return;
     event.preventDefault();
-    setThreshold(next);
+    steer(next);
     describe();
     touch();
   };

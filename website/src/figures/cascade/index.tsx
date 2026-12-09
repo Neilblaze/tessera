@@ -1,6 +1,7 @@
 import * as React from "react";
 import "../kit/iso.css";
 import "./cascade.css";
+import { detent } from "../../lib/sound";
 import { Plate } from "../kit/react/draw";
 import type { LegendKey } from "../kit/iso-kit";
 import { HEIGHT, LABEL, WIDTH } from "./geometry.mjs";
@@ -14,7 +15,7 @@ export default function CascadeFigure() {
   React.useEffect(() => {
     const node = stage.current;
     if (!node) return;
-    return mountCascade(node);
+    return mountCascade(node, { onStep: detent });
   }, []);
   return (
     <div className="fig-cascade">

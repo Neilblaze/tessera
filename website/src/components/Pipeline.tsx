@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useRef, useState, type CSSProperti
 import { codeTabs, pipeline } from "../content";
 import { highlight } from "../lib/highlight";
 import { isStill } from "../lib/motion";
+import { play } from "../lib/sound";
 import { ArrowLink, FileIcon, Hint, Icon, SectionHead, Tex, useCopy } from "./ui";
 
 const CascadeFigure = lazy(() => import("../figures/cascade"));
@@ -14,12 +15,18 @@ function CodeCard() {
     const tabs = useRef<(HTMLButtonElement | null)[]>([]);
     const { copied, copy } = useCopy(codeTabs[active].code);
 
+    const pick = (i: number) => {
+        if (i === active) return;
+        setActive(i);
+        play("tab");
+    };
+
     const onKey = (e: KeyboardEvent) => {
         const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
         if (!step) return;
         e.preventDefault();
         const next = (active + step + codeTabs.length) % codeTabs.length;
-        setActive(next);
+        pick(next);
         tabs.current[next]?.focus();
     };
 
@@ -40,7 +47,7 @@ function CodeCard() {
                             aria-controls={`panel-${t.id}`}
                             tabIndex={i === active ? 0 : -1}
                             className="code-tab"
-                            onClick={() => setActive(i)}
+                            onClick={() => pick(i)}
                         >
                             <FileIcon kind={t.lang} size={14} />
                             {t.label}
@@ -265,6 +272,7 @@ export function Pipeline() {
                                 key={c.id}
                                 type="button"
                                 className="pipe-step"
+                                data-sound="press"
                                 data-on={active === i || undefined}
                                 data-done={active > i || undefined}
                                 aria-current={active === i ? "step" : undefined}

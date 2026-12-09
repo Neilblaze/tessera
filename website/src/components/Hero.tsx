@@ -42,10 +42,10 @@ export function Hero() {
                         {hero.lead}
                     </p>
                     <div className="actions enter" style={{ "--enter": 5 } as React.CSSProperties}>
-                        <a className="btn btn-ink" href={hero.primary.href}>
+                        <a className="btn btn-ink" href={hero.primary.href} data-sound="press">
                             {hero.primary.label}
                         </a>
-                        <a className="btn btn-surface" href={hero.secondary.href}>
+                        <a className="btn btn-surface" href={hero.secondary.href} data-sound="press">
                             <Icon name="github" size={16} />
                             {hero.secondary.label}
                         </a>

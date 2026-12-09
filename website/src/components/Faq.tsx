@@ -1,4 +1,5 @@
 import { faq, links } from "../content";
+import { play } from "../lib/sound";
 import { SectionHead } from "./ui";
 
 export function Faq() {
@@ -14,7 +15,7 @@ export function Faq() {
                 <div className="faq-list">
                     {faq.items.map((item) => (
                         <details key={item.q} className="faq">
-                            <summary>
+                            <summary onClick={(e) => play((e.currentTarget.parentElement as HTMLDetailsElement).open ? "close" : "open")}>
                                 <span>{item.q}</span>
                                 <span className="faq-plus" aria-hidden="true" />
                             </summary>

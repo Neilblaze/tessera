@@ -10,7 +10,7 @@ export function Integrations() {
                 <ul className="fits" role="list">
                     {integrations.items.map((it, i) => (
                         <li key={it.name} style={{ "--i": i } as CSSProperties}>
-                            <a className="fit" href={it.href} data-spot>
+                            <a className="fit" href={it.href} data-spot data-sound="card">
                                 <span className="fit-mark" aria-hidden="true">
                                     <Brand name={it.icon} size={20} />
                                 </span>

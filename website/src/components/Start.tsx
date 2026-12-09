@@ -133,6 +133,7 @@ export function Start() {
                             <button
                                 type="button"
                                 className="term-control"
+                                data-sound="press"
                                 onClick={done ? replay : skip}
                                 aria-label={done ? "Play the session again" : "Show the finished session"}
                             >
@@ -168,10 +169,10 @@ export function Start() {
                     </ol>
                 </div>
                 <div className="actions start-actions">
-                    <a className="btn btn-ink" href={start.docs.href}>
+                    <a className="btn btn-ink" href={start.docs.href} data-sound="press">
                         {start.docs.label}
                     </a>
-                    <a className="btn btn-surface" href={REPO}>
+                    <a className="btn btn-surface" href={REPO} data-sound="press">
                         <Icon name="github" size={16} />
                         View the code
                     </a>

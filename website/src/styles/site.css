@@ -568,7 +568,8 @@ main:focus {
   background: var(--surface);
 }
 
-.theme-toggle {
+.theme-toggle,
+.sound-toggle {
   display: inline-grid;
   place-items: center;
   width: 36px;
@@ -580,7 +581,8 @@ main:focus {
     background-color var(--t-hover) var(--ease-out);
 }
 
-.theme-toggle:hover {
+.theme-toggle:hover,
+.sound-toggle:hover {
   color: var(--ink);
   background: var(--surface);
 }
@@ -600,6 +602,29 @@ main:focus {
 :root[data-theme="dark"] .theme-icons .icon-sun {
   opacity: 0;
   transform: rotate(-90deg) scale(0.5);
+}
+
+/* the speaker stays, its waves and the cross trade places */
+.sound-toggle .sound-waves,
+.sound-toggle .sound-off {
+  transform-box: fill-box;
+  transition:
+    transform 320ms var(--ease-move),
+    opacity 200ms var(--ease-out);
+}
+
+.sound-toggle .sound-waves {
+  transform-origin: left center;
+}
+
+.sound-toggle .sound-off {
+  transform-origin: center;
+}
+
+.sound-toggle[aria-pressed="false"] .sound-waves,
+.sound-toggle[aria-pressed="true"] .sound-off {
+  opacity: 0;
+  transform: scale(0.5);
 }
 
 .nav-stars {

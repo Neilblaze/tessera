@@ -211,6 +211,7 @@ export function createReader(n) {
     if (!s.verdicts[i]) s.latched[i] = false;
     s.punchRow = i;
     s.punchUntil = s.time + 0.42;
+    n.onFlip?.(s.verdicts[i] === 1);
     describe();
     if (n.live) n.live.textContent = `Row ${i + 1} ${rowWord(i, s.verdicts[i]).split(" ")[1]}, score ${two(scoreOf(s.verdicts).score)}`;
     run();
@@ -250,7 +251,9 @@ export function createReader(n) {
     }
     if (row === null) return;
     e.preventDefault();
+    const was = s.row;
     select(row);
+    if (s.row !== was) n.onStep?.(s.row / (N - 1), s.row === 0 || s.row === N - 1);
   };
   const onFocus = () => {
     if (n.live && !n.live.textContent) n.live.textContent = `Score ${two(scoreOf(s.verdicts).score)}`;

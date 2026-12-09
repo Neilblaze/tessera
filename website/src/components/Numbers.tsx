@@ -483,6 +483,7 @@ function GradersCard() {
                                             {...rove}
                                             href="#graders"
                                             className="element"
+                                            data-sound="card"
                                             style={{ "--i": i } as CSSProperties}
                                             aria-label={`${it.name}: ${it.calls}`}
                                             onPointerEnter={say}

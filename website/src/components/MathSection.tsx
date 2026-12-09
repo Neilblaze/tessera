@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { math, type Equation } from "../content";
 import { easeInOut, isStill } from "../lib/motion";
+import { play } from "../lib/sound";
 import { ArrowLink, SectionHead, Tex } from "./ui";
 
 const keyOf = (el: Element | null): string | null => {
@@ -110,13 +111,12 @@ function Worked() {
         put("s", score.toFixed(2), false);
     });
 
-    const flip = (i: number) =>
-        setV((old) => {
-            const next = [...old];
-            const c = worked.criteria[i];
-            next[i] = c.na ? (old[i] === 1 ? 0 : old[i] === 0 ? "na" : 1) : old[i] === 1 ? 0 : 1;
-            return next;
-        });
+    const flip = (i: number) => {
+        const now = v[i];
+        const to: Verdict = worked.criteria[i].na ? (now === 1 ? 0 : now === 0 ? "na" : 1) : now === 1 ? 0 : 1;
+        setV((old) => old.map((x, j) => (j === i ? to : x)));
+        play(to === 1 ? "yes" : to === 0 ? "no" : "na");
+    };
 
     const tiles = 20;
     const filled = Math.round(score * tiles);

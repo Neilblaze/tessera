@@ -9,7 +9,7 @@ const TOUR_HOLD = 2.8;
 const TOUR_BACK = 3.6;
 const FOLLOW = 0.22;
 
-export function mountProgress(stage) {
+export function mountProgress(stage, { onStep } = {}) {
   const svg = stage.querySelector("svg");
   const part = (name) => svg.querySelector(`[data-part="${name}"]`);
   const carriage = part("carriage");
@@ -44,6 +44,12 @@ export function mountProgress(stage) {
     if (value === step) return;
     step = value;
     say();
+  };
+  // a reader's own move, told to whoever listens; the tour moves by goTo alone
+  const steer = (next) => {
+    const was = step;
+    goTo(next);
+    if (step !== was) onStep?.(step / M.STEPS, step === 0 || step === M.STEPS);
   };
 
   // the tour: step through the run, hold at the end, then start a new run
@@ -139,7 +145,7 @@ export function mountProgress(stage) {
   const onMove = (event) => {
     if (!dragging || event.pointerId !== dragging.id) return;
     // the width of the drawing is the whole run
-    goTo(dragging.from + ((event.clientX - dragging.x) / width()) * (M.STEPS + 1));
+    steer(dragging.from + ((event.clientX - dragging.x) / width()) * (M.STEPS + 1));
     describe();
     take();
   };
@@ -158,7 +164,7 @@ export function mountProgress(stage) {
     else if (event.key === "End") next = M.STEPS;
     if (next === null) return;
     event.preventDefault();
-    goTo(next);
+    steer(next);
     describe();
     take();
   };

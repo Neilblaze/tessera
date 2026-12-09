@@ -1,4 +1,5 @@
 import * as React from "react";
+import { detent, play } from "../../lib/sound";
 import { Dots, FaceText, IsoFigure, Line, Plate, Solid } from "../kit/react/draw";
 import type { Flat, LegendKey, LineTone, SolidPaths, Tone } from "../kit/iso-kit";
 import { SCENE } from "./scene.mjs";
@@ -113,6 +114,8 @@ export default function RubricFigure() {
       needle: needle.current,
       readout,
       live: live.current,
+      onStep: detent,
+      onFlip: (yes: boolean) => play(yes ? "yes" : "no"),
     });
     return () => reader.dispose();
   }, []);

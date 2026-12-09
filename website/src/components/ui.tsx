@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useRef, useState, type ReactNode } from "react";
 import TEX from "virtual:tex";
 import { isStill } from "../lib/motion";
+import { play, wake } from "../lib/sound";
 
 export type IconName =
   | "github"
@@ -17,7 +18,8 @@ export type IconName =
   | "assert"
   | "inspect"
   | "replay"
-  | "skip";
+  | "skip"
+  | "sound";
 
 const PATHS: Record<IconName, ReactNode> = {
   github: (
@@ -71,6 +73,16 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   skip: <path d="M2.75 4.25L7.25 8l-4.5 3.75zM8.25 4.25L12.75 8l-4.5 3.75zM13.25 4v8" />,
+  sound: (
+    <>
+      <path d="M2.75 6.25h2l3-2.75v9l-3-2.75h-2z" />
+      <g className="sound-waves">
+        <path d="M10.25 6.25a2.5 2.5 0 0 1 0 3.5" />
+        <path d="M12 4.25a5.25 5.25 0 0 1 0 7.5" />
+      </g>
+      <path className="sound-off" d="M10.75 6.25l3.5 3.5M14.25 6.25l-3.5 3.5" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
@@ -170,7 +182,10 @@ export function useCopy(text: string) {
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async () => {
+    // woken while the press is still on, so the chime after the await is allowed to play
+    wake();
     if (!(await copyText(text))) return;
+    play("copy");
     setCopied(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 1600);

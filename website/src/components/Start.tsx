@@ -7,7 +7,6 @@ import { Brand, Caret, Command, FileIcon, Icon, SectionHead } from "./ui";
 
 const SESSION = makeSession(start.steps);
 
-/** Plays while the terminal is in view and holds when it isn't; reduced motion starts it finished. */
 function usePlayback(total: number) {
     const still = useStill();
     const box = useRef<HTMLDivElement>(null);

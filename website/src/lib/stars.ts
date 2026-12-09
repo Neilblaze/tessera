@@ -28,12 +28,9 @@ function load(): Saved | null {
 function save(n: number | null) {
     try {
         localStorage.setItem(KEY, JSON.stringify({ n, at: Date.now() } satisfies Saved));
-    } catch {
-        // storage can be blocked, the page then asks again next time
-    }
+    } catch {}
 }
 
-/** The last count this browser saw, else the build's, refreshed at most hourly. Null while unknown. */
 export function useStars(): number | null {
     const [stars, setStars] = useState(() => load()?.n ?? BUILT);
 
@@ -58,7 +55,6 @@ export function useStars(): number | null {
     return stars;
 }
 
-/** 999, then 1k, 1.2k, 12.3k and 123k, rounded down so the count is never overstated. */
 export function formatStars(n: number): string {
     if (n < 1000) return String(n);
     const k = n / 1000;

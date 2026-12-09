@@ -1,15 +1,12 @@
 import type { StartLine, StartStep } from "../content";
 
-// A scripted session as a pure function of elapsed time, so pausing, skipping and replaying only pick a time.
-
-const LEAD = 450; // before the first keystroke
-const ENTER = 260; // from the last keystroke to the command starting
-const GAP = 420; // from one command's last line to the next command
-const TYPING = 1100; // the longest a command takes to type
-const FILL = 1250; // how long a large layer takes to pull
+const LEAD = 450;
+const ENTER = 260;
+const GAP = 420;
+const TYPING = 1100;
+const FILL = 1250;
 const TAIL = 200;
 
-// smaller layers land complete, as they do in Ollama
 const LARGE = 1_000_000;
 
 type LineTime = { at: number; done: number };
@@ -25,7 +22,6 @@ export type StepFrame = {
 
 export type Session = { total: number; frame: (t: number) => StepFrame[] };
 
-// a small fixed hash, so the rhythm of the typing is the same on every visit
 const jitter = (i: number, salt: number) => {
     let h = (i + 1) * 374761393 + salt * 668265263;
     h = (h ^ (h >>> 13)) * 1274126177;
@@ -83,7 +79,6 @@ export function makeSession(steps: StartStep[]): Session {
                     const typing = t >= time.keys[0] - 40 && typed < time.keys.length;
                     caret = { at: "cmd", blink: !typing };
                 } else if (shown < step.out.length) {
-                    // only while a command works in silence; Ollama hides it while drawing
                     const busy = step.out.some((_, i) => spinning(i)) || time.lines.some((_, i) => i < shown && fill(i) < 1);
                     const silent = shown === 0 || (step.out[shown].after ?? 60) >= 250;
                     if (!busy && silent) caret = { at: shown, blink: false };
@@ -100,7 +95,6 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 
 export const spinner = (i: number) => SPINNER[i];
 
-// as Ollama's format.HumanBytes, in powers of a thousand
 function human(b: number): string {
     const units: [number, string][] = [
         [1e12, "TB"],
@@ -115,16 +109,14 @@ function human(b: number): string {
     return v !== Math.trunc(v) ? `${v.toFixed(1)} ${unit[1]}` : `${v} ${unit[1]}`;
 }
 
-// as Go prints a duration rounded to the second
 function duration(seconds: number): string {
     const s = Math.round(seconds);
     if (s < 60) return `${s}s`;
     return `${Math.floor(s / 60)}m${s % 60}s`;
 }
 
-export const BAR = 16; // the cells Ollama gives the bar on an 80 column terminal
+export const BAR = 16;
 
-/** One of Ollama's pull lines, split around the bar, which CSS draws. */
 export function pullLine(line: Extract<StartLine, { pull: string }>, fill: number) {
     const pct = Math.floor(fill * 100);
     const head = `pulling ${line.pull}... ${String(pct).padStart(3)}%`;

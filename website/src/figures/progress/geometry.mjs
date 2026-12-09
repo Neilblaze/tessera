@@ -1,4 +1,3 @@
-// Fig 3, progress over milestones drawn as a linear stage. Static paths are built once here.
 import * as k from "../kit/iso-kit.mjs";
 import { K, STEPS } from "./model.mjs";
 
@@ -26,7 +25,6 @@ const POST_TOP = 30;
 const LAMP_TOP = 37.6;
 const DUCT = { x: -150, y: -41, w: 290, d: 6, r: 1.5 };
 
-// the step plate: a hole for each step, 0 to STEPS, and a peg in the current one
 const HOLE_FROM = -104;
 const HOLE_GAP = 15;
 export const holeX = (step) => HOLE_FROM + HOLE_GAP * step;
@@ -64,7 +62,6 @@ function base() {
   return out.join("");
 }
 
-// a cable duct along the back that the posts stand in front of
 function duct() {
   const out = [];
   out.push(S(slab(DUCT, 0, 5, 3, 0.5), { tone: "mid", inner: L(k.sideSeam(DUCT, 2.5, P, 3), { tone: "faint" }) }));
@@ -83,13 +80,10 @@ function post(index) {
   out.push(D([at([foot.x + 1.8, foot.y + foot.d - 1.8, 2.2]), at([foot.x + foot.w - 1.8, foot.y + foot.d - 1.8, 2.2]), at([foot.x + foot.w - 1.8, foot.y + 1.8, 2.2])], { size: 0.42 }));
   out.push(S(cyl(x, y, 3.6, 2.2, 2.4, 28, 0.4), { tone: "mid" }));
   out.push(S(cyl(x, y, 2.1, 4.6, POST_TOP - 4.6, 22), { tone: "mid", crease: "none", inner: L(k.sideArc(x, y, 2.1, 12, P, 12) + k.sideArc(x, y, 2.1, 22, P, 12), { tone: "faint" }) }));
-  // the lamp: a knurled housing, a bezel and a lens that latches on
   out.push(S(cyl(x, y, 4.6, POST_TOP, 1.4, 36, 0.3), { tone: "mid" }));
   out.push(S(cyl(x, y, 4.1, POST_TOP + 1.4, 4.6, 36), { tone: "mid" }));
   out.push(L(k.knurl(x, y, 4.1, POST_TOP + 1.6, POST_TOP + 4.2, 30, P, 0.3), { tone: "lo" }));
   out.push(L(k.sideArc(x, y, 4.1, POST_TOP + 4.2, P, 24), { tone: "faint" }));
-  // the latch: a block clamped to the column and a trip lever reaching toward the rails,
-  // which the rider knocks over as it passes
   out.push(S(slab({ x: x - 3.2, y: y + 1.2, w: 6.4, d: 4.2, r: 0.8 }, 9, 6, 2, 0.4), { tone: "mid" }));
   out.push(D([at([x - 1.8, y + 5.4 - 0.01, 12]), at([x + 1.8, y + 5.4 - 0.01, 12])], { size: 0.4 }));
   out.push(S(slab({ x: x - 0.9, y: y + 5.4, w: 1.8, d: 6.6, r: 0.4 }, 10.6, 1.8, 2), { tone: "mid" }));
@@ -112,7 +106,6 @@ function bed() {
     out.push(S(slab({ x, y: -13, w: 6, d: 26, r: 1 }, BED_TOP, 9, 2, 0.5), { tone: "mid" }));
     out.push(D([at([x + 3, -8, BED_TOP + 9]), at([x + 3, 8, BED_TOP + 9])], { size: 0.45 }));
   }
-  // rubber bumpers on the inner faces of the stops
   out.push(S(cyl(BED.x + 7.5 + 1.2, 0, 2.2, RAIL_TOP + 1.2, 2.6, 18), { tone: "lo" }));
   out.push(S(cyl(BED.x + BED.w - 7.5 - 1.2, 0, 2.2, RAIL_TOP + 1.2, 2.6, 18), { tone: "lo" }));
   return out.join("");
@@ -152,16 +145,13 @@ function carriage() {
   out.push(S(slab(plan, RAIL_TOP + 1.2, 3.2, 4, 0.6), { tone: "hi", crease: "lo", inner: L(k.sideSeam(plan, RAIL_TOP + 2.8, P, 4), { tone: "faint" }) }));
   const top = RAIL_TOP + 4.4;
   out.push(D(k.corners(plan, 3).map(([x, y]) => at([x, y, top])), { size: 0.45 }));
-  // the index tongue that reaches over the ruler
   const tongue = { x: -1.8, y: plan.y + plan.d - 0.01, w: 1.8, d: 9.4, r: 0.4 };
   out.push(S(slab(tongue, RAIL_TOP + 1.2, 0.8, 2), { tone: "hi", crease: "lo" }));
   out.push(L(k.lineOnTop([-0.9, tongue.y], [-0.9, tongue.y + tongue.d], RAIL_TOP + 2, P), { tone: "hi" }));
-  // the lamp on top: base, housing, then the lit lens
   out.push(S(cyl(-11, 0, 4.4, top, 1.6, 32, 0.3), { tone: "mid" }));
   out.push(S(cyl(-11, 0, 3.4, top + 1.6, 4.6, 32), { tone: "mid", inner: L(k.sideArc(-11, 0, 3.4, top + 3.6, P, 20), { tone: "faint" }) }));
   out.push(S(cyl(-11, 0, 2.8, top + 6.2, 1.6, 28, 0.3), { tone: "hi", lit: true }));
   out.push(L(k.ring(-11, 0, 1.4, top + 7.8, P, 20), { tone: "lit" }));
-  // a knurled handle on the back face
   out.push(S(slab({ x: plan.x - 2.6, y: -1.4, w: 2.6, d: 2.8, r: 0.6 }, RAIL_TOP + 1.2, 2, 2), { tone: "mid", crease: "none" }));
   return out.join("");
 }

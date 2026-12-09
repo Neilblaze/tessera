@@ -1,4 +1,3 @@
-// The live stage: one loop writes attributes on the nodes the static markup already holds.
 import * as M from "./model.mjs";
 import * as G from "./geometry.mjs";
 
@@ -45,14 +44,12 @@ export function mountProgress(stage, { onStep } = {}) {
     step = value;
     say();
   };
-  // a reader's own move, told to whoever listens; the tour moves by goTo alone
   const steer = (next) => {
     const was = step;
     goTo(next);
     if (step !== was) onStep?.(step / M.STEPS, step === 0 || step === M.STEPS);
   };
 
-  // the tour: step through the run, hold at the end, then start a new run
   function tourAt(t) {
     if (t < TOUR_FIRST) return 0;
     const into = t - TOUR_FIRST;
@@ -144,7 +141,6 @@ export function mountProgress(stage, { onStep } = {}) {
   };
   const onMove = (event) => {
     if (!dragging || event.pointerId !== dragging.id) return;
-    // the width of the drawing is the whole run
     steer(dragging.from + ((event.clientX - dragging.x) / width()) * (M.STEPS + 1));
     describe();
     take();
@@ -189,7 +185,6 @@ export function mountProgress(stage, { onStep } = {}) {
   };
   motion.addEventListener("change", onMotion);
 
-  // under reduced motion the stage rests at the end of the run, and still takes input
   if (motion.matches) {
     step = M.STEPS;
     Object.assign(shown, { now: M.nowAt(step), most: M.progressAt(step), peg: step });

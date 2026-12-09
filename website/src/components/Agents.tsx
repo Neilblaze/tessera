@@ -72,7 +72,6 @@ export function WorksWith({ style }: { style?: CSSProperties }) {
     );
 }
 
-// where each agent sits on the 6 by 4 grid, and the empty tiles around them
 const SPOTS: Record<string, [number, number]> = {
     "claude-code": [4, 1],
     codex: [3, 2],

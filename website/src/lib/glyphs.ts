@@ -1,4 +1,3 @@
-// The footer's signature, the word tessera laid as a mosaic of tiles, its side set in type.
 // The type and the pointer's wake come from ascii-sharks (github.com/stackedlol/ascii-sharks, MIT).
 
 type RGB = [number, number, number];
@@ -164,7 +163,6 @@ export function mountGlyphs(canvas: HTMLCanvasElement, { still, word = "tessera"
 
   const rgba = ([r, g, b]: RGB, a: number) => `rgba(${r},${g},${b},${a.toFixed(3)})`;
 
-  // tiles grouped by tone, so the fill style changes once a group rather than once a tile
   const groups: number[][] = Array.from({ length: LEVELS + 2 }, () => []);
 
   const draw = () => {
@@ -206,7 +204,6 @@ export function mountGlyphs(canvas: HTMLCanvasElement, { still, word = "tessera"
     const size = cw - gap;
     groups.forEach((list, k) => {
       if (!list.length) return;
-      // shade is more ink on paper, and less light on graphite
       const shade = k / (LEVELS - 1);
       if (k < LEVELS) ctx.fillStyle = rgba(ink, dark ? 0.88 - shade * 0.42 : 0.56 + shade * 0.38);
       else ctx.fillStyle = rgba(accent, k === LEVELS ? 0.9 : 1);
@@ -240,7 +237,6 @@ export function mountGlyphs(canvas: HTMLCanvasElement, { still, word = "tessera"
       tone[j] = base[j] + (Math.random() - 0.5) * 0.16;
     }
     draw();
-    // a wake runs at the display's rate, the slow shimmer only needs eight frames a second
     if (wakeOn) frame = requestAnimationFrame(loop);
     else timer = window.setTimeout(() => (frame = requestAnimationFrame(loop)), 120);
   };

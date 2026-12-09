@@ -5,12 +5,9 @@
 // which a milestone once reached is reached again whenever the run moves past it, as here.
 
 export const K = 4;
-// which milestones hold after each step of one fixed run, ten steps long. It slips back
-// twice, at steps 5 and 8, and never reaches the fourth milestone.
 export const HOLDING = [[], [1], [1], [1, 2], [1], [1, 2], [1, 2, 3], [1, 3], [1, 2, 3], [1, 2, 3]];
 export const STEPS = HOLDING.length;
 
-// the share holding right after step t (t from 1), and 0 before the run starts
 export const nowAt = (t) => (t < 1 ? 0 : HOLDING[t - 1].length / K);
 
 // AgentBoard: r_t = max over i <= t of the share holding after step i
@@ -27,7 +24,6 @@ export const FIRST = Array.from({ length: K }, (_, k) => {
 });
 export const curveAt = (t) => FIRST.filter((step) => step !== null && step <= t).length / K;
 
-// the two agree at every step of this run
 for (let t = 0; t <= STEPS; t++) {
   if (Math.abs(curveAt(t) - progressAt(t)) > 1e-9) throw new Error(`progress disagrees at step ${t}`);
 }

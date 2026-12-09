@@ -17,7 +17,6 @@ function subscribe(fn: () => void) {
 function apply(theme: Theme) {
   root().dataset.theme = theme;
   root().style.colorScheme = theme;
-  // both scheme metas follow an explicit choice, so the browser chrome matches the page
   document
     .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
     .forEach((m) => (m.content = COLORS[theme]));
@@ -31,9 +30,7 @@ export function useTheme() {
     const next: Theme = read() === "dark" ? "light" : "dark";
     try {
       localStorage.setItem(KEY, next);
-    } catch {
-      // storage can be blocked, the choice then lasts for this page only
-    }
+    } catch {}
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!document.startViewTransition || reduced || !origin) {
       apply(next);

@@ -1,32 +1,26 @@
-// Fig 2, a cascade drawn as a two station sorter. Static paths are built once; the live code rebuilds what changes shape.
 import * as k from "../kit/iso-kit.mjs";
 
 export const WIDTH = 600;
 export const HEIGHT = 340;
 export const AZIMUTH = 54;
 
-// base plate, z up from its top face
 export const BASE = { x: -170, y: -52, w: 274, d: 124, r: 9 };
 export const BASE_H = 10;
 export const FOOT_H = 5;
 
-// the track bed, two guide rails and the floor the tokens slide on
 export const BED = { x: -164, y: -9, w: 228, d: 18, r: 2 };
 export const FLOOR = 4;
 export const RAIL_TOP = 7;
 export const TRACK_END = BED.x + BED.w;
 
-// a token is one criterion
 export const TOKEN_R = 5.6;
 export const TOKEN_H = 2.6;
 
-// the magazine the tokens stack in, and the feed that pushes the bottom one out
 export const MAG = -128;
 export const FEED_FACE = -150;
 export const PLATE_REST = MAG - TOKEN_R - 0.6;
 export const FEED_STROKE = 13.6;
 
-// two stations, each a gauge on a bridge, and a gate after each
 export const S1 = { x: -86, post: 15, postR: 2.2, collarR: 3.4, top: 38, bar: 6, puckR: 12, puckH: 7, sleeveR: 2, sleeve: 8, rodR: 0.8, tipR: 1.8, tipH: 1.2, rest: 9, housing: 0 };
 export const S2 = { x: 14, post: 18, postR: 2.8, collarR: 4.2, top: 48, bar: 8, puckR: 17, puckH: 8, sleeveR: 2.6, sleeve: 10, rodR: 1, tipR: 2.4, tipH: 1.4, rest: 10, housing: 6 };
 for (const station of [S1, S2]) {
@@ -38,13 +32,11 @@ for (const station of [S1, S2]) {
 export const G1 = -50;
 export const G2 = 40;
 export const GAP = 8;
-// a gate: actuator behind the track, a carriage on two guide rails, a rod between them
 export const ACT = { y: -44, d: 12, h: 12, face: -32 };
 export const CAR = { y: -20, d: 12, z0: FLOOR, z1: 8.5 };
 export const STROKE = 17.4;
 export const LANE = 15;
 
-// trays, one per stage: a lane at the back and three rows of four seats
 export const TRAY_COLS = [-10, 4, 18, 32];
 export const TRAY_ROWS = [55, 41, 27];
 export const trayOf = (gate) => ({ x: gate - 18, y: 9, w: 58, d: 53, r: 3 });
@@ -86,13 +78,11 @@ const byDepth = (points) => [...points].sort((a, b) => k.depthOf([a[0], a[1], 0]
 export const move = (dx, dy, dz) => k.translateAlong(P, [dx, dy, dz]);
 export const depthAt = (x, y, z) => k.depthOf([x, y, z], P);
 
-// a solid whose paths the live code rewrites: every shade path is always there
 export function liveSolid(paths, part, { tone = "mid", crease = "faint", lit = false } = {}) {
   const shades = [0, 1, 2, 3].map((shade) => `<path class="iso-shade" data-shade="${shade}" d="${paths.shades[shade] || ""}"/>`).join("");
   return `<g class="iso-solid" data-part="${part}"${lit ? " data-lit" : ""}><path class="iso-fill" d="${paths.fill}"/>${shades}<path class="iso-top" d="${paths.top}"/><path class="iso-line iso-crease" data-tone="${crease}" d="${paths.crease || ""}"/><path class="iso-line iso-edge" data-tone="${tone}" d="${paths.outline}"/></g>`;
 }
 
-// ---------- base ----------
 function base() {
   const out = [`<path class="iso-halo" d="${k.haloOf(BASE, -BASE_H - FOOT_H, BASE_H, P)}"/>`];
   for (const [x, y] of byDepth(k.corners(BASE, 24))) {
@@ -127,7 +117,6 @@ function tray(gate) {
   return out.join("");
 }
 
-// ---------- gates, behind the track ----------
 function actuator(gate) {
   const body = { x: gate - 6.5, y: ACT.y, w: 13, d: ACT.d, r: 2 };
   const foot = { x: gate - 9, y: ACT.y - 1, w: 18, d: ACT.d + 2, r: 1.5 };
@@ -137,10 +126,8 @@ function actuator(gate) {
   out.push(S(slab(body, 1.6, ACT.h - 1.6, 4, 0.6), { tone: "mid", inner: L(k.sideSeam(body, 7.4, P, 4), { tone: "faint" }) }));
   out.push(L(k.planOutline(k.insetPlan(body, 2.4), ACT.h, P, 3), { tone: "faint" }));
   out.push(D([at([gate - 4, ACT.y + 2.8, ACT.h]), at([gate + 4, ACT.y + 2.8, ACT.h]), at([gate - 4, ACT.y + ACT.d - 2.8, ACT.h]), at([gate + 4, ACT.y + ACT.d - 2.8, ACT.h])], { size: 0.45 }));
-  // a port boss on top, where the air line would land
   out.push(S(cyl(gate, ACT.y + ACT.d / 2, 1.8, ACT.h, 1.4, 20), { tone: "mid" }));
   out.push(L(k.ring(gate, ACT.y + ACT.d / 2, 0.8, ACT.h + 1.4, P, 14), { tone: "lo" }));
-  // the gland the rod leaves through
   out.push(S(slab({ x: gate - 2.6, y: ACT.face - 0.01, w: 5.2, d: 1.4, r: 0.6 }, 3.6, 4.4, 2), { tone: "mid" }));
   return out.join("");
 }
@@ -164,12 +151,10 @@ function carriage(gate) {
   out.push(S(slab(plan, CAR.z0, CAR.z1 - CAR.z0, 3, 0.5), { tone: "mid", crease: "faint" }));
   out.push(L(k.lineOnTop([plan.x, plan.y + 4], [plan.x + plan.w, plan.y + 4], CAR.z1, P), { tone: "faint" }));
   out.push(D([at([gate - 4.4, plan.y + 2.4, CAR.z1]), at([gate + 4.4, plan.y + 2.4, CAR.z1])], { size: 0.45 }));
-  // the pusher pad on the front face
   out.push(S(slab({ x: gate - 6.2, y: plan.y + plan.d - 0.01, w: 12.4, d: 0.9, r: 0.3 }, CAR.z0 + 0.4, CAR.z1 - CAR.z0 - 1, 2), { tone: "hi", crease: "lo" }));
   return out.join("");
 }
 
-// ---------- the track ----------
 function bed() {
   const out = [];
   out.push(S(slab(BED, 0, FLOOR, 3, 0.6), { tone: "mid", inner: L(k.sideSeam(BED, 1.6, P, 3), { tone: "faint" }) }));
@@ -205,7 +190,6 @@ function endStop() {
   return S(slab(plan, FLOOR, 7, 2, 0.4), { tone: "mid" }) + D([at([TRACK_END - 2.5, -3, FLOOR + 7]), at([TRACK_END - 2.5, 3, FLOOR + 7])], { size: 0.45 });
 }
 
-// ---------- feed and magazine ----------
 function feedHousing() {
   const plan = { x: BED.x + 2, y: -9, w: FEED_FACE - BED.x - 2, d: 18, r: 1.5 };
   const out = [];
@@ -252,7 +236,6 @@ function magazineCap() {
   return out.join("");
 }
 
-// ---------- stations ----------
 function postAt(station, y) {
   const { x, postR, collarR, top } = station;
   const out = [];
@@ -266,7 +249,6 @@ function plungerSleeve(station) {
   const { x, sleeveR, sleeve, top } = station;
   const out = [];
   out.push(S(cyl(x, 0, sleeveR, top - sleeve, sleeve, 22), { tone: "mid", crease: "none", inner: L(k.sideArc(x, 0, sleeveR, top - sleeve + 2, P, 12), { tone: "faint" }) }));
-  // lock screw on the near side of the sleeve
   const z = top - sleeve / 2;
   out.push(S(slab({ x: x - 0.9, y: sleeveR - 0.3, w: 1.8, d: 2, r: 0.4 }, z - 0.9, 1.8, 2), { tone: "mid", crease: "none" }));
   out.push(S(cyl(x, sleeveR + 2.6, 1.3, z - 1.5, 3, 16), { tone: "mid" }));
@@ -300,7 +282,6 @@ function bridge(station) {
     out.push(L(k.planOutline(k.insetPlan(body, 1.8), top + bar + housing, P, 3), { tone: "faint" }));
     out.push(D(k.corners(body, 3).map(([px, py]) => at([px, py, top + bar + housing])), { size: 0.45 }));
   }
-  // the gauge puck: knurled bezel band, bezel ring, scale and a crown on the +x side
   out.push(S(cyl(x, 0, puckR + 0.8, gauge, 1.6, 56, 0.3), { tone: "mid" }));
   out.push(S(cyl(x, 0, puckR, gauge + 1.6, puckH - 1.6, 56, 0.8), { tone: "hi", crease: "lo" }));
   const band = face - puckH * 0.45;
@@ -311,14 +292,12 @@ function bridge(station) {
   const lengths = puckR > 14 ? [1.2, 2.6] : [0.9, 1.9];
   const ticks = k.radialTicks(x, 0, ringR, 50, 10, face, lengths, P, angleOf(0.5), DIAL_SPAN);
   out.push(L(ticks.minor, { tone: "lo" }), L(ticks.major, { tone: "mid" }));
-  // the crown sits on the side away from the scale gap
   out.push(S(slab({ x: x + puckR - 0.6, y: -2, w: 4, d: 4, r: 1 }, gauge + 2.4, 4, 2), { tone: "mid" }));
   out.push(S(slab({ x: x + puckR + 3, y: -2.8, w: 2.4, d: 5.6, r: 1 }, gauge + 1.6, 5.6, 2), { tone: "mid" }));
   out.push(L(k.ring(x, 0, 1.5, face, P, 16), { tone: "mid" }));
   return out.join("");
 }
 
-// ---------- the threshold slide ----------
 function slide() {
   const out = [];
   out.push(S(slab(SLIDE, 0, 3, 2, 0.4), { tone: "mid" }));
@@ -356,7 +335,6 @@ function rider() {
   return out.join("");
 }
 
-// a tally counter at the right of each tray, its two digits in a window on the front face
 export const COUNTER = { dx: 44, y: 45, w: 12, d: 15, h: 11 };
 function counter(gate, name) {
   const plan = { x: gate + COUNTER.dx, y: COUNTER.y, w: COUNTER.w, d: COUNTER.d, r: 1.6 };
@@ -386,7 +364,6 @@ function labelPlate() {
   return out.join("");
 }
 
-// ---------- the tokens ----------
 // built at the origin on the floor and moved with translate
 export function tokenSvg(index) {
   const solid = S(cyl(0, 0, TOKEN_R, FLOOR, TOKEN_H, 32, 0.5), { tone: "hi", crease: "lo" });
@@ -394,7 +371,6 @@ export function tokenSvg(index) {
   return `<g data-part="token" data-index="${index}">${solid}${marks}</g>`;
 }
 
-// ---------- the parts that change shape ----------
 const tipOf = (station, confidence, length) => {
   const angle = angleOf(confidence);
   return [station.x + Math.sin(angle) * length, -Math.cos(angle) * length];
@@ -416,7 +392,6 @@ export function setHandOf(threshold) {
 
 export const setHandDot = (threshold) => at([...tipOf(S1, threshold, S1.puckR - 6), S1.face + 0.1]);
 
-// ---------- the drawing, in painter's order ----------
 const dynamic = (paths, part, style) => liveSolid(paths, part, style);
 
 export const ART = {

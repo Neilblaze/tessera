@@ -5,7 +5,7 @@ import { PASSES, PASS_TIME, T, WEIGHTS, dialOf, rowWord, scoreOf, summaryOf, tou
 const N = WEIGHTS.length;
 const FIRST = 1.4; // seconds before the tour starts
 const BACK = 3600; // ms after the last touch before the tour resumes
-const START = T.home + N * (T.travel + T.drop + T.hold + T.lift); // the tour's first moment: card one read
+const START = T.home + N * (T.travel + T.drop + T.hold + T.lift);
 const STILL = "(prefers-reduced-motion: reduce)";
 
 // a critically damped spring on { x, v }, no overshoot; true while moving
@@ -30,7 +30,6 @@ function settle(s, target, dt, seconds, calm) {
   return true;
 }
 
-// the resting state: the first card read through, carriage on its last row
 export function restState() {
   const verdicts = PASSES[0];
   const latched = verdicts.map((v) => !!v);
@@ -101,7 +100,6 @@ export function createReader(n) {
     if (tour.phase === "home") return `new card · ${N} criteria`;
     if (tour.phase === "done" || tour.phase === "back") return summaryOf(tour.verdicts);
     const i = tour.stop;
-    // the verdict shows once the pin has landed, from where the pin really is
     const landed = Math.abs(s.x.x - ROW_X[i]) < 0.3 && (s.tip.x <= PIN_STOP + 0.05);
     return landed ? `row ${i + 1} of ${N} · ${rowWord(i, tour.verdicts[i])}` : `row ${i + 1} of ${N}`;
   }
@@ -128,7 +126,6 @@ export function createReader(n) {
       moving = settle(s.tip, tipT, dt, 0.045, calm) || moving;
       if (s.time < s.punchUntil) moving = true;
     }
-    // a hole is punched where the pin goes through the card
     ROW_X.forEach((x, i) => {
       if (Math.abs(s.x.x - x) < 0.6 && s.tip.x < CARD_TOP - 0.4 && s.verdicts[i]) s.latched[i] = true;
     });
@@ -172,7 +169,6 @@ export function createReader(n) {
     run();
   };
 
-  // the reader takes over: the card on show stays, every row of it counted
   function takeOver() {
     window.clearTimeout(firstTimer);
     window.clearTimeout(idle);

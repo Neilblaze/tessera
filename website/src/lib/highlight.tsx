@@ -58,7 +58,6 @@ function tokens(text: string, rules: Rule[], key: string): ReactNode[] {
       break;
     }
     if (!matched) {
-      // whole words go through as plain text, so no rule starts inside one
       const word = /^\w+|^\s+|^./.exec(rest)![0];
       plain += word;
       i += word.length;

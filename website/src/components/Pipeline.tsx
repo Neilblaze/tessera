@@ -186,7 +186,6 @@ export function Pipeline() {
         return () => q.removeEventListener("change", on);
     }, []);
 
-    // in the sticky layout the chapter across the stage's middle leads, and its rail tile fills as it is read
     useEffect(() => {
         const node = root.current;
         if (!node || !sticky) return;
@@ -202,7 +201,6 @@ export function Pipeline() {
                 if (!el) return;
                 const box = el.getBoundingClientRect();
                 if (box.top <= mid) lead = i;
-                // the last chapter is read once it sits in the middle, where the stage lets go
                 const span = i === last ? box.height / 2 : box.height;
                 const fill = Math.min(1, Math.max(0, (mid - box.top) / span));
                 steps.current[i]?.style.setProperty("--fill", fill.toFixed(3));
@@ -210,7 +208,6 @@ export function Pipeline() {
             const pin = pinned.current;
             if (pin !== null) {
                 const box = texts.current[pin]?.getBoundingClientRect();
-                // a pin holds while its chapter is on screen, scrolling it away lets go
                 if (box && box.bottom > window.innerHeight * 0.15 && box.top < window.innerHeight * 0.85) lead = pin;
                 else pinned.current = null;
             }

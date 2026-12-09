@@ -8,8 +8,6 @@ import { ArrowLink, SectionHead } from "./ui";
 
 const fmt = new Intl.NumberFormat("en-US");
 
-/* tooltip */
-
 type Tip = { x: number; y: number; w: number; lines: [string, ...string[]] } | null;
 
 function useTip() {
@@ -135,8 +133,6 @@ function Card({
         </li>
     );
 }
-
-/* tests per release */
 
 const PLOT_H = 190;
 const PAD = { l: 8, r: 18, t: 22, b: 30 };
@@ -338,8 +334,6 @@ function TestsCard() {
     );
 }
 
-/* backends */
-
 function BackendsCard() {
     const { ref, seen } = useSeen<HTMLDivElement>();
     const { card, tip, show, hide } = useTip();
@@ -427,8 +421,6 @@ function BackendsCard() {
     );
 }
 
-/* graders */
-
 function GradersCard() {
     const { ref, seen } = useSeen<HTMLDivElement>();
     const { card, tip, show, hide } = useTip();
@@ -510,8 +502,6 @@ function GradersCard() {
         </Card>
     );
 }
-
-/* models */
 
 const STACK = 3;
 

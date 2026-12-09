@@ -1,4 +1,3 @@
-// The hero's floor, the mark tiled into tumbling blocks; only cubes that carry energy are redrawn each frame.
 // The pointer's wake is an idea from ascii-sharks (github.com/stackedlol/ascii-sharks).
 
 type RGB = [number, number, number];
@@ -137,7 +136,6 @@ export function mountField(canvas: HTMLCanvasElement, { still }: { still: boolea
   const paintBase = () => {
     bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     bctx.clearRect(0, 0, W, H);
-    // one path per face direction, so the whole floor is three fills
     for (const face of ["top", "left", "right"] as const) {
       bctx.beginPath();
       for (const c of cubes) poly(bctx, faces(c.x, c.y, 0)[face]);
@@ -151,7 +149,6 @@ export function mountField(canvas: HTMLCanvasElement, { still }: { still: boolea
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(base, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // raised cubes in painter's order, back rows first; cubes is already row ordered
     for (let i = 0; i < cubes.length; i++) {
       const e = energy[i];
       if (e < 0.015) continue;

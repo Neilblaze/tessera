@@ -17,7 +17,6 @@ import {
   SHAFT_Z, TOOTH_GAP, TOOTH_H, TOOTH_W, at,
 } from "./view.mjs";
 
-// solids carry the shape they were built from, so the audit can check what is drawn
 const slab = (plan, z, h, _P, steps = 8, bevel = 0) => ({ paths: k.slabOf(plan, z, h, P, steps, bevel), geo: ["slab", plan, z, h, steps] });
 const cyl = (cx, cy, r, z, h, _P, steps = 32, bevel = 0) => ({ paths: k.cylinder(cx, cy, r, z, h, P, steps, bevel), geo: ["cylinder", cx, cy, r, z, h] });
 const ext = (ring, z, h) => ({ paths: k.extrude(ring, z, h, P), geo: ["extruded", ring, z, h] });
@@ -28,14 +27,12 @@ const H = (d, cls = "iso-halo") => ({ k: "p", d, cls });
 const byDepth = (points) => [...points].sort((a, b) => k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P));
 const top = (points, z) => points.map(([x, y]) => at([x, y, z]));
 
-// a small part count, for the report: every solid is one part
 let parts = 0;
 const count = (items) => {
   parts += items.filter((item) => item.k === "s").length;
   return items;
 };
 
-// ---------------------------------------------------------------- base and frame
 function base() {
   const out = [H(k.haloOf(BASE, -BASE_H - FOOT_H, BASE_H, P))];
   for (const [x, y] of byDepth(k.corners(BASE, 22))) {
@@ -48,14 +45,12 @@ function base() {
   out.push(L(screws.map(([x, y]) => k.ring(x, y, 2.2, 0, P, 16)).join("")));
   out.push(D(top(screws, 0), { size: 0.5 }));
 
-  // a bench rule along the left edge
   const rule = { x: BASE.x + 9.6, y: -52, w: 5, d: 92, r: 0.6 };
   out.push(S(slab(rule, 0, 0.6, P, 2), { tone: "lo", crease: "none" }));
   const marks = k.topTicks(rule.y + 2, rule.y + rule.d - 2, 2, 5, rule.x + rule.w, 0.6, [-1.4, -2.8], P, "y");
   out.push(L(marks.minor, { tone: "lo" }), L(marks.major, { tone: "mid" }));
   out.push(D(top([[rule.x + 1.4, rule.y + 1.2], [rule.x + 1.4, rule.y + rule.d - 1.2]], 0.6), { size: 0.4 }));
 
-  // label plate, front right: three rule lines that stand for its text
   const plate = { x: 84, y: 24, w: 46, d: 20, r: 1.6 };
   out.push(S(slab(plate, 0, 0.8, P, 4), { tone: "lo", crease: "faint" }));
   out.push(L(k.planOutline(k.insetPlan(plate, 1.6), 0.8, P, 4), { tone: "faint" }));
@@ -66,7 +61,6 @@ function base() {
   return count(out);
 }
 
-// the square drive shaft, its pillow block and bearing, the two rails and their stops
 function frame() {
   const out = [];
   const pillow = PILLOW;
@@ -82,21 +76,16 @@ function shaft() {
 
 function frame2() {
   const out = [];
-  // the return spring's anchor screw on the pillow block
   out.push(D([at([PILLOW.x + PILLOW.w, SHAFT.y + SHAFT.d / 2 + COIL_R, (SHAFT_Z + SHAFT_TOP) / 2])], { size: 0.7, tone: "hi" }));
   const bearing = { x: 104, y: -77, w: 4, d: 10, r: 0.8 };
   out.push(S(slab(bearing, 2, 10, P, 2, 0.4)));
-  // gearbox under the dial
   out.push(S(slab(GEARBOX, 0, GEARBOX_H, P, 4, 0.8), { inner: [L(k.sideSeam(GEARBOX, 12, P, 4), { tone: "faint" })] }));
   out.push(L(k.planOutline(k.insetPlan(GEARBOX, 2.4), GEARBOX_H, P, 4), { tone: "faint" }));
   out.push(D(top(k.corners(GEARBOX, 4), GEARBOX_H), { size: 0.45 }));
-  // an oil cup on the gearbox lid
   const cup = [GEARBOX.x + 5.4, GEARBOX.y + GEARBOX.d - 5.4];
   out.push(S(cyl(cup[0], cup[1], 1.4, GEARBOX_H, 2.6, P, 16), { crease: "none" }));
   out.push(S(cyl(cup[0], cup[1], 2.4, GEARBOX_H + 2.6, 1.8, P, 20), { crease: "lo" }));
   out.push(L(k.knurl(cup[0], cup[1], 2.4, GEARBOX_H + 2.6, GEARBOX_H + 4.4, 16, P, 0.25)));
-  // rails with screw rows, a stop at each end: the left one is behind the rails' ends,
-  // the right one in front of them
   const stop = (x) => {
     const plan = { x, y: RAILS[0].y - 2, w: 5, d: RAILS[1].y + RAILS[1].d - RAILS[0].y + 4, r: 1.2 };
     out.push(S(slab(plan, 0, 9, P, 3, 0.5)));
@@ -113,31 +102,26 @@ function frame2() {
   return count(out);
 }
 
-// --------------------------------------------------------------- the card bed
 function bed() {
   const out = [H(k.haloOf(k.insetPlan(BED, 2), 0, 1, P), "iso-halo rb-soft")];
   out.push(S(slab(BED, 0, BED_TOP, P, 5, 0.8), { inner: [L(k.sideSeam(BED, 3.4, P, 5), { tone: "faint" })] }));
   out.push(D(top(k.corners(BED, 4.2), BED_TOP), { size: 0.45 }));
 
-  // chad drawer in the bed's front face, with a bar pull
   const drawer = { x: -36, y: BED.y + BED.d, w: 38, d: 1.6, r: 0.6 };
   out.push(S(slab(drawer, 2.2, 5.8, P, 2, 0.3)));
   out.push(S(slab({ x: -26, y: drawer.y + drawer.d, w: 14, d: 2, r: 0.8 }, 4, 2, P, 3, 0.25)));
   out.push(D(top([[drawer.x + 3, drawer.y + 0.8], [drawer.x + drawer.w - 3, drawer.y + 0.8]], 8), { size: 0.4 }));
 
-  // ruler along the card's back edge, its long ticks on the row edges
   const strip = { x: ROW_FROM - 2, y: CARD.y - 6.4, w: PITCH * WEIGHTS.length + 4, d: 4.2, r: 0.6 };
   out.push(S(slab(strip, BED_TOP, 0.6, P, 2), { tone: "lo", crease: "none" }));
   const ticks = k.topTicks(ROW_FROM, ROW_FROM + PITCH * WEIGHTS.length, 2.2, 10, strip.y + strip.d, BED_TOP + 0.6, [-1.3, -2.8], P);
   out.push(L(ticks.minor, { tone: "lo" }), L(ticks.major, { tone: "mid" }));
 
-  // card stops at the left, a clamp bar with two thumb screws at the right
   for (const y of [-24, 16]) out.push(S(cyl(CARD.x - 1.6, y, 1.6, BED_TOP, 3.2, P, 16), { crease: "lo" }));
 
   return count(out);
 }
 
-// the card itself: a cut corner, row edges, printed text, the punch targets
 function cardRing() {
   const { x, y, w, d } = CARD;
   return [
@@ -156,7 +140,6 @@ function card() {
   const edges = [];
   for (let i = 1; i < WEIGHTS.length; i++) edges.push(k.lineOnTop([ROW_FROM + PITCH * i, CARD.y], [ROW_FROM + PITCH * i, CARD.y + CARD.d], z, P));
   out.push(L(edges.join(""), { tone: "faint" }));
-  // two lines of print per row, the criterion's wording
   const print = [];
   const lengths = [
     [22, 18, 9],
@@ -173,11 +156,9 @@ function card() {
     });
   });
   out.push(L(print.join(""), { tone: "mid", free: true }));
-  // the target each punch lands on, and a short index line from it to the rack edge
   out.push(L(ROW_X.map((cx) => k.ring(cx, HOLE_Y, 3.4, z, P, 28)).join(""), { tone: "lo" }));
   out.push(L(ROW_X.map((cx) => k.lineOnTop([cx, HOLE_Y + 3.4], [cx, CARD.y + CARD.d], z, P)).join(""), { tone: "faint" }));
 
-  // clamp bar across the card's right end
   const bar = { x: CARD.x + CARD.w - 3, y: CARD.y + 3, w: 9, d: CARD.d - 6, r: 1.4 };
   out.push(S(slab(bar, CARD_TOP, 2.4, P, 3, 0.4)));
   for (const y of [bar.y + 9, bar.y + bar.d - 9]) {
@@ -189,7 +170,6 @@ function card() {
   return count(out);
 }
 
-// the weight rack: one brass tooth per point, one notch per penalty point
 export const TEETH = [];
 function rack() {
   const out = [];
@@ -213,21 +193,18 @@ function rack() {
       } else notches.push(plan);
     }
   });
-  // a notch is a pocket cut into the rack: its floor, the two far walls you see into, its rim
   const deep = 1.3;
   notches.forEach(({ x, y, w, d }, index) => {
     const z = RACK_TOP;
     const floor = k.pathOf([at([x, y, z]), at([x + w, y, z]), at([x + w, y + d, z]), at([x, y + d, z])], true);
     const back = k.pathOf([at([x, y, z]), at([x + w, y, z]), at([x + w, y, z - deep]), at([x, y, z - deep])], true);
     const left = k.pathOf([at([x, y, z]), at([x, y + d, z]), at([x, y + d, z - deep]), at([x, y, z - deep])], true);
-    // the inside is clipped to the opening, so no wall shows past the rim
     out.push({ k: "clip", id: `notch-${index}`, d: floor, items: [H(floor, "rb-notch"), H(back, "rb-wall-back"), H(left, "rb-wall-left")] });
     out.push(L(floor, { tone: "mid" }));
   });
   return count(out);
 }
 
-// a punched hole per row, shown by the live code
 function holes() {
   return ROW_X.map((cx) => {
     const d = k.ring(cx, HOLE_Y, HOLE_R, CARD_TOP, P, 28);
@@ -235,7 +212,6 @@ function holes() {
   });
 }
 
-// -------------------------------------------------------------- the carriage
 // built at x = 0: the saddle on the rails and the pawl box on the shaft
 function carriageBack() {
   const out = [];
@@ -252,19 +228,15 @@ function carriageBack() {
   return count(out);
 }
 
-// column, arm, punch head and feeler, drawn over the card
 function carriageFront() {
   const out = [];
   out.push(S(slab(COLUMN, SADDLE_TOP, ARM_Z - SADDLE_TOP, P, 3, 0.5), { inner: [L(k.sideSeam(COLUMN, SADDLE_TOP + 3, P, 3), { tone: "faint" })] }));
-  // clamp knob on the saddle
   out.push(S(cyl(6.2, SADDLE.y + SADDLE.d - 3.2, 2.1, SADDLE_TOP, 1, P, 18), { tone: "lo" }));
   out.push(S(cyl(6.2, SADDLE.y + SADDLE.d - 3.2, 1.7, SADDLE_TOP + 1, 3.4, P, 18), { crease: "lo" }));
   out.push(L(k.knurl(6.2, SADDLE.y + SADDLE.d - 3.2, 1.7, SADDLE_TOP + 1, SADDLE_TOP + 4.4, 16, P)));
-  // index pointer over the ruler
   const pointer = { x: -1.8, y: SADDLE.y + SADDLE.d - 1.5, w: 3.6, d: CARD.y - 3.2 - SADDLE.y - SADDLE.d + 1.5, r: 0.3 };
   out.push(S(slab(pointer, SADDLE_TOP, 0.8, P, 2), { crease: "none" }));
   out.push(L(k.lineOnTop([0, pointer.y + 1.5], [0, pointer.y + pointer.d], SADDLE_TOP + 0.8, P), { tone: "hi", free: "end" }));
-  // a gusset under the arm
   out.push(S(slab({ x: -4, y: COLUMN.y + COLUMN.d, w: 8, d: 5, r: 0.8 }, ARM_Z - 7, 7, P, 2, 0.3)));
   return count(out);
 }
@@ -286,11 +258,9 @@ function arm() {
   const out = [];
   out.push(S(slab(ARM, ARM_Z, ARM_TOP - ARM_Z, P, 3, 0.6), { inner: [L(k.sideSeam(ARM, ARM_Z + 2, P, 3), { tone: "faint" })] }));
   out.push(D(top([[-2.4, ARM.y + 13], [2.4, ARM.y + 13], [-2.4, HOLE_Y - 8.4], [2.4, HOLE_Y - 8.4]], ARM_TOP), { size: 0.45 }));
-  // a knurled handle at the arm's back end, to run the carriage by hand
   out.push(S(cyl(0, ARM.y + 6, 2, ARM_TOP, 1.6, P, 18), { tone: "lo" }));
   out.push(S(cyl(0, ARM.y + 6, 3, ARM_TOP + 1.6, 4, P, 24, 0.3), { crease: "lo" }));
   out.push(L(k.knurl(0, ARM.y + 6, 3, ARM_TOP + 1.6, ARM_TOP + 5.6, 24, P, 0.25)));
-  // the punch's actuator cap on top of the arm, over the pin
   out.push(S(cyl(0, HOLE_Y, 4.4, ARM_TOP, 2, P, 28), { tone: "lo" }));
   out.push(S(cyl(0, HOLE_Y, 3.4, ARM_TOP + 2, 4.4, P, 28, 0.4), { crease: "lo" }));
   out.push(L(k.knurl(0, HOLE_Y, 3.4, ARM_TOP + 2, ARM_TOP + 6.4, 26, P)));
@@ -298,7 +268,6 @@ function arm() {
   return count(out);
 }
 
-// ------------------------------------------------------------------- the dial
 function dial() {
   const out = [];
   const [x, y] = DIAL;
@@ -311,7 +280,6 @@ function dial() {
   out.push(L(k.ring(x, y, DIAL_R - 2.2, DIAL_TOP, P, 72)));
   const ticks = k.radialTicks(x, y, DIAL_R - 2.2, 40, 5, DIAL_TOP, [1.3, 2.9], P, DIAL_FROM, DIAL_SPAN);
   out.push(L(ticks.minor, { tone: "lo" }), L(ticks.major, { tone: "mid" }));
-  // the zero and full scale marks, longer and in hi
   const mark = (a, len) => {
     const sx = Math.sin(a);
     const sy = -Math.cos(a);
@@ -319,10 +287,8 @@ function dial() {
     return k.lineOnTop([x + sx * (r - len), y + sy * (r - len)], [x + sx * r, y + sy * r], DIAL_TOP, P);
   };
   out.push(L(mark(DIAL_FROM, 3.8) + mark(DIAL_FROM + DIAL_SPAN, 3.8), { tone: "hi" }));
-  // crown and lug on the side away from the arm
   out.push(S(slab({ x: x + DIAL_R - 0.2, y: y - 2.4, w: 4.2, d: 4.8, r: 1.2 }, DIAL_Z + 1.6, 5, P, 3)));
   out.push(S(slab({ x: x + DIAL_R + 3.6, y: y - 3.4, w: 2.8, d: 6.8, r: 1.3 }, DIAL_Z + 0.8, 6.6, P, 3, 0.3)));
-  // the one engraved word in the drawing
   out.push({ k: "t", transform: k.topMatrix([x, y + 8.6], DIAL_TOP, P, "x"), text: "score", size: 2.5 });
   return count(out);
 }
@@ -383,5 +349,4 @@ export const SCENE = {
   pinClip: pinClip(),
 };
 
-// holes and the needle are live; count the needle and the pin's clip as parts too
 export const PARTS = parts + 1;

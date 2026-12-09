@@ -195,12 +195,10 @@ export function useCopy(text: string) {
 
 export type CaretState = { blink: boolean } | null;
 
-/** A block cursor with no width, so it covers the next cell as a terminal's does. */
 export const Caret = forwardRef<HTMLSpanElement, { blink: boolean }>(function Caret({ blink }, ref) {
   return <span ref={ref} className="caret" data-blink={blink || undefined} aria-hidden="true" />;
 });
 
-/** Shows `typed` characters, keeping room for the rest; copy and screen readers get it all. */
 export function Command({
   cmd,
   label,
@@ -225,7 +223,6 @@ export function Command({
     const el = box.current;
     if (!el) return;
     if (active && mark.current) {
-      // a narrow screen scrolls the line along with the cursor, where a terminal would wrap
       const right = mark.current.offsetLeft + 28 - el.clientWidth;
       if (right > el.scrollLeft) el.scrollLeft = right;
     } else if (wasActive.current && !active && el.scrollLeft > 0) {

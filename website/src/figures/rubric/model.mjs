@@ -1,18 +1,13 @@
 // The truth behind Fig 1: a rubric of weighted criteria, yes or no verdicts, and
 // tessera's weighted score (src/tessera/scoring.py, weighted_score), nothing else.
 
-// five criteria, the last one a mistake (a penalty)
 export const WEIGHTS = [3, 2, 2, 1, -2];
 
-// the two cards the idle tour reads, one after the other
-//   first: four of five met, no mistake          6 / 8 = 0.75
-//   second: the same points, and the mistake     4 / 8 = 0.50
 export const PASSES = [
   [1, 1, 0, 1, 0],
   [1, 0, 1, 1, 1],
 ];
 
-// the sum of the positive weights, the score's denominator, 8
 export const POSITIVE = WEIGHTS.filter((w) => w > 0).reduce((a, w) => a + w, 0);
 export const NEGATIVE = WEIGHTS.filter((w) => w < 0).reduce((a, w) => a - w, 0);
 
@@ -50,14 +45,12 @@ const MINUS = "−";
 export const signed = (w) => (w > 0 ? `+${w}` : `${MINUS}${-w}`);
 export const two = (value) => (Math.round(value * 100) / 100).toFixed(2);
 
-// what one row says once read
 export function rowWord(i, verdict) {
   const w = WEIGHTS[i];
   if (w > 0) return `${signed(w)} ${verdict ? "met" : "missed"}`;
   return `${signed(w)} ${verdict ? "found" : "clear"}`;
 }
 
-// "3 of 4 met", counting the criteria worth points
 export function metOf(verdicts) {
   let met = 0;
   let of = 0;
@@ -84,23 +77,18 @@ export function summaryOf(verdicts) {
   return `score ${two(score)} · ${metOf(verdicts)}${lost ? ` · ${MINUS}${lost}` : ""}`;
 }
 
-// the idle tour, a pure function of time ----------------------------------------
-// one pass: wait at home, then for each row travel, drop the pin, hold, lift; then
-// go home while the card is cleared.
 export const T = {
-  home: 1.1, // resting at home before a pass
-  travel: 0.62, // carriage to the next row
-  drop: 0.34, // pin goes down
-  hold: 0.5, // pin stays down, the verdict is read
-  lift: 0.26, // pin comes back up
-  back: 1.3, // carriage returns home
-  show: 2.2, // the finished card is shown, score on the dial
+  home: 1.1,
+  travel: 0.62,
+  drop: 0.34,
+  hold: 0.5,
+  lift: 0.26,
+  back: 1.3,
+  show: 2.2,
 };
 const ROW_TIME = T.travel + T.drop + T.hold + T.lift;
 export const PASS_TIME = T.home + WEIGHTS.length * ROW_TIME + T.show + T.back;
 
-// where the tour is at time t: which pass, the carriage stop (-1 is home), whether the
-// pin is down, how many rows are read, and the phase word
 export function tourAt(t) {
   const n = WEIGHTS.length;
   const passIndex = Math.floor(t / PASS_TIME) % PASSES.length;

@@ -1,4 +1,3 @@
-// The live sorter: one loop writes attributes on the nodes the static markup already holds.
 import * as M from "./model.mjs";
 import * as G from "./geometry.mjs";
 
@@ -6,7 +5,6 @@ const TOUR_BACK = 3.6;
 const LONGEST = 1 / 30;
 const FADE_OUT = 0.16;
 const FADE_IN = 0.24;
-// the threshold the tour sets once a response is sorted, so the trays sort again
 const SWEEP = [
   [0.0, 0.75],
   [1.4, 0.88],
@@ -36,7 +34,6 @@ const ease = bezier(0.32, 0.72, 0, 1);
 
 const REST = { x: G.MAG, y: 0, plate: 0, car1: 0, car2: 0, tip1: 0, tip2: 0, n1: G.NEEDLE_REST, n2: G.NEEDLE_REST, drop: 0 };
 
-// the journey of token `index`, up to the first gauge's reading
 function opening(index) {
   return [
     { d: 0.5, set: { x: G.MAG + G.FEED_STROKE, plate: G.FEED_STROKE, drop: 0 } },
@@ -98,19 +95,16 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
   const readout = stage.closest(".iso-plate")?.querySelector("[data-readout]");
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  // the threshold: the target is the model's, the rider and the set hand follow it
   let threshold = M.THRESHOLD;
   const shown = { at: threshold };
-  // the run
   let current = 0;
   let plan = opening(0);
   let step = 0;
   let clock = 0;
   let from = { ...REST };
   const values = { ...REST };
-  let phase = "run"; // run, hold, clear
+  let phase = "run";
   let phaseClock = 0;
-  // where each token is drawn, and its fade when the tray it belongs to changes
   const looks = tokens.map(() => ({ x: G.MAG, y: 0, z: 0, alpha: 1, layer: "a", lit: false, key: "" }));
   let idleFor = 1e9;
   let visible = false;
@@ -144,7 +138,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
     threshold = next;
     say();
   };
-  // a reader's own move, told as notches passed; every 0.05 is a marked one
   const steer = (value) => {
     const was = Math.round(threshold * 100);
     setThreshold(value);
@@ -155,7 +148,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
     onStep?.((threshold - M.LOWEST) / (M.HIGHEST - M.LOWEST), Math.floor(hi / 5) * 5 >= lo);
   };
 
-  // where a token belongs right now
   function targetOf(index) {
     const calm = motion.matches;
     if (calm || index < current || phase !== "run") {
@@ -180,7 +172,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
       const look = looks[index];
       const atRest = index < current || calm || phase !== "run";
       if (atRest && (Math.abs(look.x - want.x) > 0.01 || Math.abs(look.y - want.y) > 0.01) && !calm) {
-        // a sorted token whose tray changed fades out, then in at its new seat
         look.alpha = Math.max(0, look.alpha - dt / FADE_OUT);
         if (look.alpha === 0) Object.assign(look, { x: want.x, y: want.y, z: want.z });
         moving = true;
@@ -213,7 +204,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
       } else if (solid.hasAttribute("data-lit")) solid.removeAttribute("data-lit");
       order.push({ node, layer, depth: G.depthAt(look.x, look.y, look.z) });
     });
-    // paint each layer back to front, and only touch the DOM when the order changes
     for (const [name, group] of [
       ["a", layerA],
       ["b", layerB],
@@ -247,7 +237,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
     nodes.rider?.setAttribute("transform", G.move(G.riderX(shown.at), 0, 0));
   }
 
-  // each counter shows how many tokens sit in its tray now
   function drawCounts() {
     const sorted = motion.matches || phase === "hold" ? M.COUNT : phase === "clear" ? 0 : current;
     const places = M.placesAt(threshold);
@@ -373,7 +362,6 @@ export function mountCascade(stage, { onSay, onStep } = {}) {
     if (!dragging || event.pointerId !== dragging.id) return;
     const dx = event.clientX - dragging.x;
     if (Math.abs(dx) > 2) dragging.moved = true;
-    // the whole width of the drawing is the whole range of the slide
     steer(dragging.from + (dx / width()) * 0.8);
     describe();
     touch();

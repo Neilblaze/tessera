@@ -518,7 +518,6 @@ export const start = {
     kicker: "Get started",
     title: "Start with one rubric and a 4B model",
     lead: "Three commands, and a small judge is grading your outputs.",
-    // the output is what pip, ollama and tessera print, shortened; the layers are qwen3:4b's
     steps: [
         {
             title: "Install from GitHub",

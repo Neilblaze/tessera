@@ -644,7 +644,6 @@ main:focus {
   transform: rotate(-90deg) scale(0.5);
 }
 
-/* the speaker stays, its waves and the cross trade places */
 .sound-toggle .sound-waves,
 .sound-toggle .sound-off {
   transform-box: fill-box;
@@ -747,7 +746,6 @@ main:focus {
   white-space: nowrap;
 }
 
-/* the whole line needs about 500px, so a phone gets the short one */
 .release-short {
   display: none;
 }
@@ -990,8 +988,6 @@ main:focus {
 
 @media (max-width: 560px) {
 
-  /* the stage runs edge to edge and the drawing is sized so the whole machine fits, where it
-     was cropped at the column's edge before, with a hard line down its left side */
   .hero-stage {
     margin-inline: calc(var(--gutter) * -1);
   }
@@ -1136,7 +1132,6 @@ main:focus {
   background: var(--chart-accent);
 }
 
-/* the tooltip every chart shares */
 .tip {
   position: absolute;
   z-index: 5;
@@ -1173,7 +1168,6 @@ main:focus {
   opacity: 0.72;
 }
 
-/* tests per release */
 .plot {
   position: relative;
 }
@@ -1255,7 +1249,6 @@ main:focus {
   font-weight: 600;
 }
 
-/* backends */
 .units {
   display: grid;
   gap: 12px;
@@ -1339,7 +1332,6 @@ main:focus {
   font-variant-numeric: tabular-nums;
 }
 
-/* graders */
 .elements {
   display: grid;
   gap: 16px;
@@ -1434,7 +1426,6 @@ main:focus {
   fill: var(--chart-accent);
 }
 
-/* models */
 .waffle {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -1665,13 +1656,11 @@ main:focus {
   grid-row: 4;
 }
 
-/* the first and last chapters are as tall as the stage, so text, rail and scene arrive and leave together */
 .pipe[data-mode="sticky"] .pipe-text:is([data-i="0"], [data-i="3"]) {
   min-height: var(--stage-h);
   padding-block: 0;
 }
 
-/* everything that holds still shares one sticky box, so it all lets go at once */
 .pipe[data-mode="sticky"] .pipe-scene,
 .pipe[data-mode="sticky"] .pipe-backdrop {
   grid-column: scene;
@@ -1727,7 +1716,6 @@ main:focus {
     display 720ms allow-discrete;
 }
 
-/* a scene on its way out never takes a click meant for the one coming in */
 .pipe[data-mode="sticky"] .pipe-scene:not([data-on]) {
   pointer-events: none;
 }
@@ -1750,7 +1738,6 @@ main:focus {
   --leave-y: 36px;
 }
 
-/* rail */
 @media (min-width: 1280px) and (min-height: 680px) {
   .pipe[data-mode="sticky"] {
     grid-template-columns: [rail] 112px [text] minmax(0, 0.84fr) [scene] minmax(0, 1.2fr);
@@ -1827,7 +1814,6 @@ main:focus {
   color: var(--accent);
 }
 
-/* the scenes */
 .scene-code {
   display: grid;
   gap: 20px;
@@ -2021,7 +2007,6 @@ main:focus {
   display: grid;
 }
 
-/* the inset keeps the horizontal scrollbar on the card's bottom edge, clear of its corners */
 .code-panel {
   grid-area: 1 / 1;
   display: flex;
@@ -2159,8 +2144,6 @@ main:focus {
     font-size: 12.5px;
   }
 
-  /* on a phone each line stays whole and the body scrolls sideways, with the margin keeping its
-     scrollbar on the card's bottom edge, clear of the corners, as the code panels do */
   .terminal-body {
     margin: 0 8px 8px;
     padding: 18px 8px 12px;
@@ -2580,7 +2563,6 @@ main:focus {
   text-rendering: geometricPrecision;
 }
 
-/* KaTeX's hairlines read thin on graphite, a touch of stroke evens them out */
 :root[data-theme="dark"] .katex {
   -webkit-text-stroke: 0.2px currentColor;
 }
@@ -3013,7 +2995,6 @@ main:focus {
   color: #d97757;
 }
 
-/* the agents panel: a mosaic of tiles to pick from, and the two lines that add tessera to the one picked */
 .agents {
   --cell: 84px;
   display: grid;
@@ -3233,9 +3214,7 @@ main:focus {
   font-size: 13px;
 }
 
-/* The note sits in the middle column, so it stays centred whether or not an
-   agent has an extra link; that link takes the right-hand column. The grey is
-   muted pulled toward the card, kept at 4.5:1 or better in both themes. */
+/* the grey is muted pulled toward the card, kept at 4.5:1 or better in both themes */
 .agent-note {
   --note-dim: 91%;
   display: grid;
@@ -3486,7 +3465,6 @@ main:focus {
   text-align: left;
 }
 
-/* one column that never grows past the card, so a long line scrolls in its own row */
 .start-steps {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3679,7 +3657,6 @@ main:focus {
   min-height: 1.6em;
 }
 
-/* lines still to come keep their room, so the section below never moves */
 .term-line>[data-hidden] {
   visibility: hidden;
 }
@@ -3693,7 +3670,6 @@ main:focus {
   color: var(--code-ink);
 }
 
-/* Ollama's bar, drawn instead of block characters so it holds in any font, a cell per character */
 .term-bar {
   position: relative;
   display: inline-block;

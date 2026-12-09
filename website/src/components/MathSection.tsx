@@ -173,7 +173,6 @@ function Worked() {
                         Score <strong>{score.toFixed(2)}</strong>
                     </span>
                     {gate === 0 ? <span className="worked-note">The critical criterion was missed, so the score is 0.</span> : null}
-                    {/* the visible number runs, the reader hears where it lands */}
                     <span className="sr-only" aria-live="polite">
                         Score {target.toFixed(2)}
                     </span>

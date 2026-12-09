@@ -271,20 +271,30 @@ export function play(name: Sound, shade: Shade = {}) {
   const bus = k.ctx.createGain();
   bus.gain.value = loose ? swing(0.08) : 1;
   bus.connect(k.out);
-  const voice = () => VOICES[name]({ ...k, out: bus }, k.ctx.currentTime + AHEAD, swing(loose ? 0.03 : 0.008), shade);
+  const pitch = swing(loose ? 0.03 : 0.008);
+  const voice = () => VOICES[name]({ ...k, out: bus }, k.ctx.currentTime + AHEAD, pitch, shade);
   window.setTimeout(() => bus.disconnect(), 1000);
-  if (name === "on" || name === "off") flip(k, bus, name === "on", voice);
+  const recorded = RECORDED[name];
+  if (recorded) clicked(k, bus, recorded.rate * pitch, recorded.level, voice);
   else voice();
 }
 
-function flip(k: Kit & { ctx: AudioContext }, bus: GainNode, up: boolean, fallback: () => void) {
+const RECORDED: Partial<Record<Sound, { rate: number; level: number }>> = {
+  press: { rate: 1, level: 0.85 },
+  on: { rate: 1, level: 1 },
+  off: { rate: 0.85, level: 0.8 },
+  light: { rate: 1.06, level: 0.9 },
+  dark: { rate: 0.9, level: 0.9 },
+};
+
+function clicked(k: Kit & { ctx: AudioContext }, bus: GainNode, rate: number, level: number, fallback: () => void) {
   const start = (buffer: AudioBuffer | null) => {
     if (!buffer) return fallback();
     const src = k.ctx.createBufferSource();
     src.buffer = buffer;
-    src.playbackRate.value = up ? 1 : 0.85;
+    src.playbackRate.value = rate;
     const g = k.ctx.createGain();
-    g.gain.value = up ? CLICK_LEVEL : CLICK_LEVEL * 0.8;
+    g.gain.value = CLICK_LEVEL * level;
     src.connect(g).connect(bus);
     src.start(k.ctx.currentTime + AHEAD);
     src.onended = () => g.disconnect();

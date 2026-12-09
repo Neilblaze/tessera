@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-// Small sounds for what a reader does, made on the spot with Web Audio rather than shipped as files.
+// Small sounds for what a reader does, made on the spot with Web Audio rather than shipped as files,
+// except the sound switch itself, a recorded click of 1.5 kB.
 // They only answer a press, never play by themselves, stay well under music, and the header turns them off.
 // The pitched ones share one key, D major pentatonic, so any two of them sit together.
 
@@ -17,6 +18,8 @@ const TAIL = 0.001; // a decay ends 60 dB under its peak, then fades to nothing
 const AHEAD = 0.005; // so an attack is never scheduled in the past
 const IDLE = 15000; // after this long without a sound the audio device is let go
 const RING = 400; // switched off, the last sound gets this long to finish before the device goes
+const CLICK = `${import.meta.env.BASE_URL}sounds/switch.mp3`;
+const CLICK_LEVEL = 0.3; // the recording peaks near -6 dB, this sets it beside the made sounds
 
 const A4 = 440;
 const B4 = 493.88;
@@ -228,6 +231,23 @@ let kit: (Kit & { ctx: AudioContext }) | null = null;
 let missing = false;
 let idle = 0;
 
+// the switch's click: fetched early while sounds are on, decoded once the engine exists
+let clickBytes: Promise<ArrayBuffer> | null = null;
+let click: Promise<AudioBuffer | null> | null = null;
+const fetchClick = () =>
+  (clickBytes ??= fetch(CLICK).then((r) => {
+    if (!r.ok) throw new Error(String(r.status));
+    return r.arrayBuffer();
+  }));
+if (enabled) fetchClick().catch(() => {});
+
+function loadClick(ctx: AudioContext) {
+  return (click ??= fetchClick()
+    // decoding takes the buffer over, so it is given a copy and the fetched bytes stay usable
+    .then((bytes) => ctx.decodeAudioData(bytes.slice(0)))
+    .catch(() => null));
+}
+
 const listeners = new Set<() => void>();
 function subscribe(fn: () => void) {
   listeners.add(fn);
@@ -255,6 +275,7 @@ export function wake() {
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (session) session.type = "ambient";
       kit = build(new Ctor({ latencyHint: "interactive" })) as Kit & { ctx: AudioContext };
+      loadClick(kit.ctx);
     } catch {
       missing = true;
       return null;
@@ -283,8 +304,27 @@ export function play(name: Sound, shade: Shade = {}) {
   const bus = k.ctx.createGain();
   bus.gain.value = loose ? swing(0.08) : 1;
   bus.connect(k.out);
-  VOICES[name]({ ...k, out: bus }, k.ctx.currentTime + AHEAD, swing(loose ? 0.03 : 0.008), shade);
+  const voice = () => VOICES[name]({ ...k, out: bus }, k.ctx.currentTime + AHEAD, swing(loose ? 0.03 : 0.008), shade);
   window.setTimeout(() => bus.disconnect(), 1000);
+  if (name === "on" || name === "off") flip(k, bus, name === "on", voice);
+  else voice();
+}
+
+/** The sound switch plays the recorded click, a little lower and softer going off. Until the
+ *  recording is ready it waits for it, and if it never loads the made switch plays instead. */
+function flip(k: Kit & { ctx: AudioContext }, bus: GainNode, up: boolean, fallback: () => void) {
+  const start = (buffer: AudioBuffer | null) => {
+    if (!buffer) return fallback();
+    const src = k.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = up ? 1 : 0.85;
+    const g = k.ctx.createGain();
+    g.gain.value = up ? CLICK_LEVEL : CLICK_LEVEL * 0.8;
+    src.connect(g).connect(bus);
+    src.start(k.ctx.currentTime + AHEAD);
+    src.onended = () => g.disconnect();
+  };
+  loadClick(k.ctx).then(start);
 }
 
 /** One notch of a figure the reader is turning, `x` along its travel. */

@@ -224,8 +224,34 @@
     });
   }
 
+  function tocRail() {
+    var list = document.querySelector(".md-sidebar--secondary .md-nav--secondary > .md-nav__list");
+    if (!list || list.hasAttribute("data-tx-rail")) return;
+    list.setAttribute("data-tx-rail", "");
+    var frame = 0;
+    var place = function () {
+      frame = 0;
+      var active = list.querySelector(".md-nav__link--active");
+      if (!active) {
+        list.style.setProperty("--toc-on", "0");
+        return;
+      }
+      var y = active.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      list.style.setProperty("--toc-y", y + "px");
+      list.style.setProperty("--toc-h", active.offsetHeight + "px");
+      list.style.setProperty("--toc-on", "1");
+    };
+    var schedule = function () {
+      if (!frame) frame = requestAnimationFrame(place);
+    };
+    new MutationObserver(schedule).observe(list, { subtree: true, attributes: true, attributeFilter: ["class"] });
+    if ("ResizeObserver" in window) new ResizeObserver(schedule).observe(list);
+    place();
+  }
+
   function ready() {
     scrollers();
+    tocRail();
     // after Material has mounted the page's code blocks, so its own buttons are found first
     requestAnimationFrame(function () {
       setTimeout(copyButtons, 0);

@@ -427,16 +427,62 @@ export const faq = {
     ] satisfies Faq[],
 };
 
-export type StartStep = { title: string; cmd: string };
+export type StartTool = "python" | "ollama" | "tessera";
+
+/** `after` is the pause in ms since the line before, `spin` shows Ollama's spinner, `pull` a layer bar. */
+export type StartLine =
+    | { text: string; tone?: "muted" | "ink"; after?: number; spin?: true }
+    | { pull: string; bytes: number; after?: number };
+
+/** `wait` is how long the command runs before it prints anything. */
+export type StartStep = { title: string; cmd: string; tool: StartTool; wait: number; out: StartLine[] };
 
 export const start = {
     kicker: "Get started",
     title: "Start with one rubric and a 4B model",
     lead: "Three commands, and a small judge is grading your outputs.",
+    // the output is what pip, ollama and tessera print, shortened; the layers are qwen3:4b's
     steps: [
-        { title: "Install from GitHub", cmd: INSTALL },
-        { title: "Pull a small judge", cmd: "ollama pull qwen3:4b" },
-        { title: "Grade a response", cmd: 'tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b' },
+        {
+            title: "Install from GitHub",
+            cmd: INSTALL,
+            tool: "python",
+            wait: 260,
+            out: [
+                { text: "Collecting tessera-evals@ git+https://github.com/Neilblaze/tessera" },
+                { text: `Successfully installed httpx-0.29.0 pydantic-2.14.4 pyyaml-6.0.4 tessera-evals-${VERSION}`, after: 820 },
+            ],
+        },
+        {
+            title: "Pull a small judge",
+            cmd: "ollama pull qwen3:4b",
+            tool: "ollama",
+            wait: 160,
+            out: [
+                { text: "pulling manifest", spin: true },
+                { pull: "3e4cb1417446", bytes: 2497280480, after: 420 },
+                { pull: "2d54db2b9bb2", bytes: 1506, after: 70 },
+                { pull: "d18a5cc71b84", bytes: 11338, after: 60 },
+                { pull: "cff3f395ef37", bytes: 120, after: 60 },
+                { pull: "e18a783aae55", bytes: 487, after: 60 },
+                { text: "verifying sha256 digest", spin: true, after: 140 },
+                { text: "writing manifest", spin: true, after: 420 },
+                { text: "success", after: 220 },
+            ],
+        },
+        {
+            title: "Grade a response",
+            cmd: 'tessera grade rubric.yaml -r "Paris is the capital." -j ollama:qwen3:4b',
+            tool: "tessera",
+            wait: 950,
+            out: [
+                { text: "  met      +3  Says that Paris is the capital of France" },
+                { text: "  met      +1  Answers in one or two sentences", after: 40 },
+                { text: "  unmet    -2  Makes up a population figure", after: 40 },
+                { text: "                No population figure is given.", tone: "muted", after: 40 },
+                { text: "score 1.000", tone: "ink", after: 40 },
+            ],
+        },
     ] satisfies StartStep[],
     docs: { label: "Read the docs", href: docs() },
     note: "Free and open source under Apache 2.0. Python 3.10 or newer.",
@@ -463,5 +509,5 @@ export const footer = {
     ],
     license: { label: "Apache License 2.0", href: links.license },
     conduct: { label: "Code of conduct", href: links.conduct },
-    copyright: "© 2026 tessera contributors",
+    copyright: "© 2026 Tessera",
 };

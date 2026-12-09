@@ -1847,9 +1847,13 @@ main:focus {
   display: grid;
 }
 
+/* the inset keeps the horizontal scrollbar on the card's bottom edge, clear of its corners */
 .code-panel {
   grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  padding: 0 8px 8px;
   opacity: 0;
   visibility: hidden;
   transform: translateY(4px);
@@ -1876,8 +1880,9 @@ main:focus {
 }
 
 .code-panel pre {
+  flex: 1;
   margin: 0;
-  padding: 20px 22px 26px;
+  padding: 20px 14px 18px;
   overflow-x: auto;
   font-size: 13.5px;
   line-height: 1.72;
@@ -1976,7 +1981,7 @@ main:focus {
 
 @media (max-width: 560px) {
   .code-panel pre {
-    padding: 16px 16px 20px;
+    padding: 16px 8px 12px;
     font-size: 12.5px;
   }
 
@@ -2987,13 +2992,16 @@ main:focus {
   text-align: left;
 }
 
+/* one column that never grows past the card, so a long line scrolls in its own row */
 .start-steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   padding: 6px 20px 10px;
 }
 
 .start-step {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 14px 0;
 }
@@ -3031,6 +3039,7 @@ main:focus {
 }
 
 .cmd-text {
+  position: relative;
   flex: 1;
   min-width: 0;
   padding: 6px 0;
@@ -3076,6 +3085,146 @@ main:focus {
 
 .cmd-copy[data-copied] {
   color: var(--code-str);
+}
+
+.term-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 0 -8px 0 auto;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--code-muted);
+  transition:
+    color var(--t-hover) var(--ease-out),
+    background-color var(--t-hover) var(--ease-out);
+}
+
+.terminal-bar .term-control .icon {
+  color: inherit;
+}
+
+.term-control:hover {
+  color: var(--code-ink);
+  background: var(--code-hover);
+}
+
+.term-control:focus-visible {
+  outline-color: var(--code-ink);
+  outline-offset: -2px;
+}
+
+.start-tool {
+  display: inline-flex;
+  color: var(--code-ink);
+}
+
+.start-term .py-top {
+  fill: #5a9fd4;
+}
+
+.start-term .mark-left {
+  fill: var(--code-ink);
+}
+
+.start-term .mark-right {
+  fill: var(--code-muted);
+}
+
+.ghost {
+  visibility: hidden;
+}
+
+.caret {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 1em;
+}
+
+.caret::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -0.24em;
+  width: 1ch;
+  height: 1.28em;
+  border-radius: 1.5px;
+  background: var(--code-ink);
+  opacity: 0.82;
+}
+
+.caret[data-blink]::after {
+  animation: caret-blink 1.06s steps(1, end) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.term-out {
+  margin-top: -2px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  color: var(--code-2);
+  scrollbar-width: none;
+}
+
+.term-out::-webkit-scrollbar {
+  display: none;
+}
+
+.term-line {
+  min-height: 1.6em;
+}
+
+/* lines still to come keep their room, so the section below never moves */
+.term-line>[data-hidden] {
+  visibility: hidden;
+}
+
+.term-line[data-tone="muted"],
+.term-spin {
+  color: var(--code-muted);
+}
+
+.term-line[data-tone="ink"] {
+  color: var(--code-ink);
+}
+
+/* Ollama's bar, drawn instead of block characters so it holds in any font, a cell per character */
+.term-bar {
+  position: relative;
+  display: inline-block;
+  width: calc((var(--cells) + 2) * 1ch);
+  height: 1.05em;
+  vertical-align: -0.2em;
+}
+
+.term-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(1ch - 1px);
+  border-inline: 1px solid var(--code-muted);
+}
+
+.term-bar::after {
+  content: "";
+  position: absolute;
+  top: 0.2em;
+  bottom: 0.2em;
+  left: calc(1ch + 2px);
+  width: calc(var(--fill) * 1ch - 4px * min(var(--fill), 1));
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.62;
 }
 
 .start-actions {

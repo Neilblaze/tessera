@@ -206,11 +206,13 @@ export function Command({
   label,
   typed = cmd.length,
   caret = null,
+  prompt = true,
 }: {
   cmd: string;
   label?: string;
   typed?: number;
   caret?: CaretState;
+  prompt?: boolean;
 }) {
   const { copied, copy } = useCopy(cmd);
   const box = useRef<HTMLElement>(null);
@@ -235,9 +237,11 @@ export function Command({
   return (
     <div className="cmd">
       <code className="cmd-text" tabIndex={0} ref={box}>
-        <span className="cmd-prompt" aria-hidden="true">
-          $
-        </span>
+        {prompt ? (
+          <span className="cmd-prompt" aria-hidden="true">
+            $
+          </span>
+        ) : null}
         {active ? (
           <>
             <span aria-hidden="true">

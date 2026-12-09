@@ -7,6 +7,7 @@ import { Integrations } from "./components/Integrations";
 import { MathSection } from "./components/MathSection";
 import { Numbers } from "./components/Numbers";
 import { Pipeline } from "./components/Pipeline";
+import { ReadProgress } from "./components/ReadProgress";
 import { Start } from "./components/Start";
 import { useSpotlight } from "./lib/motion";
 import { useReveal } from "./lib/reveal";
@@ -33,6 +34,7 @@ export function App() {
                 <Start />
             </main>
             <Footer />
+            <ReadProgress />
         </>
     );
 }

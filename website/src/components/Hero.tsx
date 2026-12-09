@@ -3,6 +3,7 @@ import { VERSION, hero, links } from "../content";
 import RubricFigure from "../figures/rubric";
 import { mountField } from "../lib/field";
 import { isStill } from "../lib/motion";
+import { WorksWith } from "./Agents";
 import { Hint, Icon } from "./ui";
 
 function Field() {
@@ -23,7 +24,10 @@ export function Hero() {
                 <div className="hero-copy">
                     <a className="release enter" style={{ "--enter": 1 } as React.CSSProperties} href={links.changelog}>
                         <span className="release-tag">New</span>
-                        <span>v{VERSION}: calibrate, judge cards and a rubric doctor</span>
+                        <span>
+                            v{VERSION}: <span className="release-long">{hero.release.long}</span>
+                            <span className="release-short">{hero.release.short}</span>
+                        </span>
                         <Icon name="arrow" size={13} />
                     </a>
                     <h1 id="hero-title" className="display">
@@ -50,6 +54,7 @@ export function Hero() {
                             {hero.secondary.label}
                         </a>
                     </div>
+                    <WorksWith style={{ "--enter": 6 } as React.CSSProperties} />
                 </div>
                 <figure className="hero-stage enter-stage">
                     <RubricFigure />

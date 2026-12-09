@@ -128,7 +128,9 @@ function Card({
                 {delta ? <p className="metric-delta">{delta}</p> : null}
                 <p className="metric-caption">{caption}</p>
                 <div className="metric-plot">{children}</div>
-                <table className="sr-only">{table}</table>
+                <div className="sr-only">
+                    <table>{table}</table>
+                </div>
             </div>
         </li>
     );

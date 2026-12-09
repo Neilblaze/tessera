@@ -889,6 +889,39 @@ html[data-theme="dark"] .tx-theme__moon {
   color: inherit;
 }
 
+/* material colours its buttons from the primary colour, which is the page here, so they take the
+   site's surface button instead */
+.md-typeset .md-button {
+  display: inline-flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--tx-raise);
+  box-shadow: var(--tx-lift);
+  color: var(--tx-ink);
+  font-size: 15px;
+  font-weight: 520;
+  text-decoration: none;
+  transition:
+    box-shadow var(--tx-t-hover) var(--tx-ease),
+    transform var(--tx-t-hover) var(--tx-ease);
+}
+
+.md-typeset .md-button:is(:focus, :hover) {
+  border: 0;
+  background: var(--tx-raise);
+  color: var(--tx-ink);
+  box-shadow:
+    0 0 0 1px var(--tx-rule-strong),
+    0 6px 16px -8px rgb(25 25 24 / 0.2);
+}
+
+.md-typeset .md-button:active {
+  transform: scale(0.98);
+}
+
 .md-typeset :is(h1, h2, h3, h4) a:not(.headerlink) {
   text-decoration: none;
 }

@@ -50,6 +50,7 @@ nav:
       - Command line: cli.md
       - Seeing what a run did: observability.md
       - Inside other tools: integrations.md
+      - Inside a coding agent: coding-agents.md
       - GitHub Action: github-action.md
       - Sending results to a trace store: export.md
       - Plugins: plugins.md

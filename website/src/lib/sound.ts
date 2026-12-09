@@ -4,7 +4,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 // They only answer a press, never play by themselves, stay well under music, and the header turns them off.
 // The pitched ones share one key, D major pentatonic, so any two of them sit together.
 
-export type Sound = "press" | "card" | "tab" | "detent" | "open" | "close" | "copy" | "yes" | "no" | "na" | "light" | "dark" | "on";
+export type Sound = "press" | "card" | "tab" | "detent" | "open" | "close" | "copy" | "yes" | "no" | "na" | "light" | "dark" | "on" | "off";
 
 /** Where a detent sits on its travel, 0 to 1, and whether it is one of the marked ones. */
 export type Shade = { x?: number; accent?: boolean };
@@ -16,6 +16,7 @@ const LEVEL = 0.7;
 const TAIL = 0.001; // a decay ends 60 dB under its peak, then fades to nothing
 const AHEAD = 0.005; // so an attack is never scheduled in the past
 const IDLE = 15000; // after this long without a sound the audio device is let go
+const RING = 400; // switched off, the last sound gets this long to finish before the device goes
 
 const A4 = 440;
 const B4 = 493.88;
@@ -37,7 +38,20 @@ function envelope(ctx: BaseAudioContext, at: number, peak: number, attack: numbe
   return g;
 }
 
-type Tone = { f: number; to?: number; glide?: number; peak: number; attack?: number; length: number; wave?: OscillatorType; lowpass?: number };
+type Tone = {
+  f: number;
+  to?: number;
+  glide?: number;
+  peak: number;
+  attack?: number;
+  length: number;
+  wave?: OscillatorType;
+  lowpass?: number;
+  /** Moves the lowpass to this frequency over `time`, so the note opens up or closes down. */
+  sweep?: { to: number; time: number };
+  /** The lowpass resonance in dB; a little gives a sweep its voice. */
+  q?: number;
+};
 
 function tone(k: Kit, at: number, t: Tone) {
   const { ctx } = k;
@@ -51,7 +65,11 @@ function tone(k: Kit, at: number, t: Tone) {
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
     lp.frequency.value = t.lowpass;
-    lp.Q.value = 0.5;
+    lp.Q.value = t.q ?? 0.5;
+    if (t.sweep) {
+      lp.frequency.setValueAtTime(t.lowpass, at);
+      lp.frequency.exponentialRampToValueAtTime(t.sweep.to, at + t.sweep.time);
+    }
     head = osc.connect(lp);
   }
   head.connect(amp).connect(k.out);
@@ -92,6 +110,18 @@ type Voice = (k: Kit, at: number, p: number, s: Shade) => void;
 const snap = (k: Kit, at: number) => {
   hiss(k, at, { band: 3200, q: 1.2, peak: 0.05, length: 0.007 });
   hiss(k, at + 0.018, { band: 2600, q: 1.2, peak: 0.07, length: 0.01 });
+};
+
+/** The switch on a piece of audio gear: the finger meets the cap, then the latch catches and the
+ *  housing answers. Thrown up it catches brighter, thrown down a little lower and duller. */
+const rocker = (k: Kit, at: number, p: number, up: boolean) => {
+  const latch = at + 0.014;
+  hiss(k, at, { band: 1700 * p, q: 0.8, peak: 0.028, length: 0.005 });
+  hiss(k, latch, { band: (up ? 3800 : 2700) * p, q: 1.6, peak: up ? 0.06 : 0.05, length: 0.006 });
+  // the contact, a ring too short to hear as a note
+  tone(k, latch, { f: (up ? 2350 : 1900) * p, to: (up ? 1850 : 1500) * p, glide: 0.01, peak: 0.02, attack: 0.0006, length: 0.014 });
+  // the housing, felt more than heard, which is what a plain click lacks
+  tone(k, latch, { f: (up ? 330 : 290) * p, to: (up ? 210 : 180) * p, glide: 0.03, peak: 0.1, attack: 0.0015, length: 0.055 });
 };
 
 export const VOICES: Record<Sound, Voice> = {
@@ -151,9 +181,20 @@ export const VOICES: Record<Sound, Voice> = {
     snap(k, at);
     tone(k, at + 0.018, { f: A5 * p, to: D5 * p, glide: 0.09, peak: 0.08, attack: 0.004, length: 0.2 });
   },
+  // the sound switch: it throws, then an open fifth swells as if an amp were warming up,
+  // and switching off throws the other way and lets one lower note close down, quieter
   on: (k, at, p) => {
-    note(k, at, D5 * p, 0.06, 0.14);
-    note(k, at + 0.075, A5 * p, 0.06, 0.24);
+    rocker(k, at, p, true);
+    const swell = at + 0.03;
+    // a round body, and over it a reedier layer whose filter opens as the note arrives
+    tone(k, swell, { f: D5 * p, peak: 0.034, attack: 0.018, length: 0.26, wave: "triangle" });
+    tone(k, swell, { f: D5 * p, peak: 0.028, attack: 0.018, length: 0.22, wave: "sawtooth", lowpass: 650, sweep: { to: 2800, time: 0.06 }, q: 4 });
+    tone(k, swell + 0.008, { f: A5 * p, peak: 0.02, attack: 0.02, length: 0.22, wave: "triangle" });
+  },
+  off: (k, at, p) => {
+    rocker(k, at, p, false);
+    tone(k, at + 0.026, { f: A4 * p, peak: 0.024, attack: 0.006, length: 0.15, wave: "triangle" });
+    tone(k, at + 0.026, { f: A4 * p, peak: 0.026, attack: 0.006, length: 0.13, wave: "sawtooth", lowpass: 2400, sweep: { to: 420, time: 0.08 }, q: 4 });
   },
 };
 
@@ -196,7 +237,11 @@ function subscribe(fn: () => void) {
 function set(value: boolean) {
   if (value === enabled) return;
   enabled = value;
-  if (!value) kit?.ctx.suspend().catch(() => {});
+  if (!value) {
+    // not at once, or the switch's own sound would be cut off; turning back on clears this in wake()
+    window.clearTimeout(idle);
+    idle = window.setTimeout(() => kit?.ctx.suspend().catch(() => {}), RING);
+  }
   listeners.forEach((fn) => fn());
 }
 
@@ -287,6 +332,8 @@ export function useSoundSetting() {
     } catch {
       // storage can be blocked, the choice then lasts for this page only
     }
+    // off is played while sounds are still on, so it is the last one heard
+    if (!next) play("off");
     set(next);
     if (next) play("on");
   }, []);

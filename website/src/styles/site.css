@@ -166,6 +166,9 @@ html {
   text-size-adjust: 100%;
   scroll-padding-top: calc(var(--header-h) + 24px);
   background: var(--page);
+  /* on the root as well as the body, since the body's clip is handed to the viewport and a phone
+     still sizes the page to whatever sticks out, then zooms out to fit it */
+  overflow-x: clip;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -276,6 +279,43 @@ main:focus {
 
 .skip:focus {
   transform: none;
+}
+
+/* how far down the page a phone has read, a thin bar along the bottom edge. Where the browser
+   can tie an animation to the scroll the css drives it, otherwise ReadProgress sets --read */
+.read-progress {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .read-progress {
+    display: block;
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 50;
+    height: 3px;
+    background: var(--accent);
+    transform: scaleX(var(--read, 0));
+    transform-origin: 0 50%;
+    pointer-events: none;
+  }
+
+  @supports (animation-timeline: scroll()) {
+    .read-progress {
+      animation: read linear both;
+      animation-timeline: scroll(root block);
+    }
+  }
+}
+
+@keyframes read {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
 }
 
 /* 3 type and layout --------------------------------------------------------------- */
@@ -707,6 +747,21 @@ main:focus {
   white-space: nowrap;
 }
 
+/* the whole line needs about 500px, so a phone gets the short one */
+.release-short {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .release-long {
+    display: none;
+  }
+
+  .release-short {
+    display: inline;
+  }
+}
+
 .release:hover {
   box-shadow:
     0 0 0 1px var(--rule-strong),
@@ -775,6 +830,88 @@ main:focus {
 
 .hero .actions {
   margin-top: 36px;
+}
+
+.works {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  margin-top: 32px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.works-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.works-list li {
+  display: flex;
+  align-items: center;
+}
+
+.works-list li + li::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  margin: 0 12px;
+  border-radius: 50%;
+  background: var(--rule-strong);
+}
+
+.works-list a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 2px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  transition: color var(--t-hover) var(--ease-out);
+}
+
+.works-list a:hover {
+  color: var(--ink);
+}
+
+.works-list .agent-mark,
+.works-list .brand-mark {
+  flex: none;
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+.works-list a:hover .agent-mark {
+  transform: scale(1.08);
+}
+
+@media (max-width: 560px) {
+  .works {
+    gap: 4px 10px;
+  }
+
+  .works-list li + li::before {
+    display: none;
+  }
+
+  .works-list a {
+    padding: 6px;
+  }
+
+  .works-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 }
 
 .hero-stage {
@@ -853,9 +990,15 @@ main:focus {
 
 @media (max-width: 560px) {
 
+  /* the stage runs edge to edge and the drawing is sized so the whole machine fits, where it
+     was cropped at the column's edge before, with a hard line down its left side */
+  .hero-stage {
+    margin-inline: calc(var(--gutter) * -1);
+  }
+
   .hero-stage .rb .iso-svg {
-    width: 136%;
-    margin: -4% -4% -3% -32%;
+    width: 112%;
+    margin: -3% -6% -2%;
   }
 
   .hero-stage .iso-plate-corner[data-corner="readout"],
@@ -1408,6 +1551,12 @@ main:focus {
 }
 
 /* 9 pipeline ---------------------------------------------------------------------- */
+
+/* a phone draws the figures wider than the column, and this cuts them at the screen's edge
+   rather than letting them widen the page. clip makes no scroll box, so sticky still works */
+.pipeline {
+  overflow-x: clip;
+}
 
 .pipe {
   position: relative;
@@ -2010,9 +2159,21 @@ main:focus {
     font-size: 12.5px;
   }
 
+  /* on a phone each line stays whole and the body scrolls sideways, with the margin keeping its
+     scrollbar on the card's bottom edge, clear of the corners, as the code panels do */
   .terminal-body {
-    padding: 18px 16px 20px;
+    margin: 0 8px 8px;
+    padding: 18px 8px 12px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
     font-size: 12.5px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--code-rule) transparent;
+  }
+
+  .terminal-body code {
+    white-space: pre;
+    overflow-wrap: normal;
   }
 
   .code-copy span:not(.sr-only) {
@@ -2848,6 +3009,314 @@ main:focus {
   }
 }
 
+.agent-mark[data-mark="claude"] {
+  color: #d97757;
+}
+
+/* the agents panel: a mosaic of tiles to pick from, and the two lines that add tessera to the one picked */
+.agents {
+  --cell: 84px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "copy mosaic"
+    "steps steps";
+  align-items: center;
+  gap: 56px 48px;
+  margin-top: clamp(56px, 8vw, 96px);
+  padding: clamp(28px, 4.5vw, 56px);
+  border-radius: calc(var(--radius-md) + 6px);
+  background: var(--raise);
+  box-shadow: var(--lift);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.agents-copy {
+  grid-area: copy;
+  max-width: 30em;
+}
+
+.agents-copy .kicker {
+  margin-bottom: 16px;
+}
+
+.agents-title {
+  margin: 0;
+  font-family: var(--display);
+  font-stretch: var(--display-width);
+  font-size: clamp(26px, 3vw, 36px);
+  font-weight: 560;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.agents-lead {
+  margin: 16px 0 28px;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.agents-guide .icon {
+  transition: transform var(--t-hover) var(--ease-out);
+}
+
+.agents-guide:hover .icon {
+  transform: translateX(2px);
+}
+
+.agents-mosaic {
+  grid-area: mosaic;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, var(--cell));
+  grid-template-rows: repeat(4, var(--cell));
+  justify-self: end;
+}
+
+.agents-mosaic::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--cell) * -2);
+  background-image:
+    linear-gradient(to right, var(--rule) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--rule) 1px, transparent 1px);
+  background-size: var(--cell) var(--cell);
+  -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent);
+  mask-image: radial-gradient(closest-side, #000 35%, transparent);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.agent-empty,
+.agent-tile {
+  position: relative;
+  width: calc(var(--cell) + 1px);
+  height: calc(var(--cell) + 1px);
+  border-radius: calc(var(--cell) * 0.24);
+}
+
+.agent-empty {
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.agent-tile {
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  box-shadow:
+    var(--lift),
+    0 12px 24px -16px rgb(0 0 0 / 0.5);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    transform 420ms var(--ease-move),
+    box-shadow var(--t-state) var(--ease-out),
+    color var(--t-state) var(--ease-out);
+}
+
+.agent-tile .agent-mark,
+.agent-tile .brand-mark {
+  width: calc(var(--cell) * 0.4);
+  height: calc(var(--cell) * 0.4);
+}
+
+.agent-tile:hover {
+  transform: translateY(-3px);
+  color: var(--ink);
+}
+
+.agent-tile[aria-selected="true"] {
+  transform: translateY(-4px);
+  color: var(--ink);
+  box-shadow:
+    0 0 0 1.5px var(--accent),
+    0 18px 32px -16px rgb(0 0 0 / 0.55);
+}
+
+.agent-tile:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
+}
+
+.agent-tile::after {
+  content: attr(data-name);
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  z-index: 2;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -4px);
+  transition:
+    opacity var(--t-hover) var(--ease-out),
+    transform var(--t-hover) var(--ease-out);
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .agent-tile:hover::after {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.agent-tile:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.agent-steps {
+  grid-area: steps;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.agent-step {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+
+.agent-step-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.agent-step-n {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  font-family: var(--pixel);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.agent-step-where {
+  display: block;
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.agent-code {
+  min-width: 0;
+  padding: 5px 6px 5px 16px;
+  border-radius: 12px;
+  background: var(--code-bg);
+  box-shadow: inset 0 0 0 1px var(--code-rule);
+}
+
+.agent-code .cmd-text {
+  font-size: 13px;
+}
+
+/* The note sits in the middle column, so it stays centred whether or not an
+   agent has an extra link; that link takes the right-hand column. The grey is
+   muted pulled toward the card, kept at 4.5:1 or better in both themes. */
+.agent-note {
+  --note-dim: 91%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  text-align: center;
+  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) var(--note-dim), var(--raise));
+}
+
+:root[data-theme="dark"] .agent-note {
+  --note-dim: 87%;
+}
+
+.agent-note > span {
+  grid-column: 2;
+  text-wrap: balance;
+}
+
+.agent-also {
+  grid-column: 3;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  transition: color var(--t-hover) var(--ease-out);
+}
+
+.agent-also:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 1100px) {
+  .agents {
+    --cell: 72px;
+  }
+}
+
+@media (max-width: 960px) {
+  .agents {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "copy"
+      "mosaic"
+      "steps";
+    gap: 48px;
+  }
+
+  .agents-mosaic {
+    justify-self: center;
+  }
+
+  .agent-step {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .agent-note {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .agent-note > span,
+  .agent-also {
+    grid-column: 1;
+    justify-self: center;
+  }
+}
+
+@media (max-width: 640px) {
+  .agents {
+    --cell: min(56px, calc((100vw - 2 * var(--gutter) - 40px) / 6));
+    gap: 36px;
+    padding: 28px 20px 20px;
+  }
+}
+
 /* 14 faq -------------------------------------------------------------------------- */
 
 .faq-layout {
@@ -3437,6 +3906,13 @@ main:focus {
   }
 }
 
+@keyframes agent-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+}
+
 @keyframes call-flow {
   to {
     stroke-dashoffset: -8.8;
@@ -3469,6 +3945,16 @@ main:focus {
   .enter-stage {
     animation: stage-in 1200ms var(--ease-move) both;
     animation-delay: 560ms;
+  }
+
+  .agents.is-in .agent-tile,
+  .agents.is-in .agent-empty {
+    animation: agent-in 640ms var(--ease-move) backwards;
+    animation-delay: calc(var(--i) * 60ms + 160ms);
+  }
+
+  .agent-swap {
+    animation: type-in 260ms var(--ease-out);
   }
 
   .mark-intro path {

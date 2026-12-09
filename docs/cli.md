@@ -155,6 +155,8 @@ A pool goes by its first replica's name and context window. Its cache identity i
 
 `tessera mcp` serves `grade`, `compare`, `check_grounding` and `list_presets` over stdio, so an agent or an editor can grade its own output. It needs the `mcp` extra, and runs on version 1 or 2 of the `mcp` package.
 
+[Inside a coding agent](coding-agents.md) has the line that adds it to Claude Code, Codex, Gemini CLI, Copilot and others.
+
 ```json
 {
   "mcpServers": {

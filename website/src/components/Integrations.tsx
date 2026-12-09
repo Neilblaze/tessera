@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { integrations } from "../content";
+import { AgentsPanel } from "./Agents";
 import { Brand, Icon, SectionHead } from "./ui";
 
 export function Integrations() {
@@ -23,6 +24,7 @@ export function Integrations() {
                         </li>
                     ))}
                 </ul>
+                <AgentsPanel />
             </div>
         </section>
     );

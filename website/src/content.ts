@@ -21,6 +21,7 @@ export const links = {
 } as const;
 
 export const hero = {
+    release: { long: "calibrate, judge cards and a rubric doctor", short: "calibrate a judge" },
     title: ["Grade big\u00a0models", "with small ones."],
     lead: "Tessera grades model outputs and agent runs against a weighted rubric. A\u00a01B to 9B model on your own machine answers each criterion as a plain yes or no, and every score shows the answers behind it.",
     primary: { label: "Get started", href: "#start" },
@@ -384,6 +385,82 @@ export const integrations = {
             href: docs("cli/#as-an-mcp-server"),
         },
     ] satisfies Integration[],
+};
+
+export type AgentMark = "claude" | "openai" | "gemini" | "copilot" | "zed" | "mcp";
+
+export type Agent = {
+    id: string;
+    name: string;
+    short?: string;
+    mark: AgentMark;
+    where: string;
+    add: string;
+    json?: boolean;
+    also?: { label: string; href: string };
+};
+
+const SERVER = { command: "tessera", args: ["mcp"], env: { TESSERA_JUDGE: "ollama:qwen3:4b" } };
+const ENTRY = '{ "tessera": { "command": "tessera", "args": ["mcp"], "env": { "TESSERA_JUDGE": "ollama:qwen3:4b" } } }';
+
+export const agents = {
+    kicker: "Coding agents",
+    title: "Inside the agent you already use",
+    lead: "Tessera runs as an MCP server, so a coding agent can grade its own draft against your rubric and see which criteria it missed before you read it.",
+    install: 'uv tool install "tessera-evals[mcp] @ git+https://github.com/Neilblaze/tessera"',
+    note: "The judge here is ollama:qwen3:4b, and any judge spec works.",
+    guide: { label: "Setup for every agent", href: docs("coding-agents/") },
+    items: [
+        {
+            id: "claude-code",
+            name: "Claude Code",
+            mark: "claude",
+            where: "in a terminal",
+            add: "claude mcp add tessera -s user -e TESSERA_JUDGE=ollama:qwen3:4b -- tessera mcp",
+        },
+        {
+            id: "codex",
+            name: "Codex",
+            mark: "openai",
+            where: "in a terminal",
+            add: "codex mcp add tessera --env TESSERA_JUDGE=ollama:qwen3:4b -- tessera mcp",
+        },
+        {
+            id: "gemini-cli",
+            name: "Gemini CLI",
+            mark: "gemini",
+            where: "in a terminal",
+            add: "gemini mcp add -s user -e TESSERA_JUDGE=ollama:qwen3:4b tessera tessera mcp",
+        },
+        {
+            id: "github-copilot",
+            name: "GitHub Copilot",
+            short: "Copilot",
+            mark: "copilot",
+            where: "in a terminal, for the CLI",
+            add: "copilot mcp add tessera --env TESSERA_JUDGE=ollama:qwen3:4b -- tessera mcp",
+            also: {
+                label: "Install in VS Code",
+                href: `https://vscode.dev/redirect?url=${encodeURIComponent(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: "tessera", type: "stdio", ...SERVER }))}`)}`,
+            },
+        },
+        {
+            id: "zed",
+            name: "Zed",
+            mark: "zed",
+            where: "in settings.json",
+            add: `"context_servers": ${ENTRY}`,
+            json: true,
+        },
+        {
+            id: "any-mcp-client",
+            name: "Any MCP client",
+            mark: "mcp",
+            where: "in its MCP config",
+            add: `"mcpServers": ${ENTRY}`,
+            json: true,
+        },
+    ] satisfies Agent[],
 };
 
 export type Faq = { q: string; a: string };

@@ -1,0 +1,24 @@
+{% if page.previous_page or page.next_page %}
+  <nav class="tx-pager" aria-label="Previous and next page">
+    {% if page.previous_page %}
+      <a class="tx-pager__link tx-pager__link--prev" href="{{ page.previous_page.url | url }}" rel="prev">
+        <span class="tx-pager__dir">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4" /></svg>
+          Previous
+        </span>
+        <span class="tx-pager__title">{{ page.previous_page.title }}</span>
+      </a>
+    {% else %}
+      <span class="tx-pager__gap" aria-hidden="true"></span>
+    {% endif %}
+    {% if page.next_page %}
+      <a class="tx-pager__link tx-pager__link--next" href="{{ page.next_page.url | url }}" rel="next">
+        <span class="tx-pager__dir">
+          Next
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+        </span>
+        <span class="tx-pager__title">{{ page.next_page.title }}</span>
+      </a>
+    {% endif %}
+  </nav>
+{% endif %}

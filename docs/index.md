@@ -1,6 +1,14 @@
-# tessera
+<div class="tx-hero" markdown>
 
-Grade model outputs against weighted rubrics, with small local models doing the judging.
+<p class="tx-kicker"><span>tessera</span>&ensp;rubric grading with small local judges</p>
+
+# Grade big&nbsp;models *with small ones.*
+
+<p class="tx-lead">A small model on your own machine answers each criterion of a weighted rubric as a plain yes or no, and every score shows the answers behind it.</p>
+
+<div class="tx-actions" markdown="span">[Install](#install) [A first rubric](#a-first-rubric)</div>
+
+</div>
 
 Most LLM-as-a-judge setups assume a large hosted model. Tessera goes the other way. It expects a 1B to 8B model running on your own machine through Ollama, llama.cpp or vLLM, and keeps every prompt small enough for that to work. Larger and hosted models work too, through any OpenAI style endpoint.
 
@@ -49,8 +57,19 @@ Not in async code? `rubric.grade_sync(...)` takes the same arguments and also wo
 
 ## Where next
 
-- [Rubrics](rubrics.md) covers files, sections, checks and the presets that ship with tessera.
-- [Scoring](scoring.md) has the formulas.
-- [Graders](graders.md) are the different ways of asking the judge.
-- [Grading agent runs](agents.md) and [multi agent runs](multi-agent.md) for trajectories, handoffs and blame.
-- [More than one judge](panels.md) for juries, cascades, debates and checking the judges against people.
+<div class="tx-cards" markdown>
+
+- [Rubrics](rubrics.md)<br>
+  Files, sections, checks and the presets that ship with tessera.
+- [Scoring](scoring.md)<br>
+  The formulas, from one verdict to the score of a whole rubric.
+- [Graders](graders.md)<br>
+  The different ways of asking the judge.
+- [Grading agent runs](agents.md)<br>
+  Trajectories, handoffs and blame, for one agent or [several](multi-agent.md).
+- [More than one judge](panels.md)<br>
+  Juries, cascades, debates and checking the judges against people.
+- [Measuring the judge](calibrate.md)<br>
+  Which criteria a small judge gets right, from a few dozen hand labels.
+
+</div>

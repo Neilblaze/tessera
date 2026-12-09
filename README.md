@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="tessera logo" width="140">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-inverse.svg">
+  <img src="docs/assets/logo.svg" alt="tessera logo" width="120">
+</picture>
 
 # tessera
 

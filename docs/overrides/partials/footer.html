@@ -1,0 +1,22 @@
+{% set repo = config.repo_url %}
+<footer class="md-footer tx-footer">
+  <div class="md-grid tx-footer__inner">
+    <div class="tx-footer__brand">
+      <a class="tx-brand tx-brand--small" href="{{ base_url }}/../" aria-label="tessera, website">
+        {% include "partials/tx-mark.html" %}
+        <span class="tx-wordmark">tessera</span>
+      </a>
+      <p class="tx-footer__note">
+        &copy; {{ build_date_utc.year }} tessera contributors
+        <span aria-hidden="true">&middot;</span>
+        <a href="{{ repo }}/blob/main/LICENSE">Apache License 2.0</a>
+      </p>
+    </div>
+    <nav class="tx-footer__links" aria-label="Project">
+      <a href="{{ repo }}">GitHub</a>
+      <a href="{{ repo }}/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="{{ repo }}/issues">Issues</a>
+      <a href="{{ repo }}/blob/main/CONTRIBUTING.md">Contributing</a>
+    </nav>
+  </div>
+</footer>

@@ -1,0 +1,10 @@
+{#- Fills Material's navigation.top slot; with no data-md-component, Material's script leaves it alone. -#}
+<button type="button" class="tx-top" data-tx-top aria-label="{{ lang.t('top') }}" title="{{ lang.t('top') }}">
+  <svg class="tx-top__ring" viewBox="0 0 48 48" aria-hidden="true">
+    <circle class="tx-top__track" cx="24" cy="24" r="22.75" />
+    <circle class="tx-top__fill" cx="24" cy="24" r="22.75" pathLength="1" />
+  </svg>
+  <svg class="tx-top__arrow" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M8 13.25V3M3.75 7.25L8 3l4.25 4.25" />
+  </svg>
+</button>

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+<script>
+  (function () {
+    var d = document.documentElement;
+    var t = null;
+    try {
+      var q = new URLSearchParams(location.search).get("theme");
+      if (q === "light" || q === "dark") t = q;
+      else {
+        var s = localStorage.getItem("tessera-theme");
+        if (s === "light" || s === "dark") t = s;
+      }
+    } catch (e) { }
+    if (!t) t = "light";
+    d.setAttribute("data-theme", t);
+    d.style.colorScheme = t;
+  })();
+</script>
+<meta name="theme-color" content="#faf9f7">
+<link rel="preload" href="{{ 'assets/fonts/archivo-latin-standard-normal.woff2' | url }}" as="font" type="font/woff2"
+  crossorigin>
+<link rel="preload" href="{{ 'assets/fonts/geist-pixel-latin-400-normal.woff2' | url }}" as="font" type="font/woff2"
+  crossorigin>
+<link rel="preload" href="{{ 'assets/fonts/geist-latin-wght-normal.woff2' | url }}" as="font" type="font/woff2"
+  crossorigin>
+{% endblock %}
+
+{% block header %}
+<script>
+  document.body.setAttribute("data-md-color-scheme", document.documentElement.dataset.theme === "dark" ? "slate" : "default");
+  var m = document.querySelector('meta[name="theme-color"]');
+  if (m && document.documentElement.dataset.theme === "dark") m.content = "#181817";
+</script>
+{{ super() }}
+{% endblock %}
+
+{% block content %}
+{{ super() }}
+{% include "partials/tx-pager.html" %}
+{% endblock %}

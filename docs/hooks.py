@@ -34,7 +34,7 @@ def table(kind: str) -> str:
     rows = sorted((p for p in PROFILES if p.kind == kind), key=lambda p: (p.params, p.key))
     lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
     lines += [_row(p, notes) for p in rows]
-    return "\n".join(lines)
+    return '<div class="tx-models" markdown>\n\n' + "\n".join(lines) + "\n\n</div>"
 
 
 def on_page_markdown(markdown: str, **kwargs: Any) -> str:

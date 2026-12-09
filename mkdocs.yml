@@ -26,6 +26,8 @@ theme:
 
 extra:
   generator: false
+  og_image: https://neilblaze.github.io/tessera/og.png
+  og_image_alt: "tessera: grade big models with small ones. The tessera cube over a field of tumbling blocks, with the repository, Neilblaze/tessera, in the corner."
 
 extra_css:
   - stylesheets/tessera.css

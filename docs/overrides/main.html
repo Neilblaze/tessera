@@ -1,5 +1,55 @@
 {% extends "base.html" %}
 
+{% block site_meta %}
+{% set docs_name = "Tessera Docs" %}
+{% if not page %}
+  {% set doc_title = "Page not found · " ~ docs_name %}
+{% elif page.meta and page.meta.title %}
+  {% set doc_title = page.meta.title ~ " · " ~ docs_name %}
+{% elif page.title and not page.is_homepage %}
+  {% set doc_title = (page.title | striptags) ~ " · " ~ docs_name %}
+{% else %}
+  {% set doc_title = docs_name %}
+{% endif %}
+{% set doc_description = page.meta.description if page.meta and page.meta.description else config.site_description %}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ doc_title }}</title>
+<meta name="description" content="{{ doc_description }}">
+{% if page.canonical_url %}
+<link rel="canonical" href="{{ page.canonical_url }}">
+{% endif %}
+{% if page.previous_page %}
+<link rel="prev" href="{{ page.previous_page.url | url }}">
+{% endif %}
+{% if page.next_page %}
+<link rel="next" href="{{ page.next_page.url | url }}">
+{% endif %}
+<link rel="icon" href="{{ 'assets/favicon.ico' | url }}" sizes="32x32">
+<link rel="icon" href="{{ config.theme.favicon | url }}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{ 'assets/apple-touch-icon.png' | url }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ config.site_name }}">
+<meta property="og:locale" content="en_US">
+{% if page.canonical_url %}
+<meta property="og:url" content="{{ page.canonical_url }}">
+{% endif %}
+<meta property="og:title" content="{{ doc_title }}">
+<meta property="og:description" content="{{ doc_description }}">
+<meta property="og:image" content="{{ config.extra.og_image }}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{ config.extra.og_image_alt }}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ doc_title }}">
+<meta name="twitter:description" content="{{ doc_description }}">
+<meta name="twitter:image" content="{{ config.extra.og_image }}">
+<meta name="twitter:image:alt" content="{{ config.extra.og_image_alt }}">
+{% endblock %}
+
+{% block htmltitle %}{% endblock %}
+
 {% block extrahead %}
 <script>
   (function () {

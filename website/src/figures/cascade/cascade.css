@@ -1,0 +1,59 @@
+.fig-cascade {
+  --anatomy-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  width: 100%;
+}
+.fig-cascade .iso-figure {
+  margin: 0;
+}
+
+.cascade-stage {
+  cursor: ew-resize;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  border-radius: 12px;
+}
+.cascade-stage:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.cascade-stage svg [data-part="token"] {
+  will-change: opacity;
+}
+.cascade-needle {
+  stroke-width: 1.1;
+}
+.cascade-hand {
+  stroke-width: 1.7;
+}
+.cascade-hand-dot {
+  fill: var(--anatomy-paper);
+  stroke: var(--anatomy-mid);
+  stroke-width: var(--anatomy-weight);
+}
+@media (max-width: 640px) {
+
+  .fig-cascade .iso-plate .cascade-stage .iso-svg {
+    width: 116%;
+    margin: -2% -8% -2%;
+  }
+
+
+
+}
+.fig-cascade .iso-solid-window {
+  fill: var(--anatomy-shade-0);
+  stroke: none;
+}
+.fig-cascade .cascade-count {
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+.cascade-stage [data-state="queued"] .iso-edge {
+  stroke: var(--anatomy-mid);
+}
+.cascade-stage [data-state="queued"] .iso-crease {
+  stroke: var(--anatomy-faint);
+}

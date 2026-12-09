@@ -1,0 +1,98 @@
+.rb-fig {
+  --rb-card: var(--surface, var(--anatomy-card));
+  --rb-needle: var(--accent, var(--anatomy-lit));
+  --rb-hole: #0e0e0d;
+  --rb-notch: #121211;
+  --anatomy-mono: var(--mono, "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  width: 100%;
+  margin: 0;
+}
+
+.iso[data-theme="light"] .rb-fig {
+  --rb-hole: #b9b9b5;
+  --rb-notch: #cfcfcb;
+}
+
+.rb-fig .iso-figure {
+  margin: 0;
+}
+
+.rb {
+  position: relative;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  border-radius: 12px;
+}
+
+.rb:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.rb .iso-svg {
+  max-width: 1080px;
+}
+
+.rb-needle {
+  stroke: var(--rb-needle);
+  stroke-width: 1.4;
+}
+
+.rb-hole {
+  fill: var(--rb-hole);
+  stroke: none;
+}
+
+.rb-notch {
+  fill: var(--rb-notch);
+  stroke: none;
+}
+
+.rb-soft {
+  filter: blur(4px);
+  opacity: calc(var(--anatomy-halo-opacity) * 0.8);
+}
+
+.rb-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+
+
+
+
+
+
+  .rb {
+    overflow: hidden;
+  }
+
+  .rb .iso-svg {
+    width: 118%;
+    max-width: none;
+    margin: -2% -5% -2% -13%;
+  }
+}
+
+.rb-wall-back {
+  fill: var(--anatomy-shade-2);
+  stroke: none;
+}
+
+.rb-wall-left {
+  fill: var(--anatomy-shade-0);
+  stroke: none;
+}
+
+.rb-card > .iso-top {
+  fill: var(--anatomy-lit-top);
+}

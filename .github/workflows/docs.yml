@@ -9,6 +9,7 @@ on:
       - mkdocs.yml
       - uv.lock
       - src/**
+      - website/**
       - .github/workflows/docs.yml
   workflow_dispatch:
 
@@ -29,10 +30,32 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked --group docs
       - run: uv run --locked mkdocs build --strict
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+        working-directory: website
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stars=$(gh api repos/Neilblaze/tessera --jq .stargazers_count 2>/dev/null || true)
+          if [[ "$stars" =~ ^[0-9]+$ ]]; then
+            echo "VITE_STARS=$stars" >> "$GITHUB_ENV"
+          else
+            echo "no star count, the page asks GitHub itself"
+          fi
+      - run: npm run build
+        working-directory: website
+      - run: |
+          mkdir -p pages
+          cp -R website/dist/. pages/
+          cp -R site pages/docs
       - if: github.event_name != 'pull_request' && vars.DEPLOY_DOCS == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site/
+          path: pages/
 
   # turn Pages on with GitHub Actions as the source, then set the repo variable
   # DEPLOY_DOCS to true
